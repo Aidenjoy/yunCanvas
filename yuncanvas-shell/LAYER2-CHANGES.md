@@ -54,3 +54,7 @@
 | `web/src/services/api/beeftv-connection.ts` | `BeefTVTopUpCheckoutResult` 增加可选 `checkoutUrl` 类型 | 可选字段，向后兼容 |
 | `web/src/lib/assistant-model.ts` | 助手默认模型与品牌兼容适配 | 无契约时保持原版模型选择 |
 | `web/src/stores/use-appearance-store.ts` | 初始化时优先读取 `__YUNCANVAS_BRAND__` 防止页面首屏品牌闪烁 | 无契约时回退默认 `"BeefTV"` |
+| `backend/cmd/desktop/app.go` | `startup`/`shutdown` 注册与清理 `yundashi.RegisterDesktopQuitHook` 以支持桌面端更新重启 | 无契约时不触发云大师更新退出 |
+| `backend/internal/beeftv/origin_yundashi_test.go` | 云大师托管 Origin 放行单测 | 仅测试文件，不影响运行时 |
+| `backend/internal/modelcatalog/admission_yundashi_test.go` | `IsUtokenOnly()` 渠道准入单测 | 仅测试文件，不影响运行时 |
+| `web/public/loading-logo.svg` | 云大师首屏加载 SVG 资源 | 未激活时不使用 |

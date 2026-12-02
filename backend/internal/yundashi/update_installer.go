@@ -44,7 +44,7 @@ func LaunchInstaller(filePath, goos string) error {
 	}
 	switch goos {
 	case "windows":
-		cmd := exec.Command(filePath, "--updated", "--force-run")
+		cmd := exec.Command(filePath)
 		cmd.Dir = os.TempDir()
 		if err := cmd.Start(); err != nil {
 			return err

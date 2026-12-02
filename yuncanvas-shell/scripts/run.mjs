@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { prepareBrand, REPO_ROOT, RUNTIME_PATH } from './prepare-brand.mjs'
@@ -8,6 +8,17 @@ import { applyOverlay, applyWebOverlay, restoreOverlay } from './brand-overlay.m
 
 const args = process.argv.slice(2)
 const cmd = args[0] || 'check'
+
+function cleanDesktopSyso() {
+  const desktopDir = join(REPO_ROOT, 'backend/cmd/desktop')
+  if (!existsSync(desktopDir)) return
+  for (const name of readdirSync(desktopDir)) {
+    if (name.endsWith('.syso')) {
+      rmSync(join(desktopDir, name), { force: true })
+      console.log(`[yuncanvas:desktop] removed stale syso: ${name}`)
+    }
+  }
+}
 
 function resolveEnv(defaultEnv) {
   for (let i = 0; i < args.length; i += 1) {
@@ -225,6 +236,7 @@ async function runDesktop() {
       await waitForFrontend(web)
     }
     // The external Vite DevServer already serves the frontend; `-s` keeps Wails from rebuilding it into web/dist.
+    cleanDesktopSyso()
     runSync('wails', ['dev', '-s'], join(REPO_ROOT, 'backend/cmd/desktop'), {
       YUNCANVAS_RUNTIME_CONFIG: RUNTIME_PATH,
     })
@@ -268,7 +280,10 @@ try {
         ? 'windows/amd64'
         : 'darwin/universal'
     // Intentionally omit desktopupdate.FeedURL / PublicKey ldflags to keep upstream auto-update disabled.
-    runSync('wails', ['build', '-platform', platformFlag, '-clean'], join(REPO_ROOT, 'backend/cmd/desktop'))
+    cleanDesktopSyso()
+    const appVer = runtime.appVersion || '1.0.0'
+    const ldflags = `"-X infinite-canvas/backend/internal/buildinfo.Version=${appVer}"`
+    runSync('wails', ['build', '-platform', platformFlag, '-clean', '-ldflags', ldflags], join(REPO_ROOT, 'backend/cmd/desktop'))
   } else {
     throw new Error(`Unknown command: ${cmd}. Expected: dev, dev:desktop, prepare, check, test, build, build:win, build:mac, dist, restore`)
   }

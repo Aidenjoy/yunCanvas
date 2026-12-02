@@ -58,6 +58,10 @@ const QUOTA = {
   'web/src/stores/use-appearance-store.ts': { add: 19, del: 8 },
   'web/src/components/layout/workspace-sidebar-nav.tsx': { add: 3, del: 3 },
   'web/src/pages/assets/index.tsx': { add: 14, del: 1 },
+  'backend/cmd/desktop/app.go': { add: 8, del: 0 },
+  'backend/internal/beeftv/origin_yundashi_test.go': { add: 37, del: 0 },
+  'backend/internal/modelcatalog/admission_yundashi_test.go': { add: 53, del: 0 },
+  'web/public/loading-logo.svg': { add: 15, del: 0 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']

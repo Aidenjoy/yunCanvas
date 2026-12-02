@@ -13,6 +13,7 @@
     "yuncanvas:build": "node yuncanvas-shell/scripts/run.mjs build --env=prod",
     "yuncanvas:build:win": "node yuncanvas-shell/scripts/run.mjs build:win --env=prod",
     "yuncanvas:build:mac": "node yuncanvas-shell/scripts/run.mjs build:mac --env=prod",
+    "yuncanvas:dist:win": "node yuncanvas-shell/scripts/package-win-installer.mjs --env prod",
     "yuncanvas:dist": "node yuncanvas-shell/scripts/run.mjs dist --env=prod",
     "yuncanvas:restore": "node yuncanvas-shell/scripts/run.mjs restore"
   }

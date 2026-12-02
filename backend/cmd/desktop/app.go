@@ -17,6 +17,7 @@ import (
 	"infinite-canvas/backend/internal/desktopstorage"
 	"infinite-canvas/backend/internal/model"
 	"infinite-canvas/backend/internal/plugins"
+	"infinite-canvas/backend/internal/yundashi"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -359,6 +360,12 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	a.mu.Lock()
 	a.wailsCtx = ctx
 	a.mu.Unlock()
+	yundashi.RegisterDesktopQuitHook(func() {
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			wailsruntime.Quit(ctx)
+		}()
+	})
 	if err := prepareDesktopApp(a); err != nil {
 		log.Printf("启动本地后端失败: %v", err)
 		if ctx != nil && ctx.Value("logger") != nil {
@@ -377,6 +384,7 @@ func (a *DesktopApp) revealWindow() {
 }
 
 func (a *DesktopApp) shutdown(_ context.Context) {
+	yundashi.RegisterDesktopQuitHook(nil)
 	a.mu.Lock()
 	a.wailsCtx = nil
 	a.closing = true

@@ -139,6 +139,9 @@ export function applyOverlay(runtime) {
     wails.outputfilename = runtime.artifactPrefix
     if (wails.info && typeof wails.info === 'object') {
       wails.info.productName = runtime.productName
+      wails.info.productVersion = runtime.appVersion || '1.0.0'
+      wails.info.companyName = runtime.productName
+      wails.info.comments = runtime.productName
       if (Array.isArray(wails.info.protocols)) {
         wails.info.protocols = wails.info.protocols.map((p) => ({
           ...p,
@@ -150,24 +153,7 @@ export function applyOverlay(runtime) {
     writeFileSync(wailsPath, JSON.stringify(wails, null, 2) + '\n', 'utf8')
   }
 
-  // 2. scripts/installers/windows.nsi
-  const nsiPath = join(REPO_ROOT, 'scripts/installers/windows.nsi')
-  if (existsSync(nsiPath)) {
-    let nsi = readFileSync(nsiPath, 'utf8')
-    nsi = nsi
-      .replace(/BeefTV\.exe/g, `${runtime.artifactPrefix}.exe`)
-      .replace(/beeftv\.exe/g, `${runtime.artifactPrefix}.exe`)
-      .replace(/Local\\BeefTV\.Installation/g, `Local\\${runtime.artifactPrefix}.Installation`)
-      .replace(/Uninstall\\BeefTV/g, `Uninstall\\${runtime.artifactPrefix}`)
-      .replace(/Classes\\beeftv/g, `Classes\\${runtime.protocolScheme}`)
-      .replace(/\$LOCALAPPDATA\\Programs\\BeefTV/g, `$LOCALAPPDATA\\Programs\\${runtime.artifactPrefix}`)
-      .replace(/\$LOCALAPPDATA\\BeefTV\\Installer/g, `$LOCALAPPDATA\\${runtime.artifactPrefix}\\Installer`)
-      .replace(/Name "BeefTV"/g, `Name "${runtime.productName}"`)
-      .replace(/BeefTV/g, runtime.productName)
-    writeFileSync(nsiPath, nsi, 'utf8')
-  }
-
-  // 3. scripts/package-desktop-installer.py
+  // 2. scripts/package-desktop-installer.py (skip upstream scripts/installers/windows.nsi; Layer 1 uses yuncanvas-shell/installers/windows.nsi)
   const pkgPath = join(REPO_ROOT, 'scripts/package-desktop-installer.py')
   if (existsSync(pkgPath)) {
     let pkg = readFileSync(pkgPath, 'utf8')
