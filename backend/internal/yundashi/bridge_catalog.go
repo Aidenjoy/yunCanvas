@@ -433,7 +433,7 @@ func (b *Bridge) handleTopupReconcile(w http.ResponseWriter, r *http.Request) {
 						}
 						switch rawStatus {
 						case "success", "paid", "completed":
-							status = "paid"
+							status = "success"
 							credited = true
 							settled = true
 							retryAfter = 0

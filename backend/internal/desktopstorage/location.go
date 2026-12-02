@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"infinite-canvas/backend/internal/yundashi"
 )
 
 const locationFile = "storage-location.json"
@@ -30,7 +32,11 @@ func DefaultRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Clean(filepath.Join(root, "BeefTV")), nil
+	dirName := "BeefTV"
+	if custom := yundashi.DataDirName(); custom != "" {
+		dirName = custom
+	}
+	return filepath.Clean(filepath.Join(root, dirName)), nil
 }
 
 // The pointer stays in the system profile, independent of the selected data volume.

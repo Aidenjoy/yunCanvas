@@ -12,7 +12,15 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"infinite-canvas/backend/internal/bootstrap"
 	"infinite-canvas/backend/internal/desktopstorage"
+	"infinite-canvas/backend/internal/yundashi"
 )
+
+func autoDownloadSubdirName() string {
+	if custom := yundashi.DataDirName(); custom != "" {
+		return custom
+	}
+	return defaultAutoDownloadSubdirName
+}
 
 const (
 	autoDownloadConfigFileName     = "auto-download.json"
@@ -168,7 +176,7 @@ func (a *DesktopApp) inspectAutoDownloadSettings() (AutoDownloadSettings, error)
 	baseDownloads := a.targetDownloadsDir()
 	defaultDir := ""
 	if baseDownloads != "" {
-		defaultDir = filepath.Join(filepath.Clean(baseDownloads), defaultAutoDownloadSubdirName)
+		defaultDir = filepath.Join(filepath.Clean(baseDownloads), autoDownloadSubdirName())
 	}
 	customDir := strings.TrimSpace(cfg.CustomDirectory)
 	if customDir != "" {
@@ -241,7 +249,7 @@ func (a *DesktopApp) ensureAutoDownloadRootDirectory() (string, error) {
 	if err != nil || !baseInfo.IsDir() {
 		return "", errors.New("系统默认下载目录不可用，请在存储设置中手动指定自动下载目录")
 	}
-	defaultDir := filepath.Join(cleanBase, defaultAutoDownloadSubdirName)
+	defaultDir := filepath.Join(cleanBase, autoDownloadSubdirName())
 	if a.overlapsWorkspaceDataDir(defaultDir) {
 		return "", errors.New("默认自动下载目录与工作区数据目录重叠，请在存储设置中重新选择")
 	}

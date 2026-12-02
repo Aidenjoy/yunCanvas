@@ -143,7 +143,7 @@ export default function AssetsPage() {
                     actions={<>
                         <button type="button" className={cn("assets-header-compact-button assets-filter-toggle-button", c.filtersOpen && "is-active")} aria-label="筛选资产" title="筛选资产" aria-pressed={c.filtersOpen} onClick={() => c.setFiltersOpen((open) => !open)}><SlidersHorizontal className="size-4" /></button>
                         {useUserStore.getState().brand ? (
-                            <button type="button" className={cn("assets-header-compact-button whitespace-nowrap shrink-0 px-2.5 text-xs", showCloudSource && "is-active")} onClick={() => setShowCloudSource((v) => !v)}>云端源素材</button>
+                            <button type="button" style={{ width: "auto" }} className={cn("assets-header-compact-button whitespace-nowrap shrink-0 px-2.5 text-xs", showCloudSource && "is-active")} onClick={() => setShowCloudSource((v) => !v)}>云端源素材</button>
                         ) : null}
                     </>}
                     createItems={buildAssetsCreateMenuItems(

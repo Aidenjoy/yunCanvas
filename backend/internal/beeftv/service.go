@@ -98,14 +98,17 @@ func New(opts Options) (*Service, error) {
 	if clientVersion == "" {
 		clientVersion = "dev"
 	}
+	rewroteManagedOrigin := false
 	state, err := loadState(dataDir)
 	if err == nil {
 		if managed := yundashi.ManagedOrigin(); managed != "" {
-			if strings.HasPrefix(state.AuthorizationOrigin, "http://127.0.0.1:") {
+			if strings.HasPrefix(state.AuthorizationOrigin, "http://127.0.0.1:") && state.AuthorizationOrigin != managed {
 				state.AuthorizationOrigin = managed
+				rewroteManagedOrigin = true
 			}
-			if strings.HasPrefix(state.ProviderBaseURL, "http://127.0.0.1:") {
+			if strings.HasPrefix(state.ProviderBaseURL, "http://127.0.0.1:") && state.ProviderBaseURL != managed {
 				state.ProviderBaseURL = managed
+				rewroteManagedOrigin = true
 			}
 		}
 		state.AuthorizationOrigin, err = savedOrigin(state, origin)
@@ -133,6 +136,9 @@ func New(opts Options) (*Service, error) {
 				svc.state.LastError = "正在尝试其他连接方式"
 			}
 		})
+	}
+	if rewroteManagedOrigin {
+		_ = svc.persistState(state)
 	}
 	return svc, nil
 }

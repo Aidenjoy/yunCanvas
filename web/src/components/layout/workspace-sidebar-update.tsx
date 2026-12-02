@@ -5,6 +5,7 @@ import { Download, LoaderCircle, RotateCcw } from "lucide-react";
 import { AppModal } from "@/components/ui/product/app-modal";
 
 import { AppChangelogButton, APP_VERSION } from "@/components/layout/app-changelog-modal";
+import { useUserStore } from "@/stores/use-user-store";
 import { cn } from "@/lib/utils";
 import {
     desktopUpdateActionLabel,
@@ -46,6 +47,7 @@ function statusLine(state: DesktopUpdateState, persistBusy: boolean, latest: str
 }
 
 export function WorkspaceSidebarUpdate({ collapsed, leading }: { collapsed: boolean; leading?: ReactNode }) {
+    const brand = useUserStore((s) => s.brand);
     const reducedMotion = useReducedMotion();
     const updater = useDesktopUpdate();
     const { state, persistBusy, actionBusy, runtime } = updater;
@@ -68,6 +70,7 @@ export function WorkspaceSidebarUpdate({ collapsed, leading }: { collapsed: bool
     const elapsed = usePhaseElapsed(busy, persistBusy ? "saving" : `${state.status}:${state.phase ?? ""}`);
     const slow = elapsed >= 30 && (persistBusy || state.status === "installing" || state.phase === "verifying");
     const amount = state.totalBytes > 0 ? desktopUpdateProgressLabel(state) : "";
+    if (brand) return leading ? <>{leading}</> : null;
     const tooltip = enabled && state.status === "available" && !persistBusy
         ? "当前有可用更新"
         : line ? [line.title, amount, line.detail].filter(Boolean).join("\n") : updateLabel;

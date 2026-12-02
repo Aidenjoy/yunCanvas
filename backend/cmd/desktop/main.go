@@ -13,6 +13,7 @@ import (
 	"infinite-canvas/backend/internal/desktopstorage"
 	"infinite-canvas/backend/internal/desktopupdate"
 	"infinite-canvas/backend/internal/webviewlock"
+	"infinite-canvas/backend/internal/yundashi"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -104,8 +105,12 @@ func desktopAppOptions(app *DesktopApp) *options.App {
 			webviewUserDataPath = webviewlock.ProfileDirForWorkspace(exe, app.dataDir)
 		}
 	}
+	windowTitle := "BeefTV"
+	if custom := yundashi.ProductName(); custom != "" {
+		windowTitle = custom
+	}
 	opts := &options.App{
-		Title:            "BeefTV",
+		Title:            windowTitle,
 		Width:            1440,
 		Height:           960,
 		BackgroundColour: &options.RGBA{R: 13, G: 15, B: 18, A: 255},

@@ -120,6 +120,27 @@ func DataDirName() string {
 	return strings.TrimSpace(loadedContract.DataDirName)
 }
 
+// ProductName returns the configured product display name, or "" when inactive.
+func ProductName() string {
+	load()
+	if !loaded {
+		return ""
+	}
+	return strings.TrimSpace(loadedContract.ProductName)
+}
+
+// AppSlug returns a lowercase identifier prefix for diagnostic/log filenames, or "" when inactive.
+func AppSlug() string {
+	load()
+	if !loaded {
+		return ""
+	}
+	if prefix := strings.TrimSpace(loadedContract.ArtifactPrefix); prefix != "" {
+		return strings.ToLower(prefix)
+	}
+	return "yuncanvas"
+}
+
 // RuntimeDirName returns the isolated Windows runtime descriptor directory name, or "" when inactive.
 func RuntimeDirName() string {
 	load()

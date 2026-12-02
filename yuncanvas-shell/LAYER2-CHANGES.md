@@ -58,3 +58,8 @@
 | `backend/internal/beeftv/origin_yundashi_test.go` | 云大师托管 Origin 放行单测 | 仅测试文件，不影响运行时 |
 | `backend/internal/modelcatalog/admission_yundashi_test.go` | `IsUtokenOnly()` 渠道准入单测 | 仅测试文件，不影响运行时 |
 | `web/public/loading-logo.svg` | 云大师首屏加载 SVG 资源 | 未激活时不使用 |
+| `backend/internal/desktopstorage/location.go` | 默认存储根目录 `DefaultRoot` 支持 `yundashi.DataDirName()` 隔离 | 返回空串时回退 `"BeefTV"` |
+| `backend/cmd/desktop/auto_download.go` | 自动下载默认子目录支持 `yundashi.DataDirName()` 隔离 | 返回空串时回退 `"BeefTV"` |
+| `backend/cmd/desktop/crash_resilience.go` | 崩溃诊断包文件名前缀支持 `yundashi.AppSlug()` 隔离 | 返回空串时保留 `"beeftv-"` |
+| `backend/cmd/desktop/main.go` | Wails 原生窗口标题支持 `yundashi.ProductName()` | 返回空串时回退 `"BeefTV"` |
+| `web/src/components/layout/workspace-sidebar-update.tsx` | 品牌态隐藏上游禁用更新按钮（由 `YundashiUpdateBadge` 接管） | 无契约时保持原版更新按钮 |

@@ -13,7 +13,7 @@ const QUOTA = {
   'backend/internal/runtimeinfo/path_windows.go': { add: 6, del: 2 },
   'backend/internal/channelurl/channelurl.go': { add: 25, del: 2 },
   'backend/internal/beeftv/origin.go': { add: 23, del: 4 },
-  'backend/internal/beeftv/service.go': { add: 12, del: 0 },
+  'backend/internal/beeftv/service.go': { add: 15, del: 0 },
   'backend/internal/modelcatalog/admission.go': { add: 8, del: 0 },
   'backend/internal/bootstrap/runtime.go': { add: 21, del: 0 },
   'backend/internal/platform/feature_availability.go': { add: 12, del: 3 },
@@ -62,6 +62,11 @@ const QUOTA = {
   'backend/internal/beeftv/origin_yundashi_test.go': { add: 37, del: 0 },
   'backend/internal/modelcatalog/admission_yundashi_test.go': { add: 53, del: 0 },
   'web/public/loading-logo.svg': { add: 15, del: 0 },
+  'backend/internal/desktopstorage/location.go': { add: 7, del: 1 },
+  'backend/cmd/desktop/auto_download.go': { add: 10, del: 2 },
+  'backend/cmd/desktop/crash_resilience.go': { add: 4, del: 0 },
+  'backend/cmd/desktop/main.go': { add: 6, del: 1 },
+  'web/src/components/layout/workspace-sidebar-update.tsx': { add: 3, del: 0 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']

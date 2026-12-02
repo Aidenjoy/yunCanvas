@@ -14,6 +14,7 @@ import (
 	"infinite-canvas/backend/internal/bootstrap"
 	"infinite-canvas/backend/internal/buildinfo"
 	"infinite-canvas/backend/internal/diagnostics"
+	"infinite-canvas/backend/internal/yundashi"
 
 	"github.com/wailsapp/wails/v2/pkg/menu"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -88,6 +89,9 @@ func (a *DesktopApp) checkAndArmCrashSentinel(dataDir, fallbackTemp, launchID st
 			return
 		}
 		bundle.FileName = strings.Replace(bundle.FileName, "-diagnostics-", "-last-crash-diagnostics-", 1)
+		if slug := yundashi.AppSlug(); slug != "" && strings.HasPrefix(bundle.FileName, "beeftv-") {
+			bundle.FileName = slug + strings.TrimPrefix(bundle.FileName, "beeftv")
+		}
 		saved := writeStartupDiagnosticSnapshot(dataDir, fallbackTemp, false, bundle)
 		if saved != "" {
 			a.mu.Lock()

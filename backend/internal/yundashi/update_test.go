@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildFakePEInstaller() []byte {
@@ -230,4 +231,73 @@ func TestResolveReleaseTypeCrossPlatform(t *testing.T) {
 	if got := resolveReleaseType(contract, "darwin", "arm64"); got != "custom-override" {
 		t.Fatalf("env override = %q", got)
 	}
+}
+
+func TestUpdateBeginDownloadAsyncReachesReadyWithin3s(t *testing.T) {
+	RegisterDesktopQuitHook(nil)
+	defer RegisterDesktopQuitHook(nil)
+
+	payload := buildFakePEInstaller()
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"type":        "yuncanvas-windows",
+						"version":     "1.1.0",
+						"downloadUrl": srv.URL + "/downloads/YundashiCanvas-1.1.0.exe",
+						"fileName":    "YundashiCanvas-1.1.0.exe",
+						"sha256":      sumHex,
+					},
+				},
+			})
+		case "/downloads/YundashiCanvas-1.1.0.exe":
+			w.Header().Set("Content-Length", "256")
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewUpdateManager(RuntimeContract{
+		Env:        "dev",
+		AppVersion: "1.0.0",
+		Update: &UpdateContract{
+			FeedURL:     srv.URL + "/api/v2/releases/latest",
+			ReleaseType: "yuncanvas-windows",
+		},
+	}, srv.Client())
+	mgr.goos = "windows"
+	mgr.downloadDir = t.TempDir()
+
+	if snap, err := mgr.Check(context.Background()); err != nil || snap.Phase != UpdatePhaseAvailable {
+		t.Fatalf("Check failed: snap=%+v err=%v", snap, err)
+	}
+
+	asyncSnap := mgr.BeginDownloadAsync()
+	if asyncSnap.Phase != UpdatePhaseDownloading {
+		t.Fatalf("expected downloading immediately, got %+v", asyncSnap)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		s := mgr.Snapshot()
+		if s.Phase == UpdatePhaseReady {
+			if _, err := os.Stat(s.DownloadedPath); err != nil {
+				t.Fatalf("downloaded file missing: %v", err)
+			}
+			return
+		}
+		if s.Phase == UpdatePhaseError {
+			t.Fatalf("async download entered error: %s", s.Error)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("async download timed out in phase %s", mgr.Snapshot().Phase)
 }

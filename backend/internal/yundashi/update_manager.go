@@ -85,6 +85,15 @@ func resolveReleaseType(contract RuntimeContract, goos, goarch string) string {
 	return DefaultReleaseType(goos, goarch)
 }
 
+func resolveUpdateDownloadDir(goos string) string {
+	if goos == "windows" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			return filepath.Join(localAppData, "Temp", "yuncanvas-updates")
+		}
+	}
+	return filepath.Join(os.TempDir(), "yuncanvas-updates")
+}
+
 func NewUpdateManager(contract RuntimeContract, httpClient *http.Client) *UpdateManager {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
@@ -118,7 +127,7 @@ func NewUpdateManager(contract RuntimeContract, httpClient *http.Client) *Update
 		feedURL:     feedURL,
 		releaseType: releaseType,
 		goos:        runtime.GOOS,
-		downloadDir: filepath.Join(os.TempDir(), "yuncanvas-updates"),
+		downloadDir: resolveUpdateDownloadDir(runtime.GOOS),
 		env:         strings.TrimSpace(contract.Env),
 		state: UpdateSnapshot{
 			Phase:            UpdatePhaseIdle,
@@ -215,6 +224,23 @@ func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 	return snap, nil
 }
 
+func (m *UpdateManager) BeginDownloadAsync() UpdateSnapshot {
+	m.mu.Lock()
+	if m.state.Phase == UpdatePhaseAvailable || m.state.Phase == UpdatePhaseError {
+		m.state.Phase = UpdatePhaseDownloading
+		m.state.ReceivedBytes = 0
+		m.state.TotalBytes = 0
+		m.state.Error = ""
+		go func() {
+			_, _ = m.Download(context.Background())
+		}()
+	}
+	snap := m.state
+	snap.InstallSupported = HasDesktopQuitHook()
+	m.mu.Unlock()
+	return snap
+}
+
 func (m *UpdateManager) Download(ctx context.Context) (UpdateSnapshot, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -239,7 +265,13 @@ func (m *UpdateManager) Download(ctx context.Context) (UpdateSnapshot, error) {
 		expectedSHA = m.expectedSHA
 		m.mu.RUnlock()
 	}
-	if snap.Phase != UpdatePhaseAvailable || snap.DownloadURL == "" {
+	if (snap.Phase != UpdatePhaseAvailable && snap.Phase != UpdatePhaseDownloading) || snap.DownloadURL == "" {
+		m.mu.Lock()
+		if m.state.Phase == UpdatePhaseDownloading {
+			m.state.Phase = UpdatePhaseError
+			m.state.Error = "当前没有可下载的新版本"
+		}
+		m.mu.Unlock()
 		return m.Snapshot(), errors.New("当前没有可下载的新版本")
 	}
 

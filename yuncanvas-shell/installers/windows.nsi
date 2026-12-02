@@ -139,11 +139,11 @@ Function PrepareInstallDir
     ${EndIf}
   ${GetRoot} "$1" $2
   ${If} $2 == "$1"
-    StrCpy $1 "$1\云大师画布"
+    StrCpy $1 "$1\YundashiCanvas"
   ${Else}
     ${GetFileName} "$1" $2
-    ${If} $2 != "云大师画布"
-      StrCpy $1 "$1\云大师画布"
+    ${If} $2 != "YundashiCanvas"
+      StrCpy $1 "$1\YundashiCanvas"
     ${EndIf}
   ${EndIf}
   # An existing final folder is only reused when it is a previous 云大师画布
@@ -554,6 +554,9 @@ Section "Uninstall"
   SetOutPath "$0"
   StrCpy $CleanDir "$INSTDIR"
   Call un.RemovePayload
+  RMDir /r "$INSTDIR\plugin-packages"
+  Delete "$INSTDIR\yuncanvas-runtime.json"
+  RMDir "$INSTDIR"
   # A stale uninstaller copied from an older location must not unregister
   # or remove shortcuts for the current installation.
   ReadRegStr $RegisteredInstallDir HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "InstallLocation"

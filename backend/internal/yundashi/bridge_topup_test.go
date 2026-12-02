@@ -181,7 +181,7 @@ func TestTopupFlowWithUTokenDesktopAuth(t *testing.T) {
 	orderStatus.Store("success")
 	recPaid := httptest.NewRecorder()
 	b.handleTopupReconcile(recPaid, httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/reconcile", strings.NewReader(`{"trade_no":"USR1NOabc123"}`)))
-	if !strings.Contains(recPaid.Body.String(), `"status":"paid"`) || !strings.Contains(recPaid.Body.String(), `"credited":true`) {
-		t.Fatalf("expected paid, got %s", recPaid.Body.String())
+	if !strings.Contains(recPaid.Body.String(), `"status":"success"`) || !strings.Contains(recPaid.Body.String(), `"credited":true`) {
+		t.Fatalf("expected success, got %s", recPaid.Body.String())
 	}
 }

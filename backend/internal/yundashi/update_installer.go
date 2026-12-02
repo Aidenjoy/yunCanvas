@@ -3,7 +3,6 @@ package yundashi
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"sync"
 )
 
@@ -42,23 +41,5 @@ func LaunchInstaller(filePath, goos string) error {
 	if _, err := os.Stat(filePath); err != nil {
 		return fmt.Errorf("installer not found: %w", err)
 	}
-	switch goos {
-	case "windows":
-		cmd := exec.Command(filePath)
-		cmd.Dir = os.TempDir()
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		_ = cmd.Process.Release()
-		return nil
-	case "darwin":
-		cmd := exec.Command("open", filePath)
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		_ = cmd.Process.Release()
-		return nil
-	default:
-		return fmt.Errorf("unsupported install platform: %s", goos)
-	}
+	return launchInstallerPlatform(filePath, goos)
 }

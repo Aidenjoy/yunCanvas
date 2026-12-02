@@ -1,7 +1,6 @@
 package yundashi
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -37,13 +36,8 @@ func registerUpdateRoutes(api gin.IRouter, b *Bridge) {
 	})
 
 	api.POST("/yundashi/update/download", func(c *gin.Context) {
-		snap := mgr.Snapshot()
-		if snap.Phase != UpdatePhaseDownloading && snap.Phase != UpdatePhaseReady {
-			go func() {
-				_, _ = mgr.Download(context.Background())
-			}()
-		}
-		c.JSON(http.StatusOK, gin.H{"code": 0, "data": mgr.Snapshot(), "msg": "ok"})
+		snap := mgr.BeginDownloadAsync()
+		c.JSON(http.StatusOK, gin.H{"code": 0, "data": snap, "msg": "ok"})
 	})
 
 	api.POST("/yundashi/update/install", func(c *gin.Context) {
