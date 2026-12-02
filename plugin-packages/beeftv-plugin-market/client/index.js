@@ -242,7 +242,7 @@ export function activate(host) {
             key: id,
             "data-testid": `market-plugin-card-${id}`,
             name: item.name || id,
-            description: item.description || "暂无简介",
+            description: (item.description || "暂无简介").replace(/BeefTV/g, globalThis.__YUNCANVAS_BRAND__?.productName || "BeefTV"),
             sourceLabel: item.bundled ? "官方" : "第三方",
             status: installed ? "已安装" : "未安装",
             onOpen: () => handleOpenDetail(item),

@@ -91,6 +91,7 @@ export type BeefTVTopUpCheckoutResult = {
     credit: { currency: string; value: string };
     opened: boolean;
     openError?: string;
+    checkoutUrl?: string;
 };
 
 export type BeefTVTopUpReconcileResult = {

@@ -59,7 +59,7 @@ func RegisterWorkspaceRoutes(r *gin.RouterGroup, bootstrap workspaceBootstrap) {
 			return
 		}
 		contract := LocalDesktopContract()
-		ok(c, gin.H{
+		payload := gin.H{
 			"contractVersion": contract.Version,
 			"profile":         contract.Profile,
 			"capabilities":    contract.Capabilities,
@@ -74,7 +74,11 @@ func RegisterWorkspaceRoutes(r *gin.RouterGroup, bootstrap workspaceBootstrap) {
 			"logicalModels": logicalModels,
 			"runtimeLimits": limits,
 			"features":      features,
-		})
+		}
+		if contract.Brand != nil {
+			payload["brand"] = contract.Brand
+		}
+		ok(c, payload)
 	})
 	r.GET("/workspace/model-config", func(c *gin.Context) {
 		if _, err := workspaceForLocalRequest(c, bootstrap); err != nil {

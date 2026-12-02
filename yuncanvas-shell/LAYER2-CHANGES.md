@@ -1,0 +1,56 @@
+# Layer 2 上游改动登记表 (`yuncanvas-shell/LAYER2-CHANGES.md`)
+
+所有 Layer 2 钩子均遵循以下原则：
+1. **未加载 `yuncanvas-runtime.json` 时 100% 退回原版 BeefTV 行为**，确保上游已有 Go / Web 单测全绿；
+2. 不修改 `backend/internal/app/`（`appLines <= 8047`）与 `handlersUsingAppService == 0`；
+3. 受 `scripts/verify-layer2.mjs` 双向 QUOTA 与 `scripts/structure-budget.mjs` 门禁保护。
+
+| 文件 | 改动目的 | 无契约回退保证 |
+| :--- | :--- | :--- |
+| `backend/internal/runtimeinfo/runtimeinfo.go` | 数据目录名支持 `yundashi.DataDirName()` 隔离 | 返回空串时回退 `"BeefTV"` |
+| `backend/internal/runtimeinfo/path_windows.go` | Windows 运行时描述/锁目录支持 `yundashi.RuntimeDirName()` | 返回空串时回退 `".beeftv"` |
+| `backend/internal/channelurl/channelurl.go` | `IsBeefTVHost` / `IsBeefTVManagedDomain` / `CanonicalBeefTVOrigin` 放行契约注入的托管 Origin | `ManagedOrigin()` 为空时仅认 `beeftv.cn`/`beeftv.app` |
+| `backend/internal/beeftv/origin.go` | `CanonicalOrigin` 与 `IsManagedBaseURL` 放行 `yundashi.ManagedOrigin()`（含阶段 1B `127.0.0.1` 本地桥） | `ManagedOrigin()` 为空时走原白名单 |
+| `backend/internal/beeftv/service.go` | 重启时将持久化连接中的旧 `127.0.0.1:<旧端口>` 刷新为当前 `yundashi.ManagedOrigin()` | `ManagedOrigin()` 为空时不改写 |
+| `backend/internal/bootstrap/runtime.go` | `yundashi.Active()` 时启动本地协议桥并在 `Close()` 时优雅关闭 | 未激活时不启动本地桥 |
+| `backend/internal/platform/feature_availability.go` | `localMode` 下若 `yundashi.IsUtokenOnly()` 为真则关闭 `CustomChannelsEnabled` | 未激活时保持 `CustomChannelsEnabled = true` |
+| `backend/internal/handler/desktop_contract.go` | `LocalDesktopContract()` 在契约激活时下发只读 `brand` 字段 | 未激活时 `Brand` 为 `nil`（`omitempty`） |
+| `backend/internal/handler/workspace.go` | `/workspace/bootstrap` 在 `contract.Brand != nil` 时透传 `brand` 字段给前端 | 未激活时不输出 `brand` |
+| `web/src/lib/channel-url.ts` | 支持注入 `managedGatewayOrigin` 并在 `isManagedGatewayEndpoint` 放行 | 未注入时仅认 `BEEFTV_OFFICIAL_HOSTS` |
+| `web/src/stores/use-user-store.ts` | 存储可选 `brand` 只读契约 | 默认 `null` |
+| `web/src/lib/user-session.ts` | 水合后端下发的 `brand` 并同步 `setManagedGatewayOrigin` | 无 `brand` 时不修改任何行为 |
+| `web/src/services/api/workspace.ts` | `WorkspaceBootstrapPayload` 增加可选 `brand` 类型 | 可选字段，向后兼容 |
+| `web/src/components/brand/brand-logo.tsx` | 品牌态且未自定义 Logo 时渲染 `YundashiBrandMark` | 未激活时走原 `BeefTV` Logo |
+| `web/src/components/model-logo.tsx` | 品牌态下将 `beeftv`/`beef` 渠道图标替换为 `/logo.svg` | 未激活时走原图标 |
+| `web/src/components/ui/aceternity/full-screen-loader.tsx` | 品牌态时渲染 `YundashiLoadingLogo` | 未激活时走原 `beeftv-loading-logo` |
+| `web/src/components/layout/workspace-sidebar-nav.tsx` | `BeefTV MCP` 菜单标题读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/pages/agents/index.tsx` | `BeefTV MCP` 页面标题读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/pages/skills/marketplace.tsx` | `BeefTV 市场` 标签读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/pages/settings/channel-settings-pane.tsx` | 渠道描述读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/components/layout/workspace-sidebar-social-links.tsx` | `hideUpstreamLinks` 为真时隐藏 BeefTV 官网与 GitHub 外链 | 默认 `false`，原样渲染 |
+| `web/src/components/layout/workspace-sidebar-account.tsx` | 侧栏账号区读 `brand.productName`，品牌态挂载 `YundashiUpdateBadge` | 默认回退 `"BeefTV"`，`brand === null` 不渲染更新徽标 |
+| `web/src/components/beeftv-connection-actions.tsx` | 登录/连接按钮读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/components/account-settings/account-balance-pane.tsx` | 退出账号弹窗文案读 `brand.productName`，品牌态挂载 `YundashiUpdateSection` | 默认回退 `"BeefTV"`，`brand === null` 不渲染更新区块 |
+| `web/src/components/account-settings/account-settings-modal.tsx` | 账号设置模型渠道标题读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/components/onboarding/first-creation-guide.tsx` | 欢迎引导结束按钮读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/pages/skills/publishing-panel.tsx` | `hideUpstreamLinks` 为真时不回退 `https://beeftv.cn/skills` | 默认 `false`，保留原回退 |
+| `web/src/stores/use-config-store.ts` | `effectiveConfigForCustomChannels` 关闭自定义渠道时保留内置托管渠道 | `customChannelsEnabled` 为真时原样返回 |
+| `web/src/pages/settings/model-default-grid.tsx` | 无模型时按 `customChannelsEnabled` 控制「添加模型渠道」入口，渠道标签读 `brand.productName` | 默认 `true` / 回退 `"BeefTV"` |
+| `web/src/pages/home/home-dashboard.tsx` | 首页 `agent` 入口与 `aria-label` 动态读 `brand.productName` | 无品牌契约时保留 `"Beef Agent"` / `"BeefTV"` |
+| `web/src/pages/canvas/canvas-assistant-sidebar.tsx` | 画布右侧助手面板标题与 `aria-label` 动态读 `brand.productName` | 无品牌契约时回退 `"BeefTV Agent"` |
+| `web/src/pages/plugins/index.tsx` | 插件卡片描述将 `BeefTV` 动态替换为 `brand.productName` | 无品牌契约时保留原描述 |
+| `web/vite.config.ts` | 开发代理 `/api` 与 `/api/ops` 设为 `changeOrigin: false` 保持同源并按 `VITE_OWNER_TOKEN_FILE` 注入 `X-Beeftv-Owner` | 仅作用于 `vite dev` 代理，生产包不受影响 |
+| `web/src/hooks/use-external-asset-sources.ts` | 品牌态下接入 `useYundashiSourceAssets` 云端源素材 | `brand === null` 时返回原版 `createLocalExternalAssetSourceState()` |
+| `web/src/pages/assets/index.tsx` | 品牌态下展示「云端源素材」切换按钮与面板 | `brand === null` 时保持原版个人资产库 |
+| `web/src/pages/settings/prompt-preferences-pane.tsx` | 品牌态下展示「云端 Prompt 模板库」面板 | `brand === null` 时保持原版提示词设置 |
+| `backend/internal/modelcatalog/admission.go` | `yundashi.IsUtokenOnly()` 下放行内置托管渠道 `beeftv` | 未激活时保持原版校验 |
+| `web/src/services/api/web-search.ts` | 联网搜索默认提示读 `brand.productName` | 默认回退 `"BeefTV"` |
+| `web/src/components/account-settings/account-builtin-plugins.tsx` | `customChannelsEnabled === false` 时隐藏第三方渠道插件并替换描述中的 `BeefTV` | 默认 `true` / 回退 `"BeefTV"` |
+| `web/src/components/channel-headers-editor.tsx` | `hideUpstreamLinks` 为真时隐藏上游 GitHub User-Agent 提示 | 默认 `false`，保留原提示 |
+| `plugin-packages/beeftv-plugin-market/client/index.js` | 市场卡片描述中的 `BeefTV` 动态读 `__YUNCANVAS_BRAND__.productName` | 无契约时回退 `"BeefTV"` |
+| `backend/internal/handler/appearance.go` | `/api/public/appearance` 品牌契约激活时替换产品名与 Logo | 未激活时返回原版外观配置 |
+| `backend/internal/handler/plugin.go` | `/api/plugins` 在 `yundashi.IsUtokenOnly()` 下过滤第三方渠道 protocol 插件 | 未激活时返回完整插件列表 |
+| `backend/internal/beeftv/topup.go` | `TopUpCheckoutResult` 透传 `checkoutUrl` 字段供前端兜底跳转 | 字段为空时保持原行为 |
+| `web/src/services/api/beeftv-connection.ts` | `BeefTVTopUpCheckoutResult` 增加可选 `checkoutUrl` 类型 | 可选字段，向后兼容 |
+| `web/src/lib/assistant-model.ts` | 助手默认模型与品牌兼容适配 | 无契约时保持原版模型选择 |
+| `web/src/stores/use-appearance-store.ts` | 初始化时优先读取 `__YUNCANVAS_BRAND__` 防止页面首屏品牌闪烁 | 无契约时回退默认 `"BeefTV"` |

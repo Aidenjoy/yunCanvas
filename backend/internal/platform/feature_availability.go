@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"infinite-canvas/backend/internal/kernel"
+	"infinite-canvas/backend/internal/yundashi"
 	"strings"
 	"time"
 
@@ -56,7 +57,11 @@ func DefaultFeatureAvailability() FeatureAvailability {
 
 func (s *Service) FeatureAvailability() (*PublicFeatureAvailability, error) {
 	if s != nil && s.localMode {
-		return publicFeatureAvailability(nil, DefaultFeatureAvailability()), nil
+		avail := DefaultFeatureAvailability()
+		if yundashi.IsUtokenOnly() {
+			avail.CustomChannelsEnabled = false
+		}
+		return publicFeatureAvailability(nil, avail), nil
 	}
 	return s.hostedFeatureAvailability()
 }
@@ -74,7 +79,9 @@ func (s *Service) FeatureEnabled(feature string) (bool, error) {
 		switch feature {
 		case FeatureFrontendModels:
 			return false, nil
-		case FeatureShortDrama, FeatureTaskCenter, FeatureCustomChannels, FeaturePluginCenter, FeatureSystemPlugins, FeatureTimelineTranscription:
+		case FeatureCustomChannels:
+			return !yundashi.IsUtokenOnly(), nil
+		case FeatureShortDrama, FeatureTaskCenter, FeaturePluginCenter, FeatureSystemPlugins, FeatureTimelineTranscription:
 			return true, nil
 		}
 	}

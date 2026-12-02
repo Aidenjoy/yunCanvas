@@ -5,6 +5,7 @@ import { CircleUserRound, RefreshCw } from "lucide-react";
 import type { CollectionHeaderProps } from "@/components/layout/collection-header";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { getDesktopAppBinding } from "@/services/desktop-runtime";
+import { useUserStore } from "@/stores/use-user-store";
 import { getSkill, listSkills, type Skill } from "@/services/api/skills";
 import { disconnectMarketAuthorization, preparePublication, refreshPublication, startMarketAuthorization, submitPublication, uploadPublication, type MarketAuthorization, type MarketSubmission, type PublishPlan, type SkillMetadata, type PublicationTarget } from "@/services/api/skill-market";
 import { canSubmitPublication, capabilityOptions, needsPublicationTargetCorrection, publicationStatus, requirementLabel, unsupportedRequirements } from "./market-copy";
@@ -54,7 +55,8 @@ export function SkillPublishingPanel({ planId, renderHeader }: PublishingPanelPr
     const currentSubmission = current ? undefined : currentRow?.submission;
     const keyword = query.trim().toLocaleLowerCase();
     const visiblePublications = publications.filter(item => `${item.metadata.name} ${item.metadata.description} ${publicationStatus(item.status)}`.toLocaleLowerCase().includes(keyword));
-    const website = auth.websiteUrl || "https://beeftv.cn/skills";
+    const hideUpstreamLinks = useUserStore((state) => state.brand?.hideUpstreamLinks ?? false);
+    const website = auth.websiteUrl || (hideUpstreamLinks ? "" : "https://beeftv.cn/skills");
     const replace = (next: PublishPlan) => { setPlans(items => [next, ...items.filter(item => item.planId !== next.planId)]); setSelected(next.planId); setConfirmed(false); setParams({ tab: "publish", planId: next.planId }); };
     const reload = useCallback(() => setRevision(value => value + 1), []);
     useEffect(() => {

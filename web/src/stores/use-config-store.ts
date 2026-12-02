@@ -631,7 +631,7 @@ export function useEffectiveConfig() {
 
 export function effectiveConfigForCustomChannels(config: AiConfig, customChannelsEnabled: boolean): AiConfig {
     if (customChannelsEnabled) return config;
-    const channels = config.channels.filter((channel) => channel.scope === "system");
+    const channels = config.channels.filter((channel) => channel.scope === "system" || channel.id === "beeftv" || channel.pinned === true);
     return normalizeConfigSnapshot({ config: { ...config, channels } }).config;
 }
 

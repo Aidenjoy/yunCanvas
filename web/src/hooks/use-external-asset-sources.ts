@@ -1,8 +1,10 @@
 import { useMemo } from "react";
 
 import type { AssetLibraryPickerFolder, AssetLibraryPickerItem } from "@/components/assets/asset-library-picker-modal";
+import { useYundashiSourceAssets } from "@/components/yundashi/use-yundashi-source-assets";
 import type { ExternalAssetPickerReference } from "@/lib/plugins/plugin-types";
 import type { Asset } from "@/stores/use-asset-store";
+import { useUserStore } from "@/stores/use-user-store";
 
 export type ExternalAssetSourceState = {
     items: AssetLibraryPickerItem[];
@@ -38,7 +40,10 @@ export function createLocalExternalAssetSourceState(): ExternalAssetSourceState 
     };
 }
 
-/** Local workspaces never enumerate or write external SaaS/cloud asset sources. */
-export function useExternalAssetSources(_open: boolean): ExternalAssetSourceState {
-    return useMemo(() => createLocalExternalAssetSourceState(), []);
+/** Local workspaces never enumerate or write external SaaS/cloud asset sources unless branded. */
+export function useExternalAssetSources(open: boolean): ExternalAssetSourceState {
+    const brand = useUserStore((state) => state.brand);
+    const localState = useMemo(() => createLocalExternalAssetSourceState(), []);
+    const cloudState = useYundashiSourceAssets(Boolean(brand) && open);
+    return brand ? cloudState : localState;
 }

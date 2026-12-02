@@ -1,0 +1,326 @@
+package yundashi
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+const utokenDesktopClientID = "yun-token-desktop"
+
+type pendingAuth struct {
+	DeviceCode   string
+	UserCode     string
+	State        string
+	CodeVerifier string
+	Authorized   bool
+	ErrCode      string
+	BalanceCNY   string
+	Quota        int64
+	QuotaPerUnit int64
+}
+
+func (b *Bridge) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
+	state := randomHex(16) // 32 chars
+	deviceCode := randomHex(24)
+	userCode := strings.ToUpper(randomHex(4))
+
+	b.mu.Lock()
+	b.pending[deviceCode] = &pendingAuth{
+		DeviceCode: deviceCode,
+		UserCode:   userCode,
+		State:      state,
+	}
+	b.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"device_code":               deviceCode,
+		"user_code":                 userCode,
+		"verification_uri":          b.origin + "/desktop-auth",
+		"verification_uri_complete": b.origin + "/desktop-auth?state=" + url.QueryEscape(state),
+		"expires_in":                600,
+		"interval":                  2,
+	})
+}
+
+func (b *Bridge) handleDesktopAuth(w http.ResponseWriter, r *http.Request) {
+	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	if state == "" {
+		http.Error(w, "missing state", http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	var target *pendingAuth
+	for _, p := range b.pending {
+		if p.State == state {
+			target = p
+			break
+		}
+	}
+	if target == nil {
+		b.mu.Unlock()
+		http.Error(w, "invalid state", http.StatusBadRequest)
+		return
+	}
+	verifier := randomHex(32) // 64 chars
+	target.CodeVerifier = verifier
+	b.mu.Unlock()
+
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	q := url.Values{}
+	q.Set("response_type", "code")
+	q.Set("client_id", utokenDesktopClientID)
+	q.Set("redirect_uri", b.origin+"/desktop-auth/callback")
+	q.Set("state", state)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+
+	http.Redirect(w, r, b.utokenURL("/api/desktop-auth/authorize?"+q.Encode()), http.StatusFound)
+}
+
+func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	if code == "" || state == "" {
+		http.Error(w, "missing code or state", http.StatusBadRequest)
+		return
+	}
+
+	b.mu.RLock()
+	var target *pendingAuth
+	for _, p := range b.pending {
+		if p.State == state {
+			target = p
+			break
+		}
+	}
+	var verifier string
+	if target != nil {
+		verifier = target.CodeVerifier
+	}
+	b.mu.RUnlock()
+
+	if target == nil || verifier == "" {
+		http.Error(w, "invalid or expired state", http.StatusBadRequest)
+		return
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", utokenDesktopClientID)
+	form.Set("code", code)
+	form.Set("redirect_uri", b.origin+"/desktop-auth/callback")
+	form.Set("code_verifier", verifier)
+
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL("/api/desktop-auth/token"), strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		http.Error(w, "token exchange failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		http.Error(w, "token exchange rejected", http.StatusBadGateway)
+		return
+	}
+
+	var tokenResp struct {
+		AccessToken    string `json:"access_token"`
+		LanguageAPIKey string `json:"language_api_key"`
+		User           struct {
+			ID          int    `json:"id"`
+			Username    string `json:"username"`
+			DisplayName string `json:"display_name"`
+			Group       string `json:"group"`
+		} `json:"user"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil || tokenResp.AccessToken == "" {
+		http.Error(w, "invalid token response", http.StatusBadGateway)
+		return
+	}
+
+	sess := &persistedSession{
+		DesktopToken:   tokenResp.AccessToken,
+		LanguageAPIKey: tokenResp.LanguageAPIKey,
+		BridgeAPIKey:   "sk-yundashi-" + randomHex(16),
+		UserID:         tokenResp.User.ID,
+		Username:       tokenResp.User.Username,
+		DisplayName:    tokenResp.User.DisplayName,
+		Group:          tokenResp.User.Group,
+	}
+	b.mu.Lock()
+	b.session = sess
+	b.mu.Unlock()
+	_ = b.saveSession(sess)
+
+	// Populate CookieJar immediately
+	_ = b.refreshSessionCookie(r.Context())
+
+	balCNY, quota := b.fetchBalance(r.Context())
+
+	b.mu.Lock()
+	target.Authorized = true
+	target.BalanceCNY = balCNY
+	target.Quota = quota
+	target.QuotaPerUnit = 500000
+	b.mu.Unlock()
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`<!doctype html><html><meta charset="utf-8"><title>授权成功</title><body style="font-family:sans-serif;text-align:center;padding:48px;"><h2>授权成功，可返回云大师画布</h2></body></html>`))
+}
+
+func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceCode string `json:"device_code"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	b.mu.RLock()
+	p := b.pending[req.DeviceCode]
+	sess := b.session
+	b.mu.RUnlock()
+
+	if p == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "expired_token", "error_description": "device code not found"})
+		return
+	}
+	if !p.Authorized || sess == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "authorization_pending", "error_description": "waiting for user"})
+		return
+	}
+
+	displayName := sess.DisplayName
+	if displayName == "" {
+		displayName = sess.Username
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"api_key":  sess.BridgeAPIKey,
+		"base_url": b.origin + "/v1",
+		"market":   "enterprise",
+		"group":    "enterprise",
+		"key_name": "云大师画布",
+		"token_id": sess.UserID,
+		"account": map[string]any{
+			"id":           sess.UserID,
+			"username":     sess.Username,
+			"display_name": displayName,
+			"email":        "",
+		},
+		"balance_cny":    p.BalanceCNY,
+		"quota":          p.Quota,
+		"quota_per_unit": p.QuotaPerUnit,
+	})
+}
+
+func (b *Bridge) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (b *Bridge) handleDeviceCancel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceCode string `json:"device_code"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	b.mu.Lock()
+	delete(b.pending, req.DeviceCode)
+	b.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (b *Bridge) handleDeleteConnection(w http.ResponseWriter, r *http.Request) {
+	b.mu.RLock()
+	sess := b.session
+	b.mu.RUnlock()
+	if sess != nil && sess.DesktopToken != "" {
+		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL("/api/desktop-auth/revoke"), nil)
+		req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
+		if resp, err := b.httpClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+	b.clearSession()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (b *Bridge) refreshSessionCookie(ctx context.Context) error {
+	_, err := b.sf.Do("refresh_session_cookie", func() (any, error) {
+		b.mu.RLock()
+		sess := b.session
+		b.mu.RUnlock()
+		if sess == nil || sess.DesktopToken == "" {
+			return nil, errors.New("no desktop session")
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL("/api/desktop-auth/session"), nil)
+		req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
+		resp, err := b.httpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("desktop-auth/session returned %d", resp.StatusCode)
+		}
+		return nil, nil
+	})
+	return err
+}
+
+// doUserAuthRequest executes a UserAuth-protected utoken request with CookieJar + New-Api-User,
+// automatically refreshing the session cookie on 401 and retrying once.
+func (b *Bridge) doUserAuthRequest(ctx context.Context, method, path, contentType string, body []byte) (*http.Response, error) {
+	b.mu.RLock()
+	sess := b.session
+	b.mu.RUnlock()
+	if sess == nil {
+		return nil, errors.New("not authenticated")
+	}
+
+	u, _ := url.Parse(b.utokenURL(path))
+	if len(b.jar.Cookies(u)) == 0 {
+		if err := b.refreshSessionCookie(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	send := func() (*http.Response, error) {
+		var reader io.Reader
+		if body != nil {
+			reader = bytes.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, b.utokenURL(path), reader)
+		if err != nil {
+			return nil, err
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		req.Header.Set("New-Api-User", strconv.Itoa(sess.UserID))
+		return b.httpClient.Do(req)
+	}
+
+	resp, err := send()
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		_ = resp.Body.Close()
+		if err := b.refreshSessionCookie(ctx); err != nil {
+			return nil, err
+		}
+		return send()
+	}
+	return resp, nil
+}

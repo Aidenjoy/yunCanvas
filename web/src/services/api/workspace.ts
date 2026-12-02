@@ -3,7 +3,7 @@ import type { ModelProtocol } from "@/lib/model-protocols";
 import { http } from "@/services/api/request";
 import type { WorkspaceCapabilityContract } from "@/services/workspace-mode";
 import type { AiConfig } from "@/stores/use-config-store";
-import type { FeatureAvailability, LocalUser, RuntimeLimits } from "@/stores/use-user-store";
+import type { DesktopBrand, FeatureAvailability, LocalUser, RuntimeLimits } from "@/stores/use-user-store";
 
 export type ModelCapabilityDraftInput = {
     capability?: string;
@@ -38,6 +38,7 @@ export type WorkspaceBootstrapPayload = {
     storageMode: "local";
     runtimeLimits?: RuntimeLimits;
     features?: FeatureAvailability;
+    brand?: DesktopBrand;
 };
 
 export const WORKSPACE_BOOTSTRAP_TIMEOUT_MS = 15_000;

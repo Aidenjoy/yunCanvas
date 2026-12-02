@@ -22,6 +22,7 @@ import { CanvasAssistantApprovalCard, CanvasAssistantMandateBar } from "./canvas
 import { CanvasAssistantReply, CanvasAssistantTurnView, CanvasAssistantUserMessage } from "./canvas-assistant-turn";
 import { AssistantReasoning } from "@/components/ai/message-reasoning";
 import { usePluginSlot } from "@/lib/plugins/slot-registry";
+import { useUserStore } from "@/stores/use-user-store";
 import { ASSISTANT_LIVE_TURN_KEY, ASSISTANT_MAX_WIDTH, ASSISTANT_MIN_WIDTH, type CanvasAssistantController } from "./use-canvas-assistant";
 import { isAssistantProviderUnreadyReason } from "./canvas-assistant-recovery";
 import "./canvas-assistant-sidebar.css";
@@ -246,12 +247,13 @@ export function CanvasAssistantSidebar(props: Props) {
     const ActivePluginPanelComp = activePluginPanel?.payload.component;
 
     const sessionsDisabled = assistant.streaming || assistant.sessionBusy || assistant.compacting;
+    const agentTitle = `${useUserStore((state) => state.brand?.productName || "BeefTV")} Agent`;
 
     const content = (
         <div className="canvas-assistant-panel" data-canvas-no-zoom>
             <header className="canvas-assistant-header" data-streaming={assistant.streaming ? "true" : undefined}>
                 <div className="canvas-assistant-heading">
-                    <h2>BeefTV Agent</h2>
+                    <h2>{agentTitle}</h2>
                     {assistant.streaming ? (
                         <span className="canvas-assistant-live-badge" aria-hidden="true">
                             <span className="canvas-assistant-live-dot" />
@@ -574,7 +576,7 @@ export function CanvasAssistantSidebar(props: Props) {
                 closable={false}
                 onClose={() => assistant.setOpen(false)}
                 size="min(380px, 92vw)"
-                aria-label="BeefTV Agent"
+                aria-label={agentTitle}
             >
                 {content}
             </AppDrawer>
@@ -582,7 +584,7 @@ export function CanvasAssistantSidebar(props: Props) {
     }
 
     return (
-        <aside ref={sidebarRef} className="canvas-assistant-sidebar" aria-label="BeefTV Agent" style={{ width: assistant.width, flexBasis: assistant.width }}>
+        <aside ref={sidebarRef} className="canvas-assistant-sidebar" aria-label={agentTitle} style={{ width: assistant.width, flexBasis: assistant.width }}>
             <button
                 type="button"
                 className="canvas-assistant-resize"

@@ -1,0 +1,116 @@
+#!/usr/bin/env node
+import { execFileSync, spawnSync } from 'node:child_process'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolve(__dirname, '../..')
+
+// Layer 2 upstream file modification quota (max added + deleted lines per file).
+// Keep every hook minimal and 100% fallback-safe when yuncanvas-runtime.json is absent.
+const QUOTA = {
+  'backend/internal/runtimeinfo/runtimeinfo.go': { add: 6, del: 2 },
+  'backend/internal/runtimeinfo/path_windows.go': { add: 6, del: 2 },
+  'backend/internal/channelurl/channelurl.go': { add: 25, del: 2 },
+  'backend/internal/beeftv/origin.go': { add: 23, del: 4 },
+  'backend/internal/beeftv/service.go': { add: 12, del: 0 },
+  'backend/internal/modelcatalog/admission.go': { add: 8, del: 0 },
+  'backend/internal/bootstrap/runtime.go': { add: 21, del: 0 },
+  'backend/internal/platform/feature_availability.go': { add: 12, del: 3 },
+  'backend/internal/handler/desktop_contract.go': { add: 25, del: 2 },
+  'backend/internal/handler/workspace.go': { add: 6, del: 2 },
+  'web/src/lib/channel-url.ts': { add: 15, del: 2 },
+  'web/src/stores/use-user-store.ts': { add: 19, del: 4 },
+  'web/src/lib/user-session.ts': { add: 10, del: 2 },
+  'web/src/services/api/workspace.ts': { add: 10, del: 2 },
+  'web/src/components/brand/brand-logo.tsx': { add: 6, del: 1 },
+  'web/src/components/model-logo.tsx': { add: 6, del: 0 },
+  'web/src/components/ui/aceternity/full-screen-loader.tsx': { add: 6, del: 2 },
+  'web/src/components/layout/workspace-sidebar-nav.tsx': { add: 3, del: 2 },
+  'web/src/pages/agents/index.tsx': { add: 4, del: 2 },
+  'web/src/pages/skills/marketplace.tsx': { add: 3, del: 1 },
+  'web/src/pages/settings/channel-settings-pane.tsx': { add: 21, del: 13 },
+  'web/src/pages/settings/model-default-grid.tsx': { add: 5, del: 2 },
+  'web/src/stores/use-config-store.ts': { add: 1, del: 1 },
+  'web/src/pages/home/home-dashboard.tsx': { add: 13, del: 9 },
+  'web/src/pages/canvas/canvas-assistant-sidebar.tsx': { add: 5, del: 3 },
+  'web/src/pages/plugins/index.tsx': { add: 2, del: 1 },
+  'web/vite.config.ts': { add: 19, del: 3 },
+  'web/src/hooks/use-external-asset-sources.ts': { add: 8, del: 3 },
+  'web/src/pages/assets/index.tsx': { add: 11, del: 0 },
+  'web/src/pages/settings/prompt-preferences-pane.tsx': { add: 9, del: 0 },
+  'web/src/services/api/web-search.ts': { add: 2, del: 1 },
+  'web/src/components/account-settings/account-builtin-plugins.tsx': { add: 4, del: 1 },
+  'web/src/components/channel-headers-editor.tsx': { add: 2, del: 1 },
+  'plugin-packages/beeftv-plugin-market/client/index.js': { add: 1, del: 1 },
+  'web/src/components/layout/workspace-sidebar-social-links.tsx': { add: 10, del: 2 },
+  'web/src/components/layout/workspace-sidebar-account.tsx': { add: 8, del: 4 },
+  'web/src/components/beeftv-connection-actions.tsx': { add: 6, del: 2 },
+  'web/src/components/account-settings/account-balance-pane.tsx': { add: 16, del: 3 },
+  'web/src/components/account-settings/account-settings-modal.tsx': { add: 6, del: 2 },
+  'web/src/components/onboarding/first-creation-guide.tsx': { add: 6, del: 2 },
+  'web/src/pages/skills/publishing-panel.tsx': { add: 8, del: 2 },
+  'backend/internal/handler/plugin.go': { add: 12, del: 0 },
+  'backend/internal/handler/appearance.go': { add: 8, del: 0 },
+  'backend/internal/beeftv/topup.go': { add: 2, del: 0 },
+  'web/src/services/api/beeftv-connection.ts': { add: 1, del: 0 },
+  'web/src/lib/assistant-model.ts': { add: 2, del: 2 },
+  'web/src/stores/use-appearance-store.ts': { add: 19, del: 8 },
+  'web/src/components/layout/workspace-sidebar-nav.tsx': { add: 3, del: 3 },
+  'web/src/pages/assets/index.tsx': { add: 14, del: 1 },
+}
+
+const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']
+const LAYER1_FILES = new Set(['package.json'])
+
+function findMergeBase() {
+  for (const ref of ['main', 'origin/main', 'upstream/main']) {
+    try {
+      return execFileSync('git', ['merge-base', 'HEAD', ref], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()
+    } catch {
+      // try next ref
+    }
+  }
+  throw new Error('Could not find merge-base against main, origin/main, or upstream/main')
+}
+
+const base = findMergeBase()
+const diffOut = execFileSync('git', ['diff', '--numstat', base, '--'], { cwd: REPO_ROOT, encoding: 'utf8' })
+
+const violations = []
+let checkedCount = 0
+
+for (const line of diffOut.split(/\r?\n/)) {
+  if (!line.trim()) continue
+  const [addStr, delStr, file] = line.split('\t')
+  if (!file || LAYER1_FILES.has(file) || LAYER1_PREFIXES.some((p) => file.startsWith(p))) continue
+  const add = addStr === '-' ? 0 : Number(addStr)
+  const del = delStr === '-' ? 0 : Number(delStr)
+  const limit = QUOTA[file]
+  if (!limit) {
+    violations.push(`Unlisted Layer 2 file modified: ${file} (+${add}/-${del})`)
+    continue
+  }
+  checkedCount++
+  if (add > limit.add || del > limit.del) {
+    violations.push(`Quota exceeded for ${file}: got +${add}/-${del}, max +${limit.add}/-${limit.del}`)
+  }
+}
+
+if (violations.length > 0) {
+  console.error('[verify-layer2] FAILED:')
+  for (const v of violations) console.error('  -', v)
+  process.exit(1)
+}
+
+console.log(`[verify-layer2] Layer 2 QUOTA OK (${checkedCount} modified upstream file(s) within budget).`)
+
+const budget = spawnSync('node', ['scripts/structure-budget.mjs'], {
+  cwd: REPO_ROOT,
+  stdio: 'inherit',
+})
+if (budget.status !== 0) {
+  console.error('[verify-layer2] structure-budget.mjs FAILED')
+  process.exit(budget.status ?? 1)
+}
+console.log('[verify-layer2] All checks passed.')

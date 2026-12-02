@@ -1,0 +1,8 @@
+{
+  "doubao-seedance-1-0-pro": {
+    "videoCapabilities": {
+      "resolutions": ["480p", "720p", "1080p"],
+      "durations": [5, 10]
+    }
+  }
+}

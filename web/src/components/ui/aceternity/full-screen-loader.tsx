@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
+import { useIsBranded, YundashiLoadingLogo } from "@/components/yundashi/yundashi-brand";
 
 type FullScreenLoaderProps = {
     label?: string;
@@ -9,6 +10,7 @@ type FullScreenLoaderProps = {
 };
 
 export function FullScreenLoader({ label = "正在恢复工作区", detail = "同步账号、模型和项目数据", className }: FullScreenLoaderProps) {
+    const branded = useIsBranded();
     return (
         <div
             data-full-screen-loader
@@ -17,12 +19,13 @@ export function FullScreenLoader({ label = "正在恢复工作区", detail = "�
             aria-label={`${label}，${detail}`}
             className={cn("full-screen-loader", className)}
         >
-            <span className="beeftv-loading-logo" aria-hidden="true" />
+            {branded ? <YundashiLoadingLogo /> : <span className="beeftv-loading-logo" aria-hidden="true" />}
         </div>
     );
 }
 
 export function WorkspaceRouteLoader({ label = "正在打开页面" }: { label?: string }) {
+    const branded = useIsBranded();
     const [visible, setVisible] = useState(false);
 
     useEffect(() => {
@@ -33,7 +36,7 @@ export function WorkspaceRouteLoader({ label = "正在打开页面" }: { label?:
     return (
         <section data-workspace-route-loader className={cn("workspace-route-loader", visible && "is-visible")} role="status" aria-live="polite" aria-label={label}>
             <div className="workspace-route-loader-content">
-                <span className="beeftv-loading-logo is-compact" aria-hidden="true" />
+                {branded ? <YundashiLoadingLogo /> : <span className="beeftv-loading-logo is-compact" aria-hidden="true" />}
                 <span>{label}</span>
             </div>
         </section>

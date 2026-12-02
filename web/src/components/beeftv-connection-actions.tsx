@@ -1,4 +1,5 @@
 import { Button } from "antd";
+import { useUserStore } from "@/stores/use-user-store";
 import type { BeefTVConnectionSummary } from "@/services/api/beeftv-connection";
 
 export function BeefTVConnectionActions({
@@ -18,6 +19,7 @@ export function BeefTVConnectionActions({
     onDisconnect: () => void;
     onWallet: () => void;
 }) {
+    const brandName = useUserStore((state) => state.brand?.productName || "BeefTV");
     const state = connection?.state || "disconnected";
     const buttonClass = "h-10 sm:h-8";
     if (state === "connecting") {
@@ -36,7 +38,7 @@ export function BeefTVConnectionActions({
         return (
             <>
                 <Button className={buttonClass} size="small" onClick={onWallet}>
-                    打开 BeefTV 账户
+                    打开 {brandName} 账户
                 </Button>
                 <Button className={buttonClass} size="small" loading={busy} onClick={onDisconnect}>
                     断开连接
@@ -65,7 +67,7 @@ export function BeefTVConnectionActions({
     }
     return (
         <Button data-onboarding="official-connect" className={buttonClass} size="small" type="primary" loading={busy} onClick={onConnect}>
-            连接 BeefTV
+            连接 {brandName}
         </Button>
     );
 }

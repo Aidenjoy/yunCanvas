@@ -1,5 +1,6 @@
 import { App, Alert, Button, Dropdown, Select, Skeleton, Tooltip } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useUserStore } from "@/stores/use-user-store";
 import { useSearchParams } from "react-router";
 import { WorkspacePage } from "@/components/layout/workspace-page";
 import { CollectionHeader } from "@/components/layout/collection-header";
@@ -282,7 +283,7 @@ export default function SkillMarketplace() {
             />
             <div className="skill-market-content">
             {tab === "market" ? <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <SegmentedControl size="sm" value={marketSource} onChange={(v) => setMarketSource(v as "all" | "beeftv" | "public")} options={[{ value: "all", label: "全部来源" }, { value: "beeftv", label: "BeefTV 市场" }, { value: "public", label: "公共技能目录" }]} />
+                <SegmentedControl size="sm" value={marketSource} onChange={(v) => setMarketSource(v as "all" | "beeftv" | "public")} options={[{ value: "all", label: "全部来源" }, { value: "beeftv", label: `${useUserStore.getState().brand?.productName || "BeefTV"} 市场` }, { value: "public", label: "公共技能目录" }]} />
             </div> : null}
             {tab === "market" && publicNotice && marketSource !== "beeftv" ? <Alert type="info" showIcon title={publicNotice} className="mb-3" /> : null}
             {error ? <Alert type="error" showIcon title={error} action={<Button size="small" onClick={reload}>重试</Button>} /> : loading ? <Skeleton active paragraph={{ rows: 6 }} /> : <>

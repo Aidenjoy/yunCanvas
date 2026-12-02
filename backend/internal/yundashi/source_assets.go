@@ -1,0 +1,354 @@
+package yundashi
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	sourceAssetsPageSize    = 100
+	maxSourceAssetDownload  = 100 << 20 // 100 MB
+	maxSourceAssetUpload    = 100 << 20 // 100 MB
+)
+
+type SourceAssetItem struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	MediaType    string `json:"mediaType"`
+	ThumbnailURL string `json:"thumbnailUrl"`
+	SourceURL    string `json:"sourceUrl"`
+	FileSize     int64  `json:"fileSize"`
+	Status       string `json:"status"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+type SourceAssetsListResult struct {
+	Authenticated bool              `json:"authenticated"`
+	Reason        string            `json:"reason,omitempty"`
+	Items         []SourceAssetItem `json:"items"`
+	HasMore       bool              `json:"hasMore"`
+	NextStartIdx  int               `json:"nextStartIdx"`
+}
+
+type flexTimeString string
+
+func (f *flexTimeString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = ""
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*f = flexTimeString(s)
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err != nil {
+		return err
+	}
+	*f = flexTimeString(num.String())
+	return nil
+}
+
+type utokenSourceAsset struct {
+	ID        int64          `json:"id"`
+	Name      string         `json:"name"`
+	AssetType string         `json:"asset_type"`
+	SourceURL string         `json:"source_url"`
+	FileSize  int64          `json:"file_size"`
+	Status    string         `json:"status"`
+	CreatedAt flexTimeString `json:"created_at"`
+}
+
+type utokenSourceAssetsResponse struct {
+	Assets []utokenSourceAsset `json:"assets"`
+}
+
+func normalizeSourceAssetMediaType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "video":
+		return "video"
+	case "audio":
+		return "audio"
+	default:
+		return "image"
+	}
+}
+
+func toUtokenAssetType(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "video":
+		return "Video"
+	case "audio":
+		return "Audio"
+	default:
+		return "Image"
+	}
+}
+
+func (b *Bridge) ListSourceAssets(ctx context.Context, startIdx int, mediaType, keyword string) (*SourceAssetsListResult, error) {
+	if startIdx < 0 {
+		startIdx = 0
+	}
+	b.mu.RLock()
+	sess := b.session
+	b.mu.RUnlock()
+	if sess == nil {
+		return &SourceAssetsListResult{
+			Authenticated: false,
+			Reason:        "unauthenticated",
+			Items:         []SourceAssetItem{},
+			HasMore:       false,
+			NextStartIdx:  0,
+		}, nil
+	}
+
+	reqPath := "/pg/source-assets?start_idx=" + strconv.Itoa(startIdx)
+	resp, err := b.doUserAuthRequest(ctx, http.MethodGet, reqPath, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		return &SourceAssetsListResult{
+			Authenticated: false,
+			Reason:        "unauthenticated",
+			Items:         []SourceAssetItem{},
+			HasMore:       false,
+			NextStartIdx:  0,
+		}, nil
+	}
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read source assets response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("utoken source-assets returned %d: %s", resp.StatusCode, strings.TrimSpace(string(rawBody)))
+	}
+
+	var parsed utokenSourceAssetsResponse
+	if err := json.Unmarshal(rawBody, &parsed); err != nil {
+		return nil, fmt.Errorf("decode source assets: %w", err)
+	}
+
+	wantType := strings.ToLower(strings.TrimSpace(mediaType))
+	wantKW := strings.ToLower(strings.TrimSpace(keyword))
+	items := make([]SourceAssetItem, 0, len(parsed.Assets))
+	for _, raw := range parsed.Assets {
+		mt := normalizeSourceAssetMediaType(raw.AssetType)
+		if wantType != "" && wantType != "all" && mt != wantType {
+			continue
+		}
+		if wantKW != "" && !strings.Contains(strings.ToLower(raw.Name), wantKW) {
+			continue
+		}
+		items = append(items, SourceAssetItem{
+			ID:           strconv.FormatInt(raw.ID, 10),
+			Name:         raw.Name,
+			MediaType:    mt,
+			ThumbnailURL: raw.SourceURL,
+			SourceURL:    raw.SourceURL,
+			FileSize:     raw.FileSize,
+			Status:       raw.Status,
+			CreatedAt:    string(raw.CreatedAt),
+		})
+	}
+
+	hasMore := len(parsed.Assets) >= sourceAssetsPageSize
+	nextIdx := startIdx + len(parsed.Assets)
+	return &SourceAssetsListResult{
+		Authenticated: true,
+		Items:         items,
+		HasMore:       hasMore,
+		NextStartIdx:  nextIdx,
+	}, nil
+}
+
+func (b *Bridge) UploadSourceAsset(ctx context.Context, filename, mediaType, name string, data []byte) (*SourceAssetItem, error) {
+	if len(data) == 0 {
+		return nil, errors.New("empty file")
+	}
+	if len(data) > maxSourceAssetUpload {
+		return nil, errors.New("file exceeds 100MB limit")
+	}
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fw.Write(data); err != nil {
+		return nil, err
+	}
+	if err := mw.WriteField("asset_type", toUtokenAssetType(mediaType)); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(name) != "" {
+		if err := mw.WriteField("name", strings.TrimSpace(name)); err != nil {
+			return nil, err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+
+	resp, err := b.doUserAuthRequest(ctx, http.MethodPost, "/pg/source-assets/upload", mw.FormDataContentType(), buf.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("utoken upload source-asset returned %d: %s", resp.StatusCode, strings.TrimSpace(string(rawBody)))
+	}
+
+	var created utokenSourceAsset
+	if err := json.Unmarshal(rawBody, &created); err != nil {
+		return nil, fmt.Errorf("decode uploaded source asset: %w", err)
+	}
+	return &SourceAssetItem{
+		ID:           strconv.FormatInt(created.ID, 10),
+		Name:         created.Name,
+		MediaType:    normalizeSourceAssetMediaType(created.AssetType),
+		ThumbnailURL: created.SourceURL,
+		SourceURL:    created.SourceURL,
+		FileSize:     created.FileSize,
+		Status:       created.Status,
+		CreatedAt:    string(created.CreatedAt),
+	}, nil
+}
+
+func (b *Bridge) DownloadSourceAsset(ctx context.Context, sourceURL, preferredName string) ([]byte, string, string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(sourceURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, "", "", errors.New("invalid sourceUrl")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, "", "", err
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return nil, "", "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", "", fmt.Errorf("download source asset returned %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceAssetDownload+1))
+	if err != nil {
+		return nil, "", "", err
+	}
+	if len(data) > maxSourceAssetDownload {
+		return nil, "", "", errors.New("source asset exceeds 100MB limit")
+	}
+
+	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if contentType == "" {
+		contentType = http.DetectContentType(data)
+	}
+	filename := strings.TrimSpace(preferredName)
+	if filename == "" {
+		filename = path.Base(parsed.Path)
+	}
+	if filename == "" || filename == "." || filename == "/" {
+		exts, _ := mime.ExtensionsByType(contentType)
+		ext := ""
+		if len(exts) > 0 {
+			ext = exts[0]
+		}
+		filename = "source-asset" + ext
+	}
+	return data, contentType, filename, nil
+}
+
+// RegisterSourceAssetRoutes mounts /api/yundashi/source-assets/* routes when yundashi.Active() is true.
+func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
+	if b == nil {
+		return
+	}
+	api.GET("/yundashi/source-assets", func(c *gin.Context) {
+		startIdx, _ := strconv.Atoi(c.Query("start_idx"))
+		result, err := b.ListSourceAssets(c.Request.Context(), startIdx, c.Query("type"), c.Query("keyword"))
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"code": 0, "data": result, "msg": "ok"})
+	})
+
+	api.POST("/yundashi/source-assets/import", func(c *gin.Context) {
+		var req struct {
+			SourceURL string `json:"sourceUrl"`
+			Name      string `json:"name"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "invalid request body"})
+			return
+		}
+		data, contentType, filename, err := b.DownloadSourceAsset(c.Request.Context(), req.SourceURL, req.Name)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"data": gin.H{
+				"dataBase64":  base64.StdEncoding.EncodeToString(data),
+				"contentType": contentType,
+				"filename":    filename,
+				"size":        len(data),
+			},
+			"msg": "ok",
+		})
+	})
+
+	api.POST("/yundashi/source-assets/upload", func(c *gin.Context) {
+		file, header, err := c.Request.FormFile("file")
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "missing file"})
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, maxSourceAssetUpload+1))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": err.Error()})
+			return
+		}
+		item, err := b.UploadSourceAsset(c.Request.Context(), header.Filename, c.PostForm("asset_type"), c.PostForm("name"), data)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"code": 0, "data": item, "msg": "ok"})
+	})
+
+	registerDirectorAssetRoutes(api, b)
+	registerArkAssetRoutes(api, b)
+	registerPromptTemplateRoutes(api, b)
+	registerUpdateRoutes(api, b)
+}

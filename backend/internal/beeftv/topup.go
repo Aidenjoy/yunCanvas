@@ -73,6 +73,7 @@ type TopUpCheckoutResult struct {
 	Credit        TopUpMoney `json:"credit"`
 	Opened        bool       `json:"opened"`
 	OpenError     string     `json:"openError,omitempty"`
+	CheckoutURL   string     `json:"checkoutUrl,omitempty"`
 }
 
 type TopUpReconcileResult struct {
@@ -540,6 +541,7 @@ func (s *Service) StartTopUpCheckout(ctx context.Context, input TopUpCheckoutInp
 		result.OpenError = "支付地址校验失败，请点击“重新打开支付页”重试"
 		return result, nil
 	}
+	result.CheckoutURL = validatedURL.String()
 	if err := s.openURL(validatedURL.String()); err != nil {
 		result.Opened = false
 		result.OpenError = "无法自动打开系统浏览器，请点击“重新打开支付页”继续付款"

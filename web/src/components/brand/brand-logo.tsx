@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
+import { useIsBranded, YundashiBrandMark } from "@/components/yundashi/yundashi-brand";
 import { appearanceLogoURL, useAppearanceStore } from "@/stores/use-appearance-store";
 import type { ThemeName } from "@/stores/use-theme-store";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
@@ -13,8 +14,12 @@ type BrandLogoProps = {
 };
 
 export function BrandLogo({ className, fallback, alt = "", theme = "auto" }: BrandLogoProps) {
+    const branded = useIsBranded();
     const appearance = useAppearanceStore((state) => state.appearance);
     const currentTheme = useActiveTheme();
+    if (branded && !appearance.logoConfigured) {
+        return <YundashiBrandMark className={className} alt={alt || undefined} />;
+    }
     const source = appearanceLogoURL(appearance, theme === "auto" ? currentTheme : theme);
     const [failedSource, setFailedSource] = useState<string | null>(null);
     // A configured custom logo must never fall through to the built-in brand

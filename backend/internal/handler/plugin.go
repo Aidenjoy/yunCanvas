@@ -11,6 +11,7 @@ import (
 	"infinite-canvas/backend/internal/model"
 	"infinite-canvas/backend/internal/platform"
 	"infinite-canvas/backend/internal/plugins"
+	"infinite-canvas/backend/internal/yundashi"
 	"infinite-canvas/backend/internal/protocol"
 
 	"github.com/gin-gonic/gin"
@@ -149,6 +150,16 @@ func RegisterPluginRoutes(r *gin.RouterGroup, center pluginCenter, hosted ...boo
 		if err != nil {
 			failService(c, err)
 			return
+		}
+		if yundashi.IsUtokenOnly() {
+			filtered := make([]plugins.View, 0, len(listed))
+			for _, item := range listed {
+				if item.Management.Kind == "protocol" {
+					continue
+				}
+				filtered = append(filtered, item)
+			}
+			listed = filtered
 		}
 		states, err := center.PluginDomain().StatesForUser(user)
 		if err != nil {

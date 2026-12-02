@@ -11,6 +11,7 @@ import (
 
 	"infinite-canvas/backend/internal/kernel"
 	"infinite-canvas/backend/internal/workspace"
+	"infinite-canvas/backend/internal/yundashi"
 
 	"github.com/pkg/browser"
 )
@@ -99,6 +100,14 @@ func New(opts Options) (*Service, error) {
 	}
 	state, err := loadState(dataDir)
 	if err == nil {
+		if managed := yundashi.ManagedOrigin(); managed != "" {
+			if strings.HasPrefix(state.AuthorizationOrigin, "http://127.0.0.1:") {
+				state.AuthorizationOrigin = managed
+			}
+			if strings.HasPrefix(state.ProviderBaseURL, "http://127.0.0.1:") {
+				state.ProviderBaseURL = managed
+			}
+		}
 		state.AuthorizationOrigin, err = savedOrigin(state, origin)
 	}
 	if err != nil {

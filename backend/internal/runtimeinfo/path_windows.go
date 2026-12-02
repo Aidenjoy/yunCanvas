@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"infinite-canvas/backend/internal/yundashi"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,5 +30,9 @@ func descriptorLocation(dataDir string) (string, string, error) {
 	// paths. Use one shared location outside AppData, never a legacy fallback.
 	digest := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(abs))))
 	dataDirHash := hex.EncodeToString(digest[:])
-	return filepath.Join(home, ".beeftv", "runtime", dataDirHash+".json"), dataDirHash, nil
+	rtDir := ".beeftv"
+	if custom := yundashi.RuntimeDirName(); custom != "" {
+		rtDir = custom
+	}
+	return filepath.Join(home, rtDir, "runtime", dataDirHash+".json"), dataDirHash, nil
 }

@@ -1,6 +1,7 @@
 import { Alert, App, Button, Form, Input, Popconfirm, Segmented, Select } from "antd";
 import { Bug, ChevronDown, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useUserStore } from "@/stores/use-user-store";
 
 import { ModelEditorModal } from "@/components/model-editor-modal";
 import { ChannelHeadersEditor, validateChannelHeaders } from "@/components/channel-headers-editor";
@@ -47,6 +48,8 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
     const config = useConfigStore((state) => state.config);
     const replaceConfig = useConfigStore((state) => state.replaceConfig);
     const localMode = workspaceCapabilities().local;
+    const customChannelsEnabled = useUserStore((state) => state.features.customChannelsEnabled);
+    const brandName = useUserStore((state) => state.brand?.productName || "BeefTV");
     const persistence = useSyncExternalStore(subscribeModelConfigPersistence, getModelConfigPersistenceState, getModelConfigPersistenceState);
     const [loadingChannelIds, setLoadingChannelIds] = useState<string[]>([]);
     const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
@@ -116,6 +119,7 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
     };
 
     const addChannel = () => {
+        if (!customChannelsEnabled) return;
         setServiceEditor(null);
     };
 
@@ -312,10 +316,12 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
                     <Button className="h-10 flex-1 sm:h-8 sm:flex-none" icon={<RefreshCw className="size-4" />} loading={loadingChannelIds.includes("all")} disabled={loadingChannelIds.some((id) => id !== "all") || !userChannels.some(channel => !isTopazUpscaleChannel(channel))} onClick={() => void refreshAllModels()}>
                         拉取全部渠道模型
                     </Button>
-                    <Button type="primary" className="relative h-10 flex-1 sm:h-8 sm:flex-none" icon={<Plus className="size-4" />} title={newPartnerTitle} onClick={addChannel}>
-                        添加模型服务
-                        {newPartners.length > 0 ? <span className="settings-partner-new-dot" aria-hidden="true" /> : null}
-                    </Button>
+                    {customChannelsEnabled ? (
+                        <Button type="primary" className="relative h-10 flex-1 sm:h-8 sm:flex-none" icon={<Plus className="size-4" />} title={newPartnerTitle} onClick={addChannel}>
+                            添加模型服务
+                            {newPartners.length > 0 ? <span className="settings-partner-new-dot" aria-hidden="true" /> : null}
+                        </Button>
+                    ) : null}
                     </div>
                 )}
             />
@@ -333,13 +339,13 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
                                     <div className="min-w-0 flex-1 basis-52">
                                         <h3 id={`channel-${channel.id}-title`} className="flex items-center gap-2 text-sm font-semibold">
                                             {builtinBeefTV ? <img src={beefTVAppIcon} alt="" className="size-5 shrink-0 object-contain" draggable={false} /> : <ModelLogo icon={MODEL_SERVICE_PRESETS.find((preset) => preset.id === servicePresetFor(channel))?.icon} size={20} />}
-                                            {builtinBeefTV ? "BeefTV" : channel.name || "未命名渠道"}
+                                            {builtinBeefTV ? brandName : channel.name || "未命名渠道"}
                                         </h3>
                                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-foreground/55">
                                             {builtinBeefTV ? (
                                                 <>
                                                     <span>已保存 {channel.models.length} 个模型</span>
-                                                    <span>BeefTV 官方算力渠道，一键连接、开箱即用</span>
+                                                    <span>{useUserStore.getState().brand?.productName || "BeefTV"} 官方算力渠道，一键连接、开箱即用</span>
                                                 </>
                                             ) : (
                                                 <span>{pluginChannel ? "插件提供" : channelProtocolLabel(channel)} · 已保存 {channel.models.length} 个模型</span>
@@ -433,7 +439,7 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
                                                             id={`channel-${channel.id}-name`}
                                                             value={channel.name}
                                                             disabled={builtinBeefTV}
-                                                            placeholder="例如：我的 NewAPI"
+                                                            placeholder="渠道名称"
                                                             onChange={(event) => updateChannel(channel.id, { name: event.target.value })}
                                                             onBlur={(event) => updateChannel(channel.id, { name: event.target.value.trim() || "未命名渠道" })}
                                                         />
@@ -529,14 +535,16 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
                     compact
                     title="连接你的第一个模型服务"
                     action={
-                        <Button className="relative" icon={<Plus className="size-4" />} title={newPartnerTitle} onClick={addChannel}>
-                            添加模型服务
-                            {newPartners.length > 0 ? <span className="settings-partner-new-dot" aria-hidden="true" /> : null}
-                        </Button>
+                        customChannelsEnabled ? (
+                            <Button className="relative" icon={<Plus className="size-4" />} title={newPartnerTitle} onClick={addChannel}>
+                                添加模型服务
+                                {newPartners.length > 0 ? <span className="settings-partner-new-dot" aria-hidden="true" /> : null}
+                            </Button>
+                        ) : undefined
                     }
                 />
             )}
-            {serviceEditor !== undefined && <ModelServiceEditor initial={serviceEditor || undefined} onClose={() => setServiceEditor(undefined)} onSave={saveService} />}
+            {customChannelsEnabled && serviceEditor !== undefined && <ModelServiceEditor initial={serviceEditor || undefined} onClose={() => setServiceEditor(undefined)} onSave={saveService} />}
         </Form>
     );
 }
@@ -628,7 +636,7 @@ function channelConnectionError(channel: ModelChannel, connection?: BeefTVConnec
     }
     if (isBuiltinBeefTVChannel(channel)) {
         if (connection?.state === "connected" || channelHasManagedBeefTVCredential(channel)) return "";
-        return "请先连接 BeefTV";
+        return `请先连接 ${useUserStore.getState().brand?.productName || "BeefTV"}`;
     }
     if (!channelHasGenerationCredential(channel) && !channelAllowsEmptyAPIKey(channel)) return "请填写 API Key / Access Key";
     if (requiresSecretKey(channel) && !channel.secretKey?.trim()) return "当前协议需要填写 Secret Key";

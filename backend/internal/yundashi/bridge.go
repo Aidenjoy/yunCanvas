@@ -1,0 +1,281 @@
+package yundashi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const sessionFileName = "yundashi-session.json"
+
+type Bridge struct {
+	contract   RuntimeContract
+	dataDir    string
+	listener   net.Listener
+	server     *http.Server
+	origin     string
+	httpClient *http.Client
+	jar        *cookiejar.Jar
+
+	mu          sync.RWMutex
+	session     *persistedSession
+	pending     map[string]*pendingAuth
+	uploads     map[string]*uploadTicket
+	topupOrders map[string]topupOrderRecord
+
+	keys    *keyPool
+	catalog *catalogCache
+	updater *UpdateManager
+	sf      sfGroup
+}
+
+type persistedSession struct {
+	DesktopToken   string `json:"desktop_token"`
+	LanguageAPIKey string `json:"language_api_key"`
+	BridgeAPIKey   string `json:"bridge_api_key"`
+	UserID         int    `json:"user_id"`
+	Username       string `json:"username"`
+	DisplayName    string `json:"display_name"`
+	Group          string `json:"group"`
+}
+
+// StartBridge starts the in-process 127.0.0.1:0 utoken protocol bridge when yundashi.Active() is true.
+func StartBridge(dataDir string) (*Bridge, error) {
+	contract, ok := Contract()
+	if !ok {
+		return nil, errors.New("yundashi runtime contract is not active")
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, fmt.Errorf("create cookie jar: %w", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen 127.0.0.1:0: %w", err)
+	}
+	origin := "http://" + ln.Addr().String()
+	b := &Bridge{
+		contract: contract,
+		dataDir:  dataDir,
+		listener: ln,
+		origin:   origin,
+		jar:      jar,
+		httpClient: &http.Client{
+			Jar:     jar,
+			Timeout: 30 * time.Second,
+		},
+		pending: make(map[string]*pendingAuth),
+		uploads: make(map[string]*uploadTicket),
+	}
+	b.keys = newKeyPool(b)
+	b.catalog = newCatalogCache(b)
+	_ = b.loadSession()
+
+	mux := http.NewServeMux()
+	b.registerRoutes(mux)
+	b.server = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	SetLoopbackOrigin(origin)
+	go func() {
+		_ = b.server.Serve(ln)
+	}()
+	return b, nil
+}
+
+func (b *Bridge) Origin() string {
+	return b.origin
+}
+
+func (b *Bridge) Close() error {
+	SetLoopbackOrigin("")
+	if b.server == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return b.server.Shutdown(ctx)
+}
+
+func (b *Bridge) registerRoutes(mux *http.ServeMux) {
+	// Public device/PKCE endpoints (no bridge Bearer key required)
+	mux.HandleFunc("POST /api/oauth/device/code", b.handleDeviceCode)
+	mux.HandleFunc("POST /api/oauth/device/token", b.handleDeviceToken)
+	mux.HandleFunc("POST /api/oauth/device/complete", b.handleDeviceComplete)
+	mux.HandleFunc("POST /api/oauth/device/cancel", b.handleDeviceCancel)
+	mux.HandleFunc("GET /desktop-auth", b.handleDesktopAuth)
+	mux.HandleFunc("GET /desktop-auth/callback", b.handleDesktopCallback)
+
+	// Signed-ticket upload data endpoint
+	mux.HandleFunc("PUT /v1/media/uploads/{id}/data", b.handleUploadData)
+
+	// Console & payment redirects to real utoken pages
+	mux.HandleFunc("GET /console/topup", b.handleRedirectWallet)
+	mux.HandleFunc("GET /console/log", b.handleRedirectUsage)
+	mux.HandleFunc("GET /api/payments/enterprise/topup-launch", b.handleTopupLaunch)
+
+	// Authenticated BeefTV-compatible endpoints
+	mux.HandleFunc("GET /v1/beeftv/connection", b.requireBridgeAuth(b.handleGetConnection))
+	mux.HandleFunc("DELETE /v1/beeftv/connection", b.requireBridgeAuth(b.handleDeleteConnection))
+	mux.HandleFunc("GET /v1/beeftv/topup/info", b.requireBridgeAuth(b.handleTopupInfo))
+	mux.HandleFunc("POST /v1/beeftv/topup/checkout", b.requireBridgeAuth(b.handleTopupCheckout))
+	mux.HandleFunc("POST /v1/beeftv/topup/reconcile", b.requireBridgeAuth(b.handleTopupReconcile))
+	mux.HandleFunc("GET /v1/models", b.requireBridgeAuth(b.handleModels))
+	mux.HandleFunc("POST /v1/pricing/estimate", b.requireBridgeAuth(b.handlePricingEstimate))
+	mux.HandleFunc("POST /v1/media/uploads", b.requireBridgeAuth(b.handleUploadCreate))
+	mux.HandleFunc("POST /v1/media/uploads/complete", b.requireBridgeAuth(b.handleUploadComplete))
+	mux.HandleFunc("POST /v1/media/uploads/resume", b.requireBridgeAuth(b.handleUploadResume))
+	mux.HandleFunc("POST /v1/media/uploads/abort", b.requireBridgeAuth(b.handleUploadAbort))
+	mux.HandleFunc("POST /v1/media/tasks", b.requireBridgeAuth(b.handleMediaTaskSubmit))
+	mux.HandleFunc("GET /v1/media/tasks/{task_ref}", b.requireBridgeAuth(b.handleMediaTaskQuery))
+
+	// Transparent generation reverse proxy (whitelisted paths only)
+	proxyHandler := b.requireBridgeAuth(b.handleProxy)
+	for _, prefix := range []string{
+		"/v1/chat/completions",
+		"/v1/responses",
+		"/v1/messages",
+		"/v1/images/",
+		"/v1/videos",
+		"/v1/videos/",
+		"/v1/video/generations",
+		"/v1/video/generations/",
+		"/v1/audio/",
+		"/v1/tasks",
+		"/v1/tasks/",
+	} {
+		mux.HandleFunc(prefix, proxyHandler)
+	}
+}
+
+func (b *Bridge) requireBridgeAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		b.mu.RLock()
+		sess := b.session
+		b.mu.RUnlock()
+		if sess == nil || token == "" || !strings.HasPrefix(auth, "Bearer ") || token != sess.BridgeAPIKey {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (b *Bridge) sessionFilePath() string {
+	return filepath.Join(b.dataDir, sessionFileName)
+}
+
+func (b *Bridge) loadSession() error {
+	if strings.TrimSpace(b.dataDir) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(b.sessionFilePath())
+	if err != nil {
+		return err
+	}
+	var sess persistedSession
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return err
+	}
+	if sess.DesktopToken == "" || sess.BridgeAPIKey == "" {
+		return errors.New("invalid persisted session")
+	}
+	b.mu.Lock()
+	b.session = &sess
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *Bridge) saveSession(sess *persistedSession) error {
+	if strings.TrimSpace(b.dataDir) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(b.dataDir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(sess, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(b.sessionFilePath(), raw, 0o600)
+}
+
+func (b *Bridge) clearSession() {
+	b.mu.Lock()
+	b.session = nil
+	b.mu.Unlock()
+	if jar, err := cookiejar.New(nil); err == nil {
+		b.jar = jar
+		b.httpClient.Jar = jar
+	}
+	b.keys.clear()
+	if strings.TrimSpace(b.dataDir) != "" {
+		_ = os.Remove(b.sessionFilePath())
+	}
+}
+
+func (b *Bridge) utokenURL(path string) string {
+	return strings.TrimRight(b.contract.UtokenBaseURL, "/") + path
+}
+
+func randomHex(nBytes int) string {
+	buf := make([]byte, nBytes)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// sfGroup is a lightweight singleflight implementation to deduplicate concurrent calls.
+type sfCall struct {
+	wg  sync.WaitGroup
+	val any
+	err error
+}
+
+type sfGroup struct {
+	mu sync.Mutex
+	m  map[string]*sfCall
+}
+
+func (g *sfGroup) Do(key string, fn func() (any, error)) (any, error) {
+	g.mu.Lock()
+	if g.m == nil {
+		g.m = make(map[string]*sfCall)
+	}
+	if c, ok := g.m[key]; ok {
+		g.mu.Unlock()
+		c.wg.Wait()
+		return c.val, c.err
+	}
+	c := &sfCall{}
+	c.wg.Add(1)
+	g.m[key] = c
+	g.mu.Unlock()
+
+	c.val, c.err = fn()
+	c.wg.Done()
+
+	g.mu.Lock()
+	delete(g.m, key)
+	g.mu.Unlock()
+	return c.val, c.err
+}

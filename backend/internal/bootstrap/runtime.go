@@ -20,6 +20,7 @@ import (
 	"infinite-canvas/backend/internal/app"
 	"infinite-canvas/backend/internal/assistantruntime"
 	"infinite-canvas/backend/internal/beeftv"
+	"infinite-canvas/backend/internal/yundashi"
 	"infinite-canvas/backend/internal/buildinfo"
 	"infinite-canvas/backend/internal/conversation"
 	"infinite-canvas/backend/internal/database"
@@ -56,6 +57,7 @@ type Runtime struct {
 	launchToken          string
 	uiBootstrapToken     string
 	beefTV               *beeftv.Service
+	yundashiBridge       *yundashi.Bridge
 	assistantHost        *assistantruntime.Host
 	assistantStartMu     sync.Mutex
 	assistantStartCancel context.CancelFunc
@@ -162,10 +164,21 @@ func Open(_ context.Context, raw Config) (result *Runtime, openErr error) {
 		cleanupService()
 		return nil, configErr
 	}
+	var yundashiBridge *yundashi.Bridge
+	if yundashi.Active() {
+		var bridgeErr error
+		if yundashiBridge, bridgeErr = yundashi.StartBridge(cfg.DataDir); bridgeErr != nil {
+			cleanupService()
+			return nil, bridgeErr
+		}
+	}
 	beefTVConnection, beefTVErr := beeftv.New(beeftv.Options{
 		DataDir: cfg.DataDir, Provider: providerConfig, ClientVersion: buildinfo.Current().Version,
 	})
 	if beefTVErr != nil {
+		if yundashiBridge != nil {
+			_ = yundashiBridge.Close()
+		}
 		cleanupService()
 		return nil, beefTVErr
 	}
@@ -265,6 +278,9 @@ func Open(_ context.Context, raw Config) (result *Runtime, openErr error) {
 		opsRegistry.SetBusinessGateway(canvasHandler.NewBusinessGateway(router, businessCatalog))
 	}
 	canvasHandler.RegisterBusinessDiscovery(api, businessCatalog, svc)
+	if yundashiBridge != nil {
+		yundashi.RegisterSourceAssetRoutes(api, yundashiBridge)
+	}
 	router.NoRoute(func(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"code": http.StatusNotFound, "msg": "请求不存在"})
 	})
@@ -644,6 +660,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 			}
 		}
 		// 生成任务和 HTTP 请求都停了才关插件宿主：早关会杀掉还在提交的调用，后来的调用又会拉起新进程。
+		if r.yundashiBridge != nil {
+			_ = r.yundashiBridge.Close()
+		}
 		pluginhost.Close()
 		var serviceErr error
 		if r.localApp != nil {

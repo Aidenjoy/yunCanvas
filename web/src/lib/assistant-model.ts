@@ -1,5 +1,5 @@
 import type { ModelProtocol } from "@/lib/model-protocols";
-import { decodeChannelModel, encodeChannelModel, normalizeModelOptionValue, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { decodeChannelModel, encodeChannelModel, modelMatchesCapability, normalizeModelOptionValue, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 
 /**
  * 画布助手只能走这几种对话协议：它需要多轮工具调用，
@@ -38,7 +38,7 @@ function channelAssistantModels(channel: ModelChannel, defaultTextModel: string)
     const fallbackProtocol = channelFallbackProtocol(channel);
     const channelModels = new Set(channel.models);
     const available = (channel.modelProfiles || [])
-        .filter((profile) => profile.capability === "text" && protocolSupported(profile.protocol, fallbackProtocol))
+        .filter((profile) => (profile.capability === "text" || (!profile.capability && modelMatchesCapability(profile.model, "text"))) && protocolSupported(profile.protocol, fallbackProtocol))
         .map((profile) => profile.model.trim())
         .filter((model) => model && channelModels.has(model));
     const textSelection = decodeChannelModel(defaultTextModel);

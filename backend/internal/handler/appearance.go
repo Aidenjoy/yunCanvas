@@ -6,6 +6,7 @@ import (
 
 	"infinite-canvas/backend/internal/appearance"
 	"infinite-canvas/backend/internal/assets"
+	"infinite-canvas/backend/internal/yundashi"
 
 	"github.com/gin-gonic/gin"
 )
@@ -22,6 +23,13 @@ func RegisterDesktopAppearanceRoutes(r *gin.RouterGroup, assets appearanceAssets
 		if err != nil {
 			failService(c, err)
 			return
+		}
+		if contract, ok := yundashi.Contract(); ok {
+			productName := contract.ProductName
+			setting.BrandName = productName
+			setting.SEOTitle = productName
+			setting.SEODescription = productName + "，AI 影视与短剧创作工作台。"
+			setting.FooterCopyright = "© " + productName
 		}
 		c.Header("Cache-Control", "no-store")
 		ok(c, gin.H{"appearance": setting})

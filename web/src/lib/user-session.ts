@@ -1,3 +1,4 @@
+import { setManagedGatewayOrigin } from "@/lib/channel-url";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { normalizeLocalAsset, normalizeLocalCanvasProject } from "@/lib/local-workspace-migration";
 import { scopedLocalStorage, setWorkspaceStorageScope } from "@/lib/user-scope";
@@ -50,6 +51,9 @@ async function hydrateLocalWorkspace(payload: WorkspaceBootstrapPayload) {
         useUserStore.getState().setStorageMode("local");
         useUserStore.getState().setRuntimeLimits(payload.runtimeLimits);
         useUserStore.getState().setFeatures({ ...defaultFeatureAvailability, ...payload.features });
+        useUserStore.getState().setBrand(payload.brand ?? null);
+        setManagedGatewayOrigin(payload.brand?.managedOrigin);
+        if (payload.brand?.productName) document.title = payload.brand.productName;
 
         // Canvas store hydration (IndexedDB drafts + SQLite summary projection) is
         // owned by workspace bootstrap (`ensureWorkspaceStorageHydrated` /

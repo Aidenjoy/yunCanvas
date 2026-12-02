@@ -1,4 +1,5 @@
 import { Popover } from "antd";
+import { useUserStore } from "@/stores/use-user-store";
 import { WorkspaceSidebarTooltip } from "./workspace-sidebar-tooltip";
 import { ArrowLeft, Globe, MessagesSquare, Star } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
@@ -56,6 +57,9 @@ export function WorkspaceSidebarSocialLinks({ collapsed, onExpand }: { collapsed
         event.preventDefault();
         await openInBrowser();
     };
+
+    const hideUpstreamLinks = useUserStore((state) => state.brand?.hideUpstreamLinks ?? false);
+    if (hideUpstreamLinks) return null;
 
     return (
         <div className="app-workspace-sidebar-contact-row" onKeyDown={(event) => {

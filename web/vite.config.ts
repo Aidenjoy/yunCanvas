@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin, searchForWorkspaceRoot } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions, searchForWorkspaceRoot } from "vite";
 
 import { resolveHeavyMediaEnabled } from "./media-build-mode";
 import { scanDistDirectoryForWebViewSyntax } from "./webview-compat-syntax.mjs";
@@ -20,6 +20,20 @@ const buildCommit = (() => {
 const apiProxyTarget = process.env.VITE_API_PROXY_TARGET?.trim() || "http://127.0.0.1:8080";
 const desktopLaunchToken = process.env.VITE_DESKTOP_LAUNCH_TOKEN?.trim();
 const ownerToken = process.env.VITE_OWNER_TOKEN?.trim();
+const ownerTokenFile = process.env.VITE_OWNER_TOKEN_FILE?.trim() || resolve(webDir, "../.local/project-workbench-debug/agent_owner_token");
+let cachedOwnerToken = ownerToken || "";
+function resolveDevOwnerToken() {
+    if (cachedOwnerToken) return cachedOwnerToken;
+    if (!ownerTokenFile) return "";
+    try { cachedOwnerToken = readFileSync(ownerTokenFile, "utf8").trim(); } catch { return ""; }
+    return cachedOwnerToken;
+}
+const attachDevOwnerHeader: NonNullable<ProxyOptions["configure"]> = (proxy) => {
+    proxy.on("proxyReq", (proxyReq) => {
+        const token = resolveDevOwnerToken();
+        if (token && !proxyReq.getHeader("x-beeftv-owner")) proxyReq.setHeader("X-Beeftv-Owner", token);
+    });
+};
 const apiProxyHeaders = desktopLaunchToken ? { "X-Desktop-Token": desktopLaunchToken } : {};
 const opsProxyHeaders = {
     ...apiProxyHeaders,
@@ -110,14 +124,16 @@ export default defineConfig({
         proxy: {
             "/api/ops": {
                 target: apiProxyTarget,
-                changeOrigin: true,
+                changeOrigin: false,
                 xfwd: true,
+                configure: attachDevOwnerHeader,
                 ...(Object.keys(opsProxyHeaders).length > 0 ? { headers: opsProxyHeaders } : {}),
             },
             "/api": {
                 target: apiProxyTarget,
-                changeOrigin: true,
+                changeOrigin: false,
                 xfwd: true,
+                configure: attachDevOwnerHeader,
                 ...(Object.keys(apiProxyHeaders).length > 0 ? { headers: apiProxyHeaders } : {}),
             },
         },

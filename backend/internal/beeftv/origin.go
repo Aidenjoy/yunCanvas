@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"infinite-canvas/backend/internal/channelurl"
+	"infinite-canvas/backend/internal/yundashi"
 	"net"
 	"net/url"
 	"os"
@@ -30,7 +31,13 @@ func CanonicalOrigin(explicit string) (string, error) {
 		candidate = strings.TrimRight(strings.TrimSpace(os.Getenv(TestOriginEnv)), "/")
 	}
 	if candidate == "" {
+		if managed := yundashi.ManagedOrigin(); managed != "" {
+			return managed, nil
+		}
 		return ProductionOrigin, nil
+	}
+	if managed := yundashi.ManagedOrigin(); managed != "" && strings.EqualFold(candidate, managed) {
+		return managed, nil
 	}
 	if official, ok := channelurl.CanonicalBeefTVOrigin(candidate); ok {
 		return official, nil
@@ -86,6 +93,9 @@ func TokenBaseURL(origin string) string {
 }
 
 func WalletURL(origin string) string {
+	if direct := yundashi.WalletURL(); direct != "" {
+		return direct
+	}
 	return ProviderBaseURL(origin) + WalletPath
 }
 
@@ -122,6 +132,9 @@ func ValidateWalletURL(origin, raw string) (*url.URL, error) {
 	}
 	if parsed.User != nil {
 		return nil, fmt.Errorf("钱包地址无效")
+	}
+	if direct := yundashi.WalletURL(); direct != "" && strings.EqualFold(strings.TrimSpace(raw), direct) {
+		return parsed, nil
 	}
 	if !strings.EqualFold(parsed.Scheme+"://"+parsed.Host, origin) {
 		return nil, fmt.Errorf("钱包地址不属于当前企业源")
@@ -165,6 +178,11 @@ func IsManagedBaseURL(baseURL string) bool {
 	}
 	if channelurl.IsBeefTVManagedDomain(host) || host == PreviewLocalHost {
 		return true
+	}
+	if managed := yundashi.ManagedOrigin(); managed != "" {
+		if mp, err := url.Parse(managed); err == nil && strings.EqualFold(parsed.Scheme+"://"+parsed.Host, mp.Scheme+"://"+mp.Host) {
+			return true
+		}
 	}
 	if rawTestOrigin := strings.TrimSpace(os.Getenv(TestOriginEnv)); rawTestOrigin != "" {
 		if testOrigin, err := parseSafeTestOrigin(rawTestOrigin); err == nil {

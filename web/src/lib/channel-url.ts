@@ -146,6 +146,11 @@ export function systemProxyChannelId(baseUrl: string) {
 
 export const BEEFTV_OFFICIAL_HOSTS = ["beeftv.cn", "beeftv.app"] as const;
 const MANAGED_GATEWAY_DOMAINS = BEEFTV_OFFICIAL_HOSTS;
+let managedGatewayOrigin: string | null = null;
+
+export function setManagedGatewayOrigin(origin?: string | null) {
+    managedGatewayOrigin = origin?.trim() ? origin.trim().replace(/\/+$/, "") : null;
+}
 
 export function isManagedGatewayEndpoint(baseUrl?: string): boolean {
     if (!baseUrl) return false;
@@ -155,6 +160,7 @@ export function isManagedGatewayEndpoint(baseUrl?: string): boolean {
         const url = new URL(isRawChannelBaseUrl(raw) ? cleanChannelBaseUrl(raw) : raw);
         if (url.protocol !== "https:" && url.protocol !== "http:") return false;
         if (url.username || url.password) return false;
+        if (managedGatewayOrigin && url.origin.toLowerCase() === managedGatewayOrigin.toLowerCase()) return true;
         const host = url.hostname.toLowerCase().replace(/\.+$/, "");
         if (!host) return false;
         return MANAGED_GATEWAY_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));

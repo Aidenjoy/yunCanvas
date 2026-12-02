@@ -1,0 +1,19 @@
+{
+  "name": "yundashi-canvas-workspace",
+  "private": true,
+  "description": "YunDashi Canvas branded workspace",
+  "scripts": {
+    "yuncanvas:dev": "node yuncanvas-shell/scripts/run.mjs dev --env=dev",
+    "yuncanvas:dev:prod": "node yuncanvas-shell/scripts/run.mjs dev --env=prod",
+    "yuncanvas:dev:desktop": "node yuncanvas-shell/scripts/run.mjs dev:desktop --env=dev",
+    "yuncanvas:prepare": "node yuncanvas-shell/scripts/run.mjs prepare --env=dev",
+    "yuncanvas:prepare:prod": "node yuncanvas-shell/scripts/run.mjs prepare --env=prod",
+    "yuncanvas:check": "node yuncanvas-shell/scripts/run.mjs check",
+    "yuncanvas:test": "node yuncanvas-shell/scripts/run.mjs test",
+    "yuncanvas:build": "node yuncanvas-shell/scripts/run.mjs build --env=prod",
+    "yuncanvas:build:win": "node yuncanvas-shell/scripts/run.mjs build:win --env=prod",
+    "yuncanvas:build:mac": "node yuncanvas-shell/scripts/run.mjs build:mac --env=prod",
+    "yuncanvas:dist": "node yuncanvas-shell/scripts/run.mjs dist --env=prod",
+    "yuncanvas:restore": "node yuncanvas-shell/scripts/run.mjs restore"
+  }
+}

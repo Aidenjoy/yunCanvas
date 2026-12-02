@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { FolderOpen, FolderPlus, History, LayoutGrid, List, SlidersHorizontal } from "lucide-react";
 import { Dropdown, Input, Select } from "antd";
 
@@ -14,6 +15,8 @@ import { AssetCard, AssetsBatchBar, AssetsEmptyState } from "./assets-grid-cards
 import { GenerationHistorySurface } from "./assets-generation-history";
 import { AssetsLibraryModals } from "./assets-modals";
 import { useAssetsPageController } from "./use-assets-page-controller";
+import { YundashiSourceAssetsPanel } from "@/components/yundashi/yundashi-source-assets-panel";
+import { useUserStore } from "@/stores/use-user-store";
 import "@/styles/assets-reference-baseline.css";
 
 export { AssetDrawer, AssetVideoPreview };
@@ -34,6 +37,7 @@ export function buildAssetsCreateMenuItems(
 
 export default function AssetsPage() {
     const c = useAssetsPageController();
+    const [showCloudSource, setShowCloudSource] = useState(false);
 
     if (c.sourceTab === "history") {
         const localHistoryAssets = c.activeAssets;
@@ -136,7 +140,12 @@ export default function AssetsPage() {
                     className="assets-library-hero"
                     title="个人资产库"
                     search={{ value: c.keyword, placeholder: "搜索资产", onChange: (value) => { c.setPage(1); c.setKeyword(value); } }}
-                    actions={<button type="button" className={cn("assets-header-compact-button assets-filter-toggle-button", c.filtersOpen && "is-active")} aria-label="筛选资产" title="筛选资产" aria-pressed={c.filtersOpen} onClick={() => c.setFiltersOpen((open) => !open)}><SlidersHorizontal className="size-4" /></button>}
+                    actions={<>
+                        <button type="button" className={cn("assets-header-compact-button assets-filter-toggle-button", c.filtersOpen && "is-active")} aria-label="筛选资产" title="筛选资产" aria-pressed={c.filtersOpen} onClick={() => c.setFiltersOpen((open) => !open)}><SlidersHorizontal className="size-4" /></button>
+                        {useUserStore.getState().brand ? (
+                            <button type="button" className={cn("assets-header-compact-button whitespace-nowrap shrink-0 px-2.5 text-xs", showCloudSource && "is-active")} onClick={() => setShowCloudSource((v) => !v)}>云端源素材</button>
+                        ) : null}
+                    </>}
                     createItems={buildAssetsCreateMenuItems(
                         () => c.assetUploadInputRef.current?.click(),
                         () => { c.setFolderName(""); c.setFolderEditor("new"); },
@@ -161,6 +170,9 @@ export default function AssetsPage() {
                 />
 
                 <div className="collection-content assets-collection-content">
+                    {showCloudSource && useUserStore.getState().brand ? (
+                        <YundashiSourceAssetsPanel />
+                    ) : (
                     <div className={cn("assets-collection-layout", c.filtersOpen && "is-filters-open")}>
                         <aside className="assets-collection-filters" aria-label="素材分类" aria-hidden={!c.filtersOpen} inert={!c.filtersOpen}>
                             <div className="assets-collection-filter-scroll">
@@ -331,6 +343,7 @@ export default function AssetsPage() {
                             )}
                         </section>
                     </div>
+                    )}
                 </div>
                 <aside className="assets-library-source-rail" aria-label="资产来源导航">
                     <div className="assets-library-source-rail-inner">

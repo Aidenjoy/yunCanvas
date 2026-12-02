@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"infinite-canvas/backend/internal/desktopstorage"
+	"infinite-canvas/backend/internal/yundashi"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +158,9 @@ func DefaultDataDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("定位用户应用数据目录: %w", err)
 	}
-	return desktopstorage.Resolve(filepath.Join(root, "BeefTV"))
+	dirName := "BeefTV"
+	if custom := yundashi.DataDirName(); custom != "" {
+		dirName = custom
+	}
+	return desktopstorage.Resolve(filepath.Join(root, dirName))
 }

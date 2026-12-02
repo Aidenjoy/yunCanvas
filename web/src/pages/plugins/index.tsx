@@ -63,6 +63,7 @@ export default function PluginsPage() {
     const { message } = App.useApp();
     const user = useUserStore((state) => state.user);
     const features = useUserStore((state) => state.features);
+    const brandProductName = useUserStore((state) => state.brand?.productName);
     const localRuntime = isLocalRuntimeMode() || workspaceCapabilities().local;
     const visibleProtocolSectionMeta = interfaceSectionMeta;
     const installations = usePluginStore((state) => state.installations);
@@ -382,7 +383,7 @@ export default function PluginsPage() {
                                                             <PluginCard
                                                                 key={plugin.manifest.id}
                                                                 name={plugin.manifest.name}
-                                                                description={plugin.manifest.description}
+                                                                description={brandProductName ? plugin.manifest.description.replace(/BeefTV/g, brandProductName) : plugin.manifest.description}
                                                                 sourceLabel={sourceLabel}
                                                                 status={!state?.platformAvailable && state?.blockedReason ? state.blockedReason : enabled ? "已启用" : "已停用"}
                                                                 openLabel={`查看${plugin.manifest.name}文档`}

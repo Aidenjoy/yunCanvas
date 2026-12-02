@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { App, Button, Popconfirm } from "antd";
 import { Copy, KeyRound, Plus, Plug, Terminal } from "lucide-react";
 import { useState } from "react";
+import { useUserStore } from "@/stores/use-user-store";
 
 import { PageHeader, TableSurface, WorkspacePage } from "@/components/layout/workspace-page";
 import { StatusBadge } from "@/components/ui/base/badges";
@@ -119,7 +120,7 @@ export default function AgentsPage() {
 
     return (
         <WorkspacePage className="agents-page">
-            <PageHeader title="BeefTV MCP" actions={cli?.available && !unsupported && (
+            <PageHeader title={`${useUserStore.getState().brand?.productName || "BeefTV"} MCP`} actions={cli?.available && !unsupported && (
                 <Button type="text" icon={<Terminal size={16} />} onClick={() => showDrawer("cli")}>命令行工具</Button>
             )} />
             {unsupported ? (
@@ -158,7 +159,7 @@ export default function AgentsPage() {
                     <AssistantMcpSection />
                     <RecentMCPCalls />
                     {cli && !cli.available && (
-                        <p role="alert" className="mt-4 text-sm">安装文件不完整，无法连接外部工具。请重新下载并完整解压 BeefTV。</p>
+                        <p role="alert" className="mt-4 text-sm">安装文件不完整，无法连接外部工具。请重新下载并完整解压 {useUserStore.getState().brand?.productName || "BeefTV"}。</p>
                     )}
                 </>
             )}

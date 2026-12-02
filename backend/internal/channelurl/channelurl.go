@@ -3,6 +3,7 @@
 package channelurl
 
 import (
+	"infinite-canvas/backend/internal/yundashi"
 	"net/url"
 	"strings"
 )
@@ -19,12 +20,20 @@ const (
 // (primary beeftv.cn or legacy compatibility beeftv.app).
 func IsBeefTVHost(host string) bool {
 	normalized := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if origin := yundashi.ManagedOrigin(); origin != "" {
+		if parsed, err := url.Parse(origin); err == nil && strings.EqualFold(parsed.Hostname(), normalized) {
+			return true
+		}
+	}
 	return normalized == BeefTVProductionHost || normalized == BeefTVLegacyHost
 }
 
 // IsBeefTVManagedDomain reports whether host is an official BeefTV host or subdomain.
 func IsBeefTVManagedDomain(host string) bool {
 	normalized := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if IsBeefTVHost(normalized) {
+		return true
+	}
 	return normalized == BeefTVProductionHost || strings.HasSuffix(normalized, "."+BeefTVProductionHost) ||
 		normalized == BeefTVLegacyHost || strings.HasSuffix(normalized, "."+BeefTVLegacyHost)
 }
@@ -41,6 +50,11 @@ func CanonicalBeefTVOrigin(raw string) (string, bool) {
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.User != nil || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", false
+	}
+	if origin := yundashi.ManagedOrigin(); origin != "" {
+		if u, err := url.Parse(origin); err == nil && strings.EqualFold(u.Scheme+"://"+u.Host, parsed.Scheme+"://"+parsed.Host) && strings.Trim(parsed.Path, "/") == "" {
+			return origin, true
+		}
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") {
 		return "", false
@@ -68,6 +82,11 @@ func IsOfficialSkillHubEndpoint(raw string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.User != nil || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
+	}
+	if origin := yundashi.ManagedOrigin(); origin != "" {
+		if u, err := url.Parse(origin); err == nil && strings.EqualFold(u.Scheme+"://"+u.Host, parsed.Scheme+"://"+parsed.Host) {
+			return strings.TrimRight(parsed.Path, "/") == skillHubAPIPath
+		}
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") {
 		return false

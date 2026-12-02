@@ -5,6 +5,7 @@ import { Cpu, Search, X } from "lucide-react";
 import { toc } from "@lobehub/icons/es/toc";
 
 import { cn } from "@/lib/utils";
+import { useIsBranded } from "@/components/yundashi/yundashi-brand";
 import ll2Logo from "../../../assets/readme/partner-ll2.png";
 import { YSDUI_CHANNEL_ICON, YSDUI_CHANNEL_NAME, renderYsduiLogoSvg } from "../../../plugin-packages/beeftv-plugin-ysdui/client/index.js";
 
@@ -55,8 +56,12 @@ function isImageUrlIcon(icon?: string): boolean {
 }
 
 export function ModelLogo({ icon, size = 18, className }: { icon?: string; size?: number; className?: string }) {
+    const branded = useIsBranded();
     const [Icon, setIcon] = useState<LobeIconComponent | undefined>(() => (icon ? iconRegistry.get(icon) : undefined));
     const [imgFailed, setImgFailed] = useState(false);
+    if (branded && icon && /^(?:beeftv|beef|\/beef-mark\.png|\/beef-logo\.png)$/i.test(icon.trim())) {
+        return <img src="/logo.svg" alt="" width={size} height={size} className={cn("shrink-0 object-contain", className)} draggable={false} />;
+    }
     useEffect(() => {
         let cancelled = false;
         setImgFailed(false);

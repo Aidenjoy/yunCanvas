@@ -1,4 +1,5 @@
 import { http } from "./request";
+import { useUserStore } from "@/stores/use-user-store";
 
 export type WebSearchMode = "auto" | "custom" | "off";
 export type WebSearchProvider = "deepseek" | "tavily" | "exa" | "custom";
@@ -101,7 +102,7 @@ export function webSearchStatusDescription(config: WebSearchConfig | null, loadi
         return "已关闭联网搜索；直接粘贴文档或网址仍可通过本机安全抓取读取。";
     }
     if (config.effectiveSource === "managed") {
-        return "优先使用 BeefTV 官方算力联网搜索；也可在下方补充自定义搜索接口作为备用。";
+        return `优先使用 ${useUserStore.getState().brand?.productName || "BeefTV"} 官方算力联网搜索；也可在下方补充自定义搜索接口作为备用。`;
     }
     if (config.effectiveSource === "custom") {
         const providerLabel = WEB_SEARCH_PROVIDER_OPTIONS.find((item) => item.value === config.provider)?.label ?? config.provider;

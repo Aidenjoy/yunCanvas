@@ -24,6 +24,8 @@ export function AccountBuiltinPlugins({ onManage }: { onManage: () => void }) {
     const installations = usePluginStore((state) => state.installations);
     const user = useUserStore((state) => state.user);
     const systemVisible = useUserStore((state) => state.features.systemPluginsVisibleToUsers);
+    const customChannelsEnabled = useUserStore((state) => state.features.customChannelsEnabled);
+    const brandProductName = useUserStore((state) => state.brand?.productName);
     useEffect(() => {
         let current = true;
         void syncPluginsFromBackend().then((result) => { if (current) setPlugins(result.plugins); }).catch((reason) => { if (current) setError(reason instanceof Error ? reason.message : "读取插件失败"); }).finally(() => { if (current) setLoading(false); });
@@ -36,6 +38,7 @@ export function AccountBuiltinPlugins({ onManage }: { onManage: () => void }) {
         const remote = backendById.get(plugin.manifest.id);
         if (pluginOrigin(plugin) !== "official") return false;
         if (remote?.management.builtInInterface) return false;
+        if (!customChannelsEnabled && ((plugin.manifest as { category?: string }).category === "provider" || Boolean(plugin.manifest.contributes?.providers?.length))) return false;
         if (user?.role !== "admin" && !systemVisible && remote?.management.kind !== "application" && !isOfficialApplicationPluginId(plugin.manifest.id)) return false;
         return `${plugin.manifest.name} ${plugin.manifest.description}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase());
     });
@@ -63,7 +66,7 @@ export function AccountBuiltinPlugins({ onManage }: { onManage: () => void }) {
                 const statusLabel = !state?.platformAvailable && state?.blockedReason ? state.blockedReason : enabled ? "已启用" : "已停用";
                 return <section className="account-builtin-item" key={manifest.id}>
                     <div className="account-builtin-heading"><h3>{manifest.name}</h3><span>{statusLabel}</span><Switch aria-label={`${enabled ? "停用" : "启用"}${manifest.name}`} checked={enabled} loading={pending === manifest.id} disabled={Boolean(pending) || !canToggle} title={!canToggle ? state?.blockedReason : undefined} onChange={(value) => void toggle(plugin, value)} /></div>
-                    {manifest.description ? <p>{manifest.description}</p> : null}
+                    {manifest.description ? <p>{brandProductName ? manifest.description.replace(/BeefTV/g, brandProductName) : manifest.description}</p> : null}
                     <details><summary>插件信息</summary><dl><div><dt>版本</dt><dd>{manifest.version}</dd></div>{manifest.author ? <div><dt>作者</dt><dd>{manifest.author}</dd></div> : null}<div><dt>权限</dt><dd>{manifest.permissions.map((permission) => PLUGIN_PERMISSION_LABELS[permission] || permission).join("、") || "无额外权限"}</dd></div></dl></details>
                 </section>;
             })}

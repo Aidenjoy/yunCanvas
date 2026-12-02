@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "env": "dev",
+  "productName": "云大师画布",
+  "shortName": "云大师画布",
+  "appId": "com.yundashi.canvas",
+  "protocolScheme": "yundashi-canvas",
+  "artifactPrefix": "YundashiCanvas",
+  "dataDirName": "YundashiCanvas",
+  "runtimeDirName": ".yundashi-canvas",
+  "utokenBaseUrl": "http://192.168.110.152:3000",
+  "insecure": true,
+  "utokenOnly": true,
+  "hideUpstreamLinks": true,
+  "appVersion": "1.0.0",
+  "updateFeedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
+  "update": {
+    "feedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
+    "releaseTypes": {
+      "windows": "yuncanvas-windows",
+      "darwin-arm64": "yuncanvas-macos-arm64",
+      "darwin-amd64": "yuncanvas-macos-x64"
+    }
+  }
+}

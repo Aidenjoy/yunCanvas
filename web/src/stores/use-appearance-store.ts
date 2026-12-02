@@ -3,10 +3,14 @@ import { create } from "zustand";
 import { resolveEmbeddedAssetUrl } from "@/lib/embedded-runtime";
 import type { PublicAppearance } from "@/services/api/appearance";
 import { applySkinTheme, DEFAULT_CLASSIC_SKIN, normalizeSkinDefinition } from "@/lib/skin-themes";
+import { useUserStore } from "@/stores/use-user-store";
+
+const INITIAL_BRAND_NAME =
+    (typeof window !== "undefined" ? (window as { __YUNCANVAS_BRAND__?: { productName?: string } }).__YUNCANVAS_BRAND__?.productName : undefined) || "BeefTV";
 
 export const DEFAULT_PUBLIC_APPEARANCE: PublicAppearance = {
     schemaVersion: 7,
-    brandName: "BeefTV",
+    brandName: INITIAL_BRAND_NAME,
     brandSlug: "beeftv",
     authHeroTitle: "让一个故事，\n从文字走向银幕。",
     authHeroDescription: "",
@@ -18,10 +22,10 @@ export const DEFAULT_PUBLIC_APPEARANCE: PublicAppearance = {
     authVideoAutoplay: true,
     skinId: "classic",
     activeSkin: DEFAULT_CLASSIC_SKIN,
-    seoTitle: "BeefTV",
-    seoDescription: "BeefTV，本地优先的开源 AI 视频创作工作台。",
+    seoTitle: INITIAL_BRAND_NAME,
+    seoDescription: `${INITIAL_BRAND_NAME}，AI 影视与短剧创作工作台。`,
     seoKeywords: "",
-    footerCopyright: `© ${new Date().getFullYear()} BeefTV. Open source video studio.`,
+    footerCopyright: `© ${new Date().getFullYear()} ${INITIAL_BRAND_NAME}.`,
     icpFilingEnabled: false,
     icpFilingNumber: "",
     logoConfigured: false,
@@ -45,7 +49,11 @@ export const useAppearanceStore = create<AppearanceStore>((set) => ({
 }));
 
 export function normalizePublicAppearance(value?: Partial<PublicAppearance> | null): PublicAppearance {
-    const brandName = String(value?.brandName || "").trim();
+    const dynamicProductName = useUserStore.getState().brand?.productName
+        || (typeof window !== "undefined" ? (window as { __YUNCANVAS_BRAND__?: { productName?: string } }).__YUNCANVAS_BRAND__?.productName : undefined)
+        || "";
+    const rawBrandName = String(value?.brandName || "").trim();
+    const brandName = (rawBrandName && rawBrandName !== "BeefTV") ? rawBrandName : (dynamicProductName || rawBrandName);
     const brandSlug = normalizeBrandSlug(value?.brandSlug);
     const authHeroTitle = normalizeAppearanceCopy(value?.authHeroTitle, DEFAULT_PUBLIC_APPEARANCE.authHeroTitle);
     const authHeroDescription = normalizeAppearanceCopy(value?.authHeroDescription, DEFAULT_PUBLIC_APPEARANCE.authHeroDescription, true);
@@ -55,10 +63,13 @@ export function normalizePublicAppearance(value?: Partial<PublicAppearance> | nu
     const logoUrl = customLogo ? safeAppearanceURL(value?.logoUrl, DEFAULT_PUBLIC_APPEARANCE.logoUrl) : DEFAULT_PUBLIC_APPEARANCE.logoUrl;
     const darkLogoUrl = customDarkLogo ? safeAppearanceURL(value?.darkLogoUrl, logoUrl) : customLogo ? logoUrl : DEFAULT_PUBLIC_APPEARANCE.darkLogoUrl;
     const resolvedBrandName = brandName || DEFAULT_PUBLIC_APPEARANCE.brandName;
-    const seoTitle = normalizeAppearanceCopy(value?.seoTitle, resolvedBrandName);
-    const seoDescription = normalizeAppearanceCopy(value?.seoDescription, `${resolvedBrandName}，面向 AI 影视与短剧创作的工作台。`, true);
+    const rawSeoTitle = normalizeAppearanceCopy(value?.seoTitle, resolvedBrandName);
+    const seoTitle = (rawSeoTitle === "BeefTV" && dynamicProductName) ? dynamicProductName : rawSeoTitle;
+    const rawSeoDescription = normalizeAppearanceCopy(value?.seoDescription, `${resolvedBrandName}，面向 AI 影视与短剧创作的工作台。`, true);
+    const seoDescription = dynamicProductName ? rawSeoDescription.replaceAll("BeefTV", dynamicProductName) : rawSeoDescription;
     const seoKeywords = normalizeAppearanceCopy(value?.seoKeywords, "", true);
-    const footerCopyright = normalizeAppearanceCopy(value?.footerCopyright, `© ${new Date().getFullYear()} ${resolvedBrandName}. All rights reserved.`);
+    const rawFooterCopyright = normalizeAppearanceCopy(value?.footerCopyright, `© ${new Date().getFullYear()} ${resolvedBrandName}. All rights reserved.`);
+    const footerCopyright = dynamicProductName ? rawFooterCopyright.replaceAll("BeefTV", dynamicProductName) : rawFooterCopyright;
     const icpFilingNumber = normalizeAppearanceCopy(value?.icpFilingNumber, "", true);
     return {
         ...DEFAULT_PUBLIC_APPEARANCE,

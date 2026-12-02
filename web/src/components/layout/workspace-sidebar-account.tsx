@@ -3,26 +3,30 @@ import { useState } from "react";
 
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { AccountSettingsModal } from "@/components/account-settings/account-settings-modal";
+import { YundashiUpdateBadge } from "@/components/yundashi/yundashi-update-panel";
 import { cn } from "@/lib/utils";
+import { useUserStore } from "@/stores/use-user-store";
 import { isBeefTVAuthenticated } from "@/services/api/beeftv-connection";
 
 export function WorkspaceSidebarAccount({ collapsed }: { collapsed: boolean }) {
     const [open, setOpen] = useState(false);
+    const brandName = useUserStore((state) => state.brand?.productName || "BeefTV");
     const account = useBeefTVConnection();
     const { connection, loading } = account;
     const connected = isBeefTVAuthenticated(connection);
     const pending = connection?.state === "pending" || connection?.state === "connecting";
-    const name = connection?.account?.display_name || connection?.account?.username || connection?.account?.email || "BeefTV 账户";
-    const label = loading ? "正在读取账户" : connected ? name : pending ? "等待登录确认" : "登录 BeefTV";
+    const name = connection?.account?.display_name || connection?.account?.username || connection?.account?.email || `${brandName} 账户`;
+    const label = loading ? "正在读取账户" : connected ? name : pending ? "等待登录确认" : `登录 ${brandName}`;
 
     return <>
+        <YundashiUpdateBadge collapsed={collapsed} onOpenSettings={() => setOpen(true)} />
         <button
             type="button"
             className={cn("app-workspace-nav-link app-workspace-official-account group relative flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded-[var(--r-md)] px-3 py-2 text-[var(--fs-body)] text-foreground/62 hover:bg-surface-hover hover:text-foreground", collapsed && "is-collapsed")}
             style={collapsed ? undefined : { paddingLeft: 10 }}
             disabled={loading}
-            aria-label={connected ? `BeefTV 账户：${name}` : label}
-            title={connected ? `BeefTV 账户：${name}` : label}
+            aria-label={connected ? `${brandName} 账户：${name}` : label}
+            title={connected ? `${brandName} 账户：${name}` : label}
             onClick={() => setOpen(true)}
         >
             <span className="app-workspace-nav-main flex min-w-0 items-center gap-2.5">

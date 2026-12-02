@@ -2,7 +2,9 @@ import { App, Button, InputNumber } from "antd";
 import { AlipayCircleOutlined, CreditCardOutlined, WechatOutlined } from "@ant-design/icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useUserStore } from "@/stores/use-user-store";
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
+import { YundashiUpdateSection } from "@/components/yundashi/yundashi-update-panel";
 import { AppModal } from "@/components/ui/product/app-modal";
 import {
     beefTVConnectionLabel,
@@ -78,6 +80,7 @@ function formatBalanceDisplay(connected: boolean, balance?: string, balanceCny?:
 
 export function AccountBalancePane() {
     const { message, modal } = App.useApp();
+    const brandName = useUserStore((state) => state.brand?.productName || "BeefTV");
     const account = useBeefTVConnection();
     const { connection, busy, balanceRefreshFailed } = account;
     const connected = isBeefTVAuthenticated(connection);
@@ -326,6 +329,7 @@ export function AccountBalancePane() {
         setSubmitting(true);
         setOrderHint("");
         abortAllReconciles();
+        const popup = typeof window !== "undefined" ? window.open("", "_blank") : null;
         try {
             const payload = resumeTradeNo
                 ? { paymentMethod: (pendingOrder?.paymentMethod as PaymentMethodKey) || method, tradeNo: resumeTradeNo }
@@ -333,9 +337,16 @@ export function AccountBalancePane() {
                     ? { paymentMethod: "card" as const, amountUsd: selectedAmount!.toFixed(2) }
                     : { paymentMethod: method, amount: selectedAmount! };
             const created = await startBeefTVTopUpCheckout(payload);
+            if (popup && !popup.closed) {
+                if (created.checkoutUrl) {
+                    popup.location.href = created.checkoutUrl;
+                } else {
+                    popup.close();
+                }
+            }
             updatePendingOrder(created);
             setModalMode("waiting");
-            if (!created.opened) {
+            if (!created.opened && !created.checkoutUrl) {
                 const errHint = created.openError || "无法自动打开系统浏览器，请点击“重新打开支付页”继续付款。";
                 setOrderHint(errHint);
                 messageRef.current.warning(errHint);
@@ -343,6 +354,7 @@ export function AccountBalancePane() {
                 setOrderHint("已在系统浏览器打开支付收银台，完成付款后将自动刷新账户余额。");
             }
         } catch (error) {
+            if (popup && !popup.closed) popup.close();
             messageRef.current.error(error instanceof Error ? error.message : "拉起支付失败，请稍后重试");
         } finally {
             setSubmitting(false);
@@ -385,7 +397,7 @@ export function AccountBalancePane() {
         const identity = connection?.account?.email || name;
         modal.confirm({
             title: "确认退出登录？",
-            content: `退出当前账号（${identity}）后将断开 BeefTV 官方算力连接，本地画布与素材仍保留在本机。`,
+            content: `退出当前账号（${identity}）后将断开 ${brandName} 官方算力连接，本地画布与素材仍保留在本机。`,
             okText: "退出登录",
             cancelText: "取消",
             okButtonProps: { danger: true },
@@ -402,7 +414,7 @@ export function AccountBalancePane() {
 
     return <>
         <div className="account-balance-identity">
-            <div className="account-balance-identity-meta"><h3>{connected ? name : "登录 BeefTV"}</h3>
+            <div className="account-balance-identity-meta"><h3>{connected ? name : `登录 ${brandName}`}</h3>
                 {connected && connection?.account?.email && name !== connection.account.email ? <p>{connection.account.email}</p> : null}
                 {connection?.state !== "connected" ? <p role="status" aria-live="polite">{beefTVConnectionLabel(connection)}</p> : null}
             </div>
@@ -553,6 +565,7 @@ export function AccountBalancePane() {
                 <p role="status">{orderHint || "点击立即支付后将在系统浏览器打开收银台完成付款。"}</p>
             </div>
         </AppModal>
+        <YundashiUpdateSection />
     </>;
 }
 

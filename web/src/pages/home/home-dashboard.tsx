@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import { isEmbeddedRuntime } from "@/lib/embedded-runtime";
 import type { CanvasLibrarySummary } from "@/services/api/workspace-data";
 import { ProjectPreview } from "@/components/canvas/canvas-project-card";
+import { useUserStore } from "@/stores/use-user-store";
 import { beefTVCapabilityItems } from "./home-data";
 function formatDate(value: string) {
     const date = new Date(value);
@@ -12,8 +13,9 @@ function formatDate(value: string) {
 
 export function HomeDashboard({ projects, loading }: { projects: CanvasLibrarySummary[]; loading: boolean }) {
     const navigate = useNavigate();
+    const brandProductName = useUserStore((state) => state.brand?.productName);
     return (
-        <main className="beeftv-home" aria-label="BeefTV 首页">
+        <main className="beeftv-home" aria-label={`${brandProductName || "BeefTV"} 首页`}>
             <section className="beeftv-home-hero" aria-label="新建画布">
                 <span className="beeftv-home-dot-base" aria-hidden />
                 <span className="beeftv-home-dot-flow" aria-hidden />
@@ -25,19 +27,21 @@ export function HomeDashboard({ projects, loading }: { projects: CanvasLibrarySu
             </section>
 
             <nav className="beeftv-capabilities" aria-label="创作能力">
-                {beefTVCapabilityItems.filter((item) => item.id !== "agent" || !isEmbeddedRuntime()).map(({ id, label, detail, to, icon: Icon, disabled }) => (
-                    disabled ? (
-                        <span key={id} className="beeftv-capability is-disabled" aria-disabled="true" title={`${label}：${detail}`}>
+                {beefTVCapabilityItems.filter((item) => item.id !== "agent" || !isEmbeddedRuntime()).map(({ id, label, detail, to, icon: Icon, disabled }) => {
+                    const resolvedLabel = id === "agent" && brandProductName ? `${brandProductName} Agent` : label;
+                    const resolvedDetail = id === "agent" && brandProductName ? `新建画布并打开 ${brandProductName} Agent` : detail;
+                    return disabled ? (
+                        <span key={id} className="beeftv-capability is-disabled" aria-disabled="true" title={`${resolvedLabel}：${resolvedDetail}`}>
                             <span className="beeftv-capability-icon"><Icon /></span>
-                            <strong>{label}</strong>
+                            <strong>{resolvedLabel}</strong>
                         </span>
                     ) : (
-                        <Link key={id} to={to} className="beeftv-capability" title={detail}>
+                        <Link key={id} to={to} className="beeftv-capability" title={resolvedDetail}>
                             <span className="beeftv-capability-icon"><Icon /></span>
-                            <strong>{label}</strong>
+                            <strong>{resolvedLabel}</strong>
                         </Link>
-                    )
-                ))}
+                    );
+                })}
             </nav>
 
             <section className="beeftv-home-section beeftv-recents">

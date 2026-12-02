@@ -24,6 +24,8 @@ import {
     type UserPromptPreference,
 } from "@/services/api/prompt-preferences";
 import { DesktopUpdateSaveInProgressError, registerDesktopUpdatePreparation } from "@/services/desktop-update-preparation";
+import { YundashiPromptTemplatesPanel } from "@/components/yundashi/yundashi-prompt-templates-panel";
+import { useUserStore } from "@/stores/use-user-store";
 
 type CustomizationMode = UserPromptCustomization["mode"];
 
@@ -419,6 +421,12 @@ export function PromptPreferencesPane() {
                     </div>
                 </div>
             )}
+            {useUserStore.getState().brand ? (
+                <section className="mt-6 space-y-3 border-t border-border/60 pt-6">
+                    <h3 className="text-sm font-semibold">云端 Prompt 模板库</h3>
+                    <YundashiPromptTemplatesPanel />
+                </section>
+            ) : null}
         </div>
     );
 }

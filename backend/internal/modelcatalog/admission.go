@@ -6,6 +6,7 @@ import (
 
 	"infinite-canvas/backend/internal/kernel"
 	"infinite-canvas/backend/internal/model"
+	"infinite-canvas/backend/internal/yundashi"
 )
 
 const (
@@ -83,8 +84,12 @@ func ResolveSystemChannelModelSelection(input map[string]any, taskType string, o
 	}
 
 	channelID := strings.TrimSpace(admissionString(config["channelId"]))
+	credentialRef := strings.TrimSpace(admissionString(config["credentialRef"]))
 	modelKey := strings.TrimPrefix(strings.TrimSpace(admissionString(config["model"])), "models/")
 
+	if yundashi.IsUtokenOnly() && (strings.EqualFold(credentialRef, managedCredentialRef) || channelID == managedChannelID) && modelKey != "" {
+		return input, nil
+	}
 	if channelID == "" || modelKey == "" {
 		return input, InvalidModelSelection("必须指定系统渠道和模型")
 	}
@@ -269,6 +274,9 @@ func TaskInputUsesCustomChannel(input map[string]any) bool {
 	apiKey, _ := config["apiKey"].(string)
 	credentialRef, _ := config["credentialRef"].(string)
 	if strings.EqualFold(strings.TrimSpace(credentialRef), managedCredentialRef) || strings.TrimSpace(channelID) == managedChannelID {
+		if yundashi.IsUtokenOnly() {
+			return false
+		}
 		return strings.TrimSpace(baseURL) != "" && strings.TrimSpace(apiKey) != ""
 	}
 	if strings.TrimSpace(channelID) != "" || SystemChannelIDFromBaseURL(baseURL) != "" {
