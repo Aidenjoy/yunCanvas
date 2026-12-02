@@ -30,9 +30,13 @@ func TestArkAccessKeyAndProxyAction(t *testing.T) {
 				"success": true,
 				"data":    map[string]any{"access_key": "ak-test", "secret_key": "sk-test"},
 			})
-		case "/":
-			if r.URL.Query().Get("Action") != "CreateAsset" {
+		case "/api/desktop-auth/ark/action":
+			if r.URL.Query().Get("Action") != "CreateAsset" || r.URL.Query().Get("Version") != "2024-01-01" {
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if got := r.Header.Get("Authorization"); len(got) <= 7 {
+				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
