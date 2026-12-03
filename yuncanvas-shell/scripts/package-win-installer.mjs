@@ -71,7 +71,7 @@ const version = runtime.appVersion || '1.0.0'
 const exePath = join(REPO_ROOT, 'backend', 'cmd', 'desktop', 'build', 'bin', `${runtime.artifactPrefix}.exe`)
 if (!existsSync(exePath)) {
   console.error(`[package-win-installer] missing executable: ${exePath}`)
-  console.error('Run `npm run yuncanvas:build:win` first.')
+  console.error('Run `npm run yuncanvas:build:win` first (or `npm run yuncanvas:dist:win`, which builds then packages).')
   process.exit(1)
 }
 
@@ -119,10 +119,11 @@ if (!makensis) {
 
 const outExe = join(BUILD_DIR, `${runtime.artifactPrefix}-Setup-${version}.exe`)
 const nsiScript = join(SHELL_ROOT, 'installers', 'windows.nsi')
+const iconPath = join(SHELL_ROOT, 'assets', 'icon.ico')
 console.log(`[package-win-installer] compiling NSIS via ${makensis}`)
 const res = spawnSync(
   makensis,
-  [`/DVERSION=${version}`, `/DPAYLOAD=${payloadDir}`, `/DROOTFILES=${rootFilesPath}`, `/DOUTPUT=${outExe}`, nsiScript],
+  [`/DVERSION=${version}`, `/DPAYLOAD=${payloadDir}`, `/DROOTFILES=${rootFilesPath}`, `/DOUTPUT=${outExe}`, `/DICON=${iconPath}`, nsiScript],
   { stdio: 'inherit', shell: false },
 )
 if (res.status !== 0) {

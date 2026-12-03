@@ -30,8 +30,22 @@ function resolveEnv(defaultEnv) {
   return defaultEnv
 }
 
-const defaultEnv = cmd === 'build' || cmd.startsWith('build:') || cmd === 'dist' ? 'prod' : 'dev'
+const defaultEnv = cmd.startsWith('build') || cmd.startsWith('dist') ? 'prod' : 'dev'
 const envName = resolveEnv(defaultEnv)
+
+// `--arch=universal|arm64|x64` only affects darwin targets; universal stays the default so one dmg runs
+// on both Apple Silicon and Intel.
+const DARWIN_PLATFORMS = { universal: 'darwin/universal', arm64: 'darwin/arm64', x64: 'darwin/amd64' }
+
+function resolveArch() {
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i].startsWith('--arch=')) return args[i].slice('--arch='.length).toLowerCase()
+    if (args[i] === '--arch' && args[i + 1]) return args[i + 1].toLowerCase()
+  }
+  return 'universal'
+}
+
+const archName = resolveArch()
 
 // The repository carries its own Go, Bun, MinGW and Wails toolchain under .local. Prepend them for every child process
 // so `npm run yuncanvas:dev` and `yuncanvas:dev:desktop` do not depend on the terminal or IDE having refreshed PATH.
@@ -272,20 +286,36 @@ try {
     const runtime = prepareBrand(envName)
     applyOverlay(runtime)
     await runDesktop()
-  } else if (cmd === 'build' || cmd === 'build:win' || cmd === 'build:mac' || cmd === 'dist') {
+  } else if (cmd.startsWith('build') || cmd.startsWith('dist')) {
     const runtime = prepareBrand(envName)
     applyOverlay(runtime)
-    const platformFlag =
-      cmd === 'build:win' || ((cmd === 'build' || cmd === 'dist') && process.platform === 'win32')
-        ? 'windows/amd64'
-        : 'darwin/universal'
+    if (!Object.hasOwn(DARWIN_PLATFORMS, archName)) {
+      throw new Error(`Unsupported --arch "${archName}". Expected: universal, arm64, x64`)
+    }
+    const forcedPlatform = cmd.endsWith(':win')
+      ? 'windows/amd64'
+      : cmd.endsWith(':mac')
+        ? DARWIN_PLATFORMS[archName]
+        : null
+    const platformFlag = forcedPlatform ?? (process.platform === 'win32' ? 'windows/amd64' : DARWIN_PLATFORMS[archName])
     // Intentionally omit desktopupdate.FeedURL / PublicKey ldflags to keep upstream auto-update disabled.
     cleanDesktopSyso()
     const appVer = runtime.appVersion || '1.0.0'
     const ldflags = `"-X infinite-canvas/backend/internal/buildinfo.Version=${appVer}"`
     runSync('wails', ['build', '-platform', platformFlag, '-clean', '-ldflags', ldflags], join(REPO_ROOT, 'backend/cmd/desktop'))
+
+    // `dist*` wraps the freshly built payload into the platform installer, so one command is enough.
+    // `build*` stops at the bare executable.
+    if (cmd.startsWith('dist')) {
+      const packager = platformFlag.startsWith('windows')
+        ? 'yuncanvas-shell/scripts/package-win-installer.mjs'
+        : 'yuncanvas-shell/scripts/package-mac-app.mjs'
+      const packagerArgs = [packager, '--env', runtime.env]
+      if (!platformFlag.startsWith('windows')) packagerArgs.push('--arch', archName)
+      runSync('node', packagerArgs, REPO_ROOT)
+    }
   } else {
-    throw new Error(`Unknown command: ${cmd}. Expected: dev, dev:desktop, prepare, check, test, build, build:win, build:mac, dist, restore`)
+    throw new Error(`Unknown command: ${cmd}. Expected: dev, dev:desktop, prepare, check, test, build, build:win, build:mac, dist, dist:win, dist:mac, restore`)
   }
 } finally {
   if (!keepOverlay) cleanup()

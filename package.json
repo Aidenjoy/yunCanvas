@@ -13,8 +13,13 @@
     "yuncanvas:build": "node yuncanvas-shell/scripts/run.mjs build --env=prod",
     "yuncanvas:build:win": "node yuncanvas-shell/scripts/run.mjs build:win --env=prod",
     "yuncanvas:build:mac": "node yuncanvas-shell/scripts/run.mjs build:mac --env=prod",
-    "yuncanvas:dist:win": "node yuncanvas-shell/scripts/package-win-installer.mjs --env prod",
     "yuncanvas:dist": "node yuncanvas-shell/scripts/run.mjs dist --env=prod",
+    "yuncanvas:dist:win": "node yuncanvas-shell/scripts/run.mjs dist:win --env=prod",
+    "yuncanvas:dist:mac": "node yuncanvas-shell/scripts/run.mjs dist:mac --env=prod",
+    "yuncanvas:dist:mac:arm64": "node yuncanvas-shell/scripts/run.mjs dist:mac --env=prod --arch=arm64",
+    "yuncanvas:dist:mac:x64": "node yuncanvas-shell/scripts/run.mjs dist:mac --env=prod --arch=x64",
+    "yuncanvas:package:win": "node yuncanvas-shell/scripts/package-win-installer.mjs --env prod",
+    "yuncanvas:package:mac": "node yuncanvas-shell/scripts/package-mac-app.mjs --env prod",
     "yuncanvas:restore": "node yuncanvas-shell/scripts/run.mjs restore"
   }
 }

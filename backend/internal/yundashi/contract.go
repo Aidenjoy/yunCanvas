@@ -50,34 +50,50 @@ var (
 
 func load() {
 	loadOnce.Do(func() {
-		for _, candidate := range candidatePaths() {
-			if candidate == "" {
-				continue
-			}
-			raw, err := os.ReadFile(candidate)
-			if err != nil {
-				continue
-			}
-			var parsed RuntimeContract
-			if err := json.Unmarshal(raw, &parsed); err != nil {
-				continue
-			}
-			if parsed.Version != 1 || strings.TrimSpace(parsed.UtokenBaseURL) == "" {
-				continue
-			}
-			loadedContract = parsed
-			loaded = true
-			return
-		}
+		loadedContract, loaded = loadContract(candidatePaths())
 	})
 }
 
+// loadContract returns the first candidate that holds a valid contract. Split from load so tests can
+// exercise a bundle layout without touching the process-wide sync.Once.
+func loadContract(candidates []string) (RuntimeContract, bool) {
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		raw, err := os.ReadFile(candidate)
+		if err != nil {
+			continue
+		}
+		var parsed RuntimeContract
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			continue
+		}
+		if parsed.Version != 1 || strings.TrimSpace(parsed.UtokenBaseURL) == "" {
+			continue
+		}
+		return parsed, true
+	}
+	return RuntimeContract{}, false
+}
+
 func candidatePaths() []string {
+	var executable string
+	if exe, err := os.Executable(); err == nil {
+		executable = exe
+	}
+	return candidatePathsFor(executable)
+}
+
+// candidatePathsFor is the pure half of candidatePaths. Inside a macOS bundle the executable lives in
+// Contents/MacOS, so "<exeDir>/../Resources/yuncanvas-runtime.json" resolves to Contents/Resources,
+// which is where package-mac-app.mjs stages the contract.
+func candidatePathsFor(executable string) []string {
 	var paths []string
 	if envPath := strings.TrimSpace(os.Getenv(RuntimeConfigEnv)); envPath != "" {
 		paths = append(paths, envPath)
 	}
-	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+	if exe := strings.TrimSpace(executable); exe != "" {
 		exeDir := filepath.Dir(exe)
 		paths = append(paths,
 			filepath.Join(exeDir, RuntimeFileName),
