@@ -251,7 +251,7 @@ func (b *Bridge) DownloadSourceAsset(ctx context.Context, sourceURL, preferredNa
 	if err != nil {
 		return nil, "", "", err
 	}
-	resp, err := b.httpClient.Do(req)
+	resp, err := b.tokenHTTPClient().Do(req)
 	if err != nil {
 		return nil, "", "", err
 	}

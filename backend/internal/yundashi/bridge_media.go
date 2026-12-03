@@ -68,7 +68,7 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	if key, err := b.keys.ResolveKeyForRequest(r.Context(), targetPath, req.Model, false); err == nil && key != "" {
 		upReq.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := b.httpClient.Do(upReq)
+	resp, err := b.tokenHTTPClient().Do(upReq)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -118,7 +118,7 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	if key, err := b.keys.ResolveKeyForRequest(r.Context(), "/v1/tasks/", "", false); err == nil && key != "" {
 		upReq.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := b.httpClient.Do(upReq)
+	resp, err := b.tokenHTTPClient().Do(upReq)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

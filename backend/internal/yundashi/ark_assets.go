@@ -69,14 +69,14 @@ func (b *Bridge) ProxyArkAction(ctx context.Context, action string, body []byte)
 	reqPath := "/api/desktop-auth/ark/action?Action=" + url.QueryEscape(action) + "&Version=2024-01-01"
 	var resp *http.Response
 	var err error
-	if token := b.desktopToken(); token != "" && b.httpClient != nil {
+	if token := b.desktopToken(); token != "" {
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL(reqPath), bytes.NewReader(body))
 		if reqErr != nil {
 			return 0, "", nil, reqErr
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
-		resp, err = b.httpClient.Do(req)
+		resp, err = b.tokenHTTPClient().Do(req)
 	} else {
 		resp, err = b.doUserAuthRequest(ctx, http.MethodPost, reqPath, "application/json", body)
 	}

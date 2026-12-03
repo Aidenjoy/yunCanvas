@@ -2,11 +2,13 @@ package yundashi
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestBridgeEndToEnd(t *testing.T) {
@@ -250,5 +253,54 @@ func TestBridgeEndToEnd(t *testing.T) {
 	_ = delResp.Body.Close()
 	if delResp.StatusCode != http.StatusNoContent || !revoked.Load() {
 		t.Fatalf("expected 204 and revoke called")
+	}
+}
+
+func TestFetchBalanceDoesNotSendSessionCookie(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop-auth/session":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "secret-cookie", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		case "/api/desktop-auth/balance":
+			if r.Header.Get("Cookie") != "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"message":"无权进行此操作，未提供 New-Api-User","success":false}`))
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer desktop-tok-xyz" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"user_id":            329,
+					"wallet_balance":     9.06871,
+					"wallet_quota":       4534355,
+					"quota_display_type": "CNY",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	b := &Bridge{
+		contract:    RuntimeContract{UtokenBaseURL: srv.URL},
+		jar:         jar,
+		httpClient:  &http.Client{Jar: jar, Timeout: 5 * time.Second},
+		tokenClient: &http.Client{Timeout: 5 * time.Second},
+		session:     &persistedSession{DesktopToken: "desktop-tok-xyz"},
+	}
+
+	if err := b.refreshSessionCookie(context.Background()); err != nil {
+		t.Fatalf("refreshSessionCookie failed: %v", err)
+	}
+	balCNY, quota := b.fetchBalance(context.Background())
+	if balCNY != "9.07" || quota != 4534355 {
+		t.Fatalf("expected (9.07, 4534355), got (%q, %d)", balCNY, quota)
 	}
 }

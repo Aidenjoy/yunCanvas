@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -58,12 +60,15 @@ func (b *Bridge) fetchBalance(ctx context.Context) (string, int64) {
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, b.utokenURL("/api/desktop-auth/balance"), nil)
 	req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
-	resp, err := b.httpClient.Do(req)
+	resp, err := b.tokenHTTPClient().Do(req)
 	if err != nil {
+		log.Printf("[yundashi] fetchBalance request failed: %v", err)
 		return "0.00", 0
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		log.Printf("[yundashi] fetchBalance returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawErr)))
 		return "0.00", 0
 	}
 	var body struct {
@@ -74,6 +79,7 @@ func (b *Bridge) fetchBalance(ctx context.Context) (string, int64) {
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		log.Printf("[yundashi] fetchBalance decode failed: %v", err)
 		return "0.00", 0
 	}
 	return fmt.Sprintf("%.2f", body.Data.WalletBalance), body.Data.WalletQuota
@@ -142,10 +148,10 @@ func (b *Bridge) handleTopupInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	minTopup := 20
 
-	if token := b.desktopToken(); token != "" && b.httpClient != nil {
+	if token := b.desktopToken(); token != "" {
 		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.utokenURL("/api/desktop-auth/topup/info"), nil)
 		req.Header.Set("Authorization", "Bearer "+token)
-		if resp, err := b.httpClient.Do(req); err == nil {
+		if resp, err := b.tokenHTTPClient().Do(req); err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				var upstream struct {
@@ -261,7 +267,7 @@ func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
 	payReq.Header.Set("Authorization", "Bearer "+token)
 	payReq.Header.Set("Content-Type", "application/json")
 
-	payResp, err := b.httpClient.Do(payReq)
+	payResp, err := b.tokenHTTPClient().Do(payReq)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "请求支付接口失败: " + err.Error()})
 		return
@@ -413,10 +419,10 @@ func (b *Bridge) handleTopupReconcile(w http.ResponseWriter, r *http.Request) {
 	retryAfter := 3
 
 	if tradeNo != "" {
-		if token := b.desktopToken(); token != "" && b.httpClient != nil {
+		if token := b.desktopToken(); token != "" {
 			statusReq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.utokenURL("/api/desktop-auth/topup/"+url.PathEscape(tradeNo)), nil)
 			statusReq.Header.Set("Authorization", "Bearer "+token)
-			if resp, err := b.httpClient.Do(statusReq); err == nil {
+			if resp, err := b.tokenHTTPClient().Do(statusReq); err == nil {
 				defer resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
 					var body struct {
@@ -583,7 +589,7 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 	if sess != nil && sess.LanguageAPIKey != "" {
 		mReq.Header.Set("Authorization", "Bearer "+sess.LanguageAPIKey)
 	}
-	mResp, err := c.bridge.httpClient.Do(mReq)
+	mResp, err := c.bridge.tokenHTTPClient().Do(mReq)
 	if err != nil {
 		return out, err
 	}
@@ -593,7 +599,7 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 		if sess != nil && sess.LanguageAPIKey != "" {
 			fallbackReq.Header.Set("Authorization", "Bearer "+sess.LanguageAPIKey)
 		}
-		mResp, err = c.bridge.httpClient.Do(fallbackReq)
+		mResp, err = c.bridge.tokenHTTPClient().Do(fallbackReq)
 		if err != nil {
 			return out, err
 		}
@@ -619,7 +625,7 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 	pricingMap := make(map[string]pricingEntry)
 	groupRate := 1.0
 	pReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.utokenURL("/api/pricing"), nil)
-	if pResp, err := c.bridge.httpClient.Do(pReq); err == nil {
+	if pResp, err := c.bridge.tokenHTTPClient().Do(pReq); err == nil {
 		defer pResp.Body.Close()
 		if pResp.StatusCode == http.StatusOK {
 			var pBody struct {

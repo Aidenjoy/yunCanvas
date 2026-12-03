@@ -24,9 +24,10 @@ type Bridge struct {
 	dataDir    string
 	listener   net.Listener
 	server     *http.Server
-	origin     string
-	httpClient *http.Client
-	jar        *cookiejar.Jar
+	origin      string
+	httpClient  *http.Client // sessionClient with CookieJar for UserAuth endpoints
+	tokenClient *http.Client // cookieless client for Bearer desktop_token / APIKey endpoints
+	jar         *cookiejar.Jar
 
 	mu          sync.RWMutex
 	session     *persistedSession
@@ -75,6 +76,9 @@ func StartBridge(dataDir string) (*Bridge, error) {
 			Jar:     jar,
 			Timeout: 30 * time.Second,
 		},
+		tokenClient: &http.Client{
+			Timeout: 30 * time.Second,
+		},
 		pending: make(map[string]*pendingAuth),
 		uploads: make(map[string]*uploadTicket),
 	}
@@ -97,6 +101,23 @@ func StartBridge(dataDir string) (*Bridge, error) {
 
 func (b *Bridge) Origin() string {
 	return b.origin
+}
+
+func (b *Bridge) tokenHTTPClient() *http.Client {
+	if b.tokenClient != nil {
+		return b.tokenClient
+	}
+	if b.httpClient != nil {
+		return b.httpClient
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
+func (b *Bridge) sessionHTTPClient() *http.Client {
+	if b.httpClient != nil {
+		return b.httpClient
+	}
+	return b.tokenHTTPClient()
 }
 
 func (b *Bridge) Close() error {

@@ -125,7 +125,7 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 
 	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL("/api/desktop-auth/token"), strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := b.httpClient.Do(req)
+	resp, err := b.tokenHTTPClient().Do(req)
 	if err != nil {
 		http.Error(w, "token exchange failed", http.StatusBadGateway)
 		return
@@ -247,7 +247,7 @@ func (b *Bridge) handleDeleteConnection(w http.ResponseWriter, r *http.Request) 
 	if sess != nil && sess.DesktopToken != "" {
 		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL("/api/desktop-auth/revoke"), nil)
 		req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
-		if resp, err := b.httpClient.Do(req); err == nil {
+		if resp, err := b.tokenHTTPClient().Do(req); err == nil {
 			_ = resp.Body.Close()
 		}
 	}
@@ -265,7 +265,7 @@ func (b *Bridge) refreshSessionCookie(ctx context.Context) error {
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL("/api/desktop-auth/session"), nil)
 		req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
-		resp, err := b.httpClient.Do(req)
+		resp, err := b.sessionHTTPClient().Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +308,7 @@ func (b *Bridge) doUserAuthRequest(ctx context.Context, method, path, contentTyp
 			req.Header.Set("Content-Type", contentType)
 		}
 		req.Header.Set("New-Api-User", strconv.Itoa(sess.UserID))
-		return b.httpClient.Do(req)
+		return b.sessionHTTPClient().Do(req)
 	}
 
 	resp, err := send()
