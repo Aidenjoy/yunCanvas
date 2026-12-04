@@ -28,11 +28,15 @@ export function YundashiUpdateBadge({ collapsed, onOpenSettings }: { collapsed: 
         return null;
     }
 
+    const pct =
+        snapshot.totalBytes > 0 ? Math.min(100, Math.round((snapshot.receivedBytes / snapshot.totalBytes) * 100)) : null;
     const label =
         snapshot.phase === "ready"
             ? `新版本 ${snapshot.latestVersion ?? ""} 已就绪`
             : snapshot.phase === "downloading"
-              ? "正在下载更新..."
+              ? pct !== null
+                  ? `正在下载更新 ${pct}%`
+                  : "正在下载更新..."
               : `发现新版本 ${snapshot.latestVersion ?? ""}`;
 
     return (
@@ -83,7 +87,11 @@ export function YundashiUpdateSection() {
                     ) : null}
                     {phase === "ready" ? (
                         <Button size="small" type="primary" loading={busy} onClick={() => void install()}>
-                            {snapshot?.installSupported ? "安装并重启" : "查看安装包"}
+                            {!snapshot?.installSupported
+                                ? "查看安装包"
+                                : snapshot?.platform === "darwin"
+                                  ? "打开安装包并退出"
+                                  : "安装并重启"}
                         </Button>
                     ) : null}
                 </div>
@@ -110,6 +118,9 @@ export function YundashiUpdateSection() {
 
             {snapshot?.error ? <p className="mt-2 text-xs text-red-500">{snapshot.error}</p> : null}
             {hint ? <p className="mt-2 text-xs text-foreground/75">{hint}</p> : null}
+            {phase === "ready" && snapshot?.installSupported && snapshot?.platform === "darwin" && !hint ? (
+                <p className="mt-2 text-xs text-foreground/70">打开 DMG 后请将应用拖入「应用程序」文件夹完成替换。</p>
+            ) : null}
             {phase === "ready" && snapshot?.downloadedPath && !snapshot.installSupported && !hint ? (
                 <p className="mt-2 break-all text-xs text-foreground/70">安装包已下载至：{snapshot.downloadedPath}</p>
             ) : null}

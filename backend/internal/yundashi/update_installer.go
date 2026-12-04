@@ -1,8 +1,11 @@
 package yundashi
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -34,6 +37,37 @@ func invokeDesktopQuitHook() {
 	if fn != nil {
 		fn()
 	}
+}
+
+// ValidateDarwinDmgPath ensures the macOS update artifact is a clean .dmg path.
+func ValidateDarwinDmgPath(filePath string) (string, error) {
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return "", errors.New("empty installer path")
+	}
+	clean := filepath.Clean(trimmed)
+	if !strings.HasSuffix(strings.ToLower(clean), ".dmg") {
+		return "", fmt.Errorf("expected a .dmg update package: %s", filePath)
+	}
+	return clean, nil
+}
+
+// ResolveMacAppBundlePath derives the enclosing .app bundle path from an executable path.
+func ResolveMacAppBundlePath(exePath string) string {
+	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(exePath)))
+	idx := strings.Index(clean, ".app/Contents/MacOS/")
+	if idx == -1 {
+		return ""
+	}
+	return clean[:idx+4]
+}
+
+// BuildDarwinOpenArgs returns the /usr/bin/open arguments for launching or revealing a DMG.
+func BuildDarwinOpenArgs(dmgPath string, revealOnly bool) []string {
+	if revealOnly {
+		return []string{"-R", dmgPath}
+	}
+	return []string{dmgPath}
 }
 
 // LaunchInstaller starts the downloaded installer in a detached process.

@@ -10,6 +10,7 @@ export type YundashiUpdatePhase =
 
 export interface YundashiUpdateSnapshot {
     phase: YundashiUpdatePhase;
+    platform?: string;
     currentVersion: string;
     latestVersion?: string;
     notes?: string;

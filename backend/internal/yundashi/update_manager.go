@@ -35,6 +35,7 @@ const (
 
 type UpdateSnapshot struct {
 	Phase            UpdatePhase `json:"phase"`
+	Platform         string      `json:"platform,omitempty"`
 	CurrentVersion   string      `json:"currentVersion"`
 	LatestVersion    string      `json:"latestVersion,omitempty"`
 	FeedURL          string      `json:"feedUrl,omitempty"`
@@ -131,6 +132,7 @@ func NewUpdateManager(contract RuntimeContract, httpClient *http.Client) *Update
 		env:         strings.TrimSpace(contract.Env),
 		state: UpdateSnapshot{
 			Phase:            UpdatePhaseIdle,
+			Platform:         runtime.GOOS,
 			CurrentVersion:   currentVersion,
 			FeedURL:          feedURL,
 			ReleaseType:      releaseType,
@@ -380,5 +382,8 @@ func (m *UpdateManager) Install(_ context.Context) (UpdateSnapshot, string, erro
 	}
 
 	invokeDesktopQuitHook()
+	if m.goos == "darwin" {
+		return m.Snapshot(), "已打开安装包，请将应用拖入「应用程序」文件夹完成替换", nil
+	}
 	return m.Snapshot(), "已启动安装程序，应用即将退出以完成更新", nil
 }
