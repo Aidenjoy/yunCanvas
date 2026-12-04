@@ -117,7 +117,8 @@ if (!makensis) {
   process.exit(1)
 }
 
-const outExe = join(BUILD_DIR, `${runtime.artifactPrefix}-Setup-${version}.exe`)
+const installerPrefix = runtime.installerPrefix || runtime.protocolScheme || runtime.artifactPrefix
+const outExe = join(BUILD_DIR, `${installerPrefix}-${version}-x64-Setup.exe`)
 const nsiScript = join(SHELL_ROOT, 'installers', 'windows.nsi')
 const iconPath = join(SHELL_ROOT, 'assets', 'icon.ico')
 console.log(`[package-win-installer] compiling NSIS via ${makensis}`)

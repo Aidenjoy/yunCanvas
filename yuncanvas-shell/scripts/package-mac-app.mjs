@@ -189,10 +189,13 @@ const stageDir = join(BUILD_DIR, 'mac-dmg-stage')
 rmSync(stageDir, { recursive: true, force: true })
 mkdirSync(stageDir, { recursive: true })
 // `ditto` keeps resource forks, symlinks and the signature intact; cp -R can drop them.
-run('ditto', [appPath, join(stageDir, `${runtime.artifactPrefix}${APP_NAME_SUFFIX}`)])
+// Use productName for the .app bundle name so macOS Finder / Launchpad displays the localized brand name.
+const bundleDisplayAppName = `${runtime.productName || runtime.artifactPrefix}${APP_NAME_SUFFIX}`
+run('ditto', [appPath, join(stageDir, bundleDisplayAppName)])
 run('ln', ['-sf', '/Applications', join(stageDir, 'Applications')])
 
-const outDmg = join(BUILD_DIR, `${runtime.artifactPrefix}-${version}-darwin-${arch}.dmg`)
+const installerPrefix = runtime.installerPrefix || runtime.protocolScheme || runtime.artifactPrefix
+const outDmg = join(BUILD_DIR, `${installerPrefix}-${version}-${arch}.dmg`)
 run('hdiutil', [
   'create',
   '-volname', runtime.productName || VOLUME_NAME_FALLBACK,
