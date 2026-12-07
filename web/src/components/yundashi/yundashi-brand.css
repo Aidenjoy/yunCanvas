@@ -1,0 +1,6 @@
+/* The branded mark is a colored SVG. The upstream canvas topbar puts a dark mark on a light chip;
+ * that white chip is wrong for the branded mark. Keep the override scoped to the branded <img>'s
+ * container so the upstream BeefTV mark is untouched. */
+body .canvas-topbar-brand-mark {
+    background: transparent;
+}

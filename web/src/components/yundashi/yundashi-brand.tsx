@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 import { useUserStore } from "@/stores/use-user-store";
+import "./yundashi-brand.css";
 
 export function useBrandName(): string {
     return useUserStore((state) => state.brand?.productName || "BeefTV");
@@ -15,7 +16,9 @@ export function YundashiBrandMark({ className, alt }: { className?: string; alt?
         <img
             src="/logo.svg"
             alt={alt ?? brandName}
-            className={cn("block object-contain", className)}
+            className={cn("yundashi-brand-mark block object-contain", className)}
+            // The canvas topbar inverts the upstream monochrome mark; our SVG is already brand-colored.
+            style={{ filter: "none" }}
             draggable={false}
         />
     );
