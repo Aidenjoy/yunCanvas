@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"infinite-canvas/backend/internal/outbound"
+	"infinite-canvas/backend/internal/yundashi"
 )
 
 const MediaProtocolHeader = "X-BeefAPI-Media-Protocol"
@@ -135,7 +136,12 @@ type MediaTaskMissingError struct {
 	RequestID string
 }
 
-func (e *MediaTaskMissingError) Error() string { return "BeefTV 查不到这个编号的提交记录" }
+func (e *MediaTaskMissingError) Error() string {
+	if name := yundashi.ProductName(); name != "" {
+		return name + " 查不到这个编号的提交记录"
+	}
+	return "BeefTV 查不到这个编号的提交记录"
+}
 
 // IsMediaTaskNotFound 表示查询原编号时 BeefTV 查不到这次提交。
 func IsMediaTaskNotFound(err error) bool {

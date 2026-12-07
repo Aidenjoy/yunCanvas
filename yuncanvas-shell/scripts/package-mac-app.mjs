@@ -12,9 +12,9 @@
  *   4. the .app plus an /Applications shortcut is wrapped into a UDZO disk image.
  */
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BUILD_DIR, prepareBrand, REPO_ROOT, RUNTIME_PATH } from './prepare-brand.mjs'
 
@@ -23,18 +23,117 @@ const APP_NAME_SUFFIX = '.app'
 const VOLUME_NAME_FALLBACK = 'YundashiCanvas'
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy'
 const MINIMUM_SYSTEM_VERSION = '11.0'
+const AGENT_HOST_NODE_VERSION = '24.22.1'
 
-// `--arch` mirrors `wails -platform darwin/<arch>`: universal keeps both slices, arm64/x64 produce a
-// thin bundle whose dmg name matches the updater release type (yuncanvas-macos-arm64 / -x64).
+// `--arch` mirrors `wails -platform darwin/<arch>` and must stay single-architecture: the bundled
+// agent-host Node runtime and media-runtime ffmpeg/ffprobe are per-arch binaries. The dmg name matches
+// the updater release type (yuncanvas-macos-arm64 / -x64).
 const ARCH_TARGETS = {
-  universal: ['arm64', 'x86_64'],
   arm64: ['arm64'],
   x64: ['x86_64'],
 }
+const AGENT_TARGET_BY_ARCH = {
+  arm64: 'darwin/arm64',
+  x64: 'darwin/amd64',
+}
 const FEED_TYPE_BY_ARCH = {
-  universal: 'yuncanvas-macos-arm64 and yuncanvas-macos-x64',
   arm64: 'yuncanvas-macos-arm64',
   x64: 'yuncanvas-macos-x64',
+}
+
+function findBun() {
+  const localBun = join(REPO_ROOT, '.local', 'tools', 'bun', 'bun')
+  if (existsSync(localBun)) return localBun
+  const probe = spawnSync('bun', ['--version'], { stdio: 'ignore' })
+  if (probe.status === 0) return 'bun'
+  throw new Error('[package-mac-app] bun not found; cannot package agent-host')
+}
+
+function isValidMacNodeRuntime(dir) {
+  const nodeBin = dir ? join(dir, 'bin', 'node') : ''
+  if (!nodeBin || !existsSync(nodeBin)) return false
+  const res = spawnSync(nodeBin, ['-p', 'process.versions.node'], { encoding: 'utf8' })
+  return res.status === 0 && res.stdout.trim() === AGENT_HOST_NODE_VERSION
+}
+
+function ensureMacNodeRuntime(arch) {
+  const envRuntime = (process.env.BEEFTV_NODE_RUNTIME ?? '').trim()
+  if (envRuntime && isValidMacNodeRuntime(envRuntime)) {
+    return envRuntime
+  }
+  const nodeArch = arch === 'arm64' ? 'arm64' : 'x64'
+  const toolsDir = join(REPO_ROOT, '.local', 'tools')
+  const folderName = `node-v${AGENT_HOST_NODE_VERSION}-darwin-${nodeArch}`
+  const cachedDir = join(toolsDir, folderName)
+  if (isValidMacNodeRuntime(cachedDir)) {
+    return cachedDir
+  }
+  mkdirSync(toolsDir, { recursive: true })
+  const tarName = `${folderName}.tar.gz`
+  const tarPath = join(toolsDir, tarName)
+  const mirrors = [
+    `https://npmmirror.com/mirrors/node/v${AGENT_HOST_NODE_VERSION}/${tarName}`,
+    `https://nodejs.org/dist/v${AGENT_HOST_NODE_VERSION}/${tarName}`,
+  ]
+  if (!existsSync(tarPath)) {
+    let downloaded = false
+    for (const url of mirrors) {
+      console.log(`[package-mac-app] downloading Node v${AGENT_HOST_NODE_VERSION} from ${url}`)
+      const dl = spawnSync('curl', ['--fail', '--location', '--retry', '2', url, '-o', tarPath], { stdio: 'inherit' })
+      if (dl.status === 0 && existsSync(tarPath)) {
+        downloaded = true
+        break
+      }
+      rmSync(tarPath, { force: true })
+    }
+    if (!downloaded) {
+      throw new Error(`[package-mac-app] failed to download ${tarName}`)
+    }
+  }
+  rmSync(cachedDir, { recursive: true, force: true })
+  run('tar', ['-xzf', tarPath, '-C', toolsDir])
+  if (!isValidMacNodeRuntime(cachedDir)) {
+    throw new Error(`[package-mac-app] failed to extract valid Node v${AGENT_HOST_NODE_VERSION} runtime into ${cachedDir}`)
+  }
+  return cachedDir
+}
+
+function ensureMacMediaRuntime(arch, agentTarget, destination) {
+  const envMedia = (process.env.BEEFTV_MEDIA_RUNTIME ?? '').trim()
+  if (envMedia && existsSync(join(envMedia, 'ffmpeg')) && existsSync(join(envMedia, 'ffprobe'))) {
+    rmSync(destination, { recursive: true, force: true })
+    cpSync(envMedia, destination, { recursive: true, dereference: true })
+    return
+  }
+  const toolsDir = join(REPO_ROOT, '.local', 'tools')
+  const cachedDir = join(toolsDir, `media-runtime-darwin-${arch}`)
+  if (!existsSync(join(cachedDir, 'ffmpeg')) || !existsSync(join(cachedDir, 'ffprobe'))) {
+    rmSync(cachedDir, { recursive: true, force: true })
+    mkdirSync(toolsDir, { recursive: true })
+    const scriptPath = join(REPO_ROOT, 'scripts', 'package-media-runtime-macos.sh')
+    const sourceArchive = (process.env.BEEFTV_MEDIA_SOURCE_ARCHIVE ?? '').trim()
+    const args = sourceArchive ? [scriptPath, agentTarget, cachedDir, sourceArchive] : [scriptPath, agentTarget, cachedDir]
+    run('bash', args, { cwd: REPO_ROOT })
+  }
+  rmSync(destination, { recursive: true, force: true })
+  cpSync(cachedDir, destination, { recursive: true, dereference: true })
+}
+
+function collectNestedMachOBinaries(dir, skipDirName) {
+  const results = []
+  if (!existsSync(dir)) return results
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === skipDirName) continue
+      results.push(...collectNestedMachOBinaries(fullPath, skipDirName))
+    } else if (entry.isFile()) {
+      if (entry.name === 'node' || entry.name === 'ffmpeg' || entry.name === 'ffprobe' || entry.name.endsWith('.node') || entry.name.endsWith('.dylib')) {
+        results.push(fullPath)
+      }
+    }
+  }
+  return results
 }
 
 function readArg(flag) {
@@ -133,9 +232,14 @@ if (process.platform !== 'darwin') {
   process.exit(1)
 }
 
-const arch = (readArg('--arch') ?? 'universal').trim().toLowerCase()
+const arch = (readArg('--arch') ?? 'arm64').trim().toLowerCase()
+if (arch === 'universal') {
+  console.error('[package-mac-app] --arch=universal is not supported because agent-host (Node) and media-runtime (ffmpeg/ffprobe) ship single-arch native binaries.')
+  console.error('[package-mac-app] Please pass --arch=arm64 or --arch=x64.')
+  process.exit(1)
+}
 if (!Object.hasOwn(ARCH_TARGETS, arch)) {
-  console.error(`[package-mac-app] unsupported --arch "${arch}"; expected universal, arm64 or x64`)
+  console.error(`[package-mac-app] unsupported --arch "${arch}"; expected arm64 or x64`)
   process.exit(1)
 }
 
@@ -168,20 +272,61 @@ if (existsSync(pluginSource)) {
   console.log(`[package-mac-app] plugin-packages -> ${join(resourcesDir, 'plugin-packages')}`)
 }
 
+// Package agent-host (Node runtime + server.mjs) and media-runtime (ffmpeg/ffprobe) into Contents/Resources/agent-host.
+const agentTarget = AGENT_TARGET_BY_ARCH[arch]
+const agentHostDest = join(resourcesDir, 'agent-host')
+rmSync(agentHostDest, { recursive: true, force: true })
+const bunBin = findBun()
+const nodeRuntimeDir = ensureMacNodeRuntime(arch)
+const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') ?? 'PATH'
+const childPath = [dirname(bunBin), join(nodeRuntimeDir, 'bin'), process.env[pathKey] ?? ''].filter(Boolean).join(delimiter)
+run(bunBin, [join(REPO_ROOT, 'scripts', 'package-agent-host.mjs'), agentTarget, agentHostDest], {
+  cwd: REPO_ROOT,
+  env: { ...process.env, [pathKey]: childPath, BEEFTV_NODE_RUNTIME: nodeRuntimeDir },
+})
+if (
+  !existsSync(join(agentHostDest, 'runtime', 'bin', 'node')) ||
+  !existsSync(join(agentHostDest, 'server.mjs')) ||
+  !existsSync(join(agentHostDest, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json'))
+) {
+  throw new Error(`[package-mac-app] agent-host payload incomplete under ${agentHostDest}`)
+}
+
+const mediaRuntimeDest = join(agentHostDest, 'media-runtime')
+ensureMacMediaRuntime(arch, agentTarget, mediaRuntimeDest)
+if (!existsSync(join(mediaRuntimeDest, 'ffmpeg')) || !existsSync(join(mediaRuntimeDest, 'ffprobe'))) {
+  throw new Error(`[package-mac-app] media-runtime incomplete under ${mediaRuntimeDest}`)
+}
+console.log(`[package-mac-app] agent-host + media-runtime -> ${agentHostDest}`)
+
 // 2. Pin the bundle identity before signing, so the signature covers the final plist.
 patchInfoPlist(appPath, runtime, version)
 
-// 3. Re-sign after the mutations. An empty/absent identity means ad-hoc signing, which is enough for a
-// local smoke run but not for distribution.
+// 3. Inside-out re-signing after the mutations: sign nested agent-host Mach-O binaries first
+// (preserving ad-hoc media-runtime SHA-256 when signing ad-hoc), then seal the outer .app bundle.
 if (skipSign) {
   console.warn('[package-mac-app] --skip-sign: leaving the bundle unsigned')
 } else {
   const identity = (process.env.YUNCANVAS_MAC_SIGN_IDENTITY ?? '').trim() || '-'
-  const signArgs = ['--force', '--deep', '--sign', identity]
   const entitlements = join(SHELL_ROOT, 'installers', 'mac.entitlements')
-  if (existsSync(entitlements)) signArgs.push('--entitlements', entitlements)
-  run('codesign', [...signArgs, appPath])
-  console.log(`[package-mac-app] signed with ${identity === '-' ? 'ad-hoc identity' : identity}`)
+  const useHardenedRuntime = identity !== '-'
+  const nestedBins = collectNestedMachOBinaries(agentHostDest, useHardenedRuntime ? '' : 'media-runtime')
+  for (const bin of nestedBins) {
+    const nestedArgs = ['--force', '--sign', identity]
+    if (useHardenedRuntime) {
+      nestedArgs.push('--options', 'runtime')
+      if (existsSync(entitlements) && bin.endsWith('/node')) {
+        nestedArgs.push('--entitlements', entitlements)
+      }
+    }
+    run('codesign', [...nestedArgs, bin])
+  }
+  const outerArgs = ['--force', '--sign', identity]
+  if (useHardenedRuntime) outerArgs.push('--options', 'runtime')
+  if (existsSync(entitlements)) outerArgs.push('--entitlements', entitlements)
+  run('codesign', [...outerArgs, appPath])
+  run('codesign', ['--verify', '--deep', '--strict', appPath])
+  console.log(`[package-mac-app] signed & verified with ${identity === '-' ? 'ad-hoc identity' : identity}`)
 }
 
 // 4. Stage the disk image: the .app plus the usual /Applications shortcut.

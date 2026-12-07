@@ -51,6 +51,7 @@
 | `backend/internal/handler/appearance.go` | `/api/public/appearance` 品牌契约激活时替换产品名与 Logo | 未激活时返回原版外观配置 |
 | `backend/internal/handler/plugin.go` | `/api/plugins` 在 `yundashi.IsUtokenOnly()` 下过滤第三方渠道 protocol 插件 | 未激活时返回完整插件列表 |
 | `backend/internal/beeftv/topup.go` | `TopUpCheckoutResult` 透传 `checkoutUrl` 字段供前端兜底跳转 | 字段为空时保持原行为 |
+| `backend/internal/beeftv/media.go` | `MediaTaskMissingError.Error()` 在契约激活时使用 `yundashi.ProductName()` 替代硬编码品牌名 | 未激活时回退 `"BeefTV 查不到这个编号的提交记录"` |
 | `web/src/services/api/beeftv-connection.ts` | `BeefTVTopUpCheckoutResult` 增加可选 `checkoutUrl` 类型 | 可选字段，向后兼容 |
 | `web/src/lib/assistant-model.ts` | 助手默认模型与品牌兼容适配 | 无契约时保持原版模型选择 |
 | `web/src/stores/use-appearance-store.ts` | 初始化时优先读取 `__YUNCANVAS_BRAND__` 防止页面首屏品牌闪烁 | 无契约时回退默认 `"BeefTV"` |

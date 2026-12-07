@@ -53,6 +53,7 @@ const QUOTA = {
   'backend/internal/handler/plugin.go': { add: 12, del: 0 },
   'backend/internal/handler/appearance.go': { add: 8, del: 0 },
   'backend/internal/beeftv/topup.go': { add: 2, del: 0 },
+  'backend/internal/beeftv/media.go': { add: 7, del: 1 },
   'web/src/services/api/beeftv-connection.ts': { add: 1, del: 0 },
   'web/src/lib/assistant-model.ts': { add: 2, del: 2 },
   'web/src/stores/use-appearance-store.ts': { add: 19, del: 8 },

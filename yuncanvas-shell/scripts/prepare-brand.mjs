@@ -3,9 +3,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-export const SHELL_ROOT = resolve(__dirname, '..')
-export const REPO_ROOT = resolve(SHELL_ROOT, '..')
+const normalizeDrive = p => (process.platform === 'win32' ? p.replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`) : p)
+const __dirname = normalizeDrive(dirname(fileURLToPath(import.meta.url)))
+export const SHELL_ROOT = normalizeDrive(resolve(__dirname, '..'))
+export const REPO_ROOT = normalizeDrive(resolve(SHELL_ROOT, '..'))
 export const BUILD_DIR = join(SHELL_ROOT, '.yuncanvas-build')
 export const RUNTIME_PATH = join(BUILD_DIR, 'yuncanvas-runtime.json')
 

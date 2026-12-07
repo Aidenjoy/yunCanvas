@@ -6,6 +6,11 @@ import { delimiter, join } from 'node:path'
 import { prepareBrand, REPO_ROOT, RUNTIME_PATH } from './prepare-brand.mjs'
 import { applyOverlay, applyWebOverlay, restoreOverlay } from './brand-overlay.mjs'
 
+const normalizeDrive = p => (process.platform === 'win32' ? p.replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`) : p)
+if (process.platform === 'win32') {
+  try { process.chdir(REPO_ROOT) } catch { /* ignore */ }
+}
+
 const args = process.argv.slice(2)
 const cmd = args[0] || 'check'
 
@@ -33,8 +38,9 @@ function resolveEnv(defaultEnv) {
 const defaultEnv = cmd.startsWith('build') || cmd.startsWith('dist') ? 'prod' : 'dev'
 const envName = resolveEnv(defaultEnv)
 
-// `--arch=universal|arm64|x64` only affects darwin targets; universal stays the default so one dmg runs
-// on both Apple Silicon and Intel.
+// `--arch=universal|arm64|x64` only affects darwin targets. The default follows the host CPU because
+// agent-host (Node) and media-runtime (ffmpeg/ffprobe) ship single-architecture native binaries, so a
+// universal bundle cannot actually run everywhere; `universal` stays available for build-only runs.
 const DARWIN_PLATFORMS = { universal: 'darwin/universal', arm64: 'darwin/arm64', x64: 'darwin/amd64' }
 
 function resolveArch() {
@@ -42,6 +48,7 @@ function resolveArch() {
     if (args[i].startsWith('--arch=')) return args[i].slice('--arch='.length).toLowerCase()
     if (args[i] === '--arch' && args[i + 1]) return args[i + 1].toLowerCase()
   }
+  if (process.platform === 'darwin') return process.arch === 'arm64' ? 'arm64' : 'x64'
   return 'universal'
 }
 
@@ -64,11 +71,18 @@ function withLocalTools(env) {
 }
 
 function runSync(command, commandArgs, cwd, extraEnv = {}) {
+  const normalizedCwd = normalizeDrive(cwd)
+  const mergedEnv = withLocalTools({ ...process.env, ...extraEnv })
+  if (process.platform === 'win32') {
+    for (const key of ['PWD', 'INIT_CWD']) {
+      if (typeof mergedEnv[key] === 'string') mergedEnv[key] = normalizeDrive(mergedEnv[key])
+    }
+  }
   const res = spawnSync(command, commandArgs, {
-    cwd,
+    cwd: normalizedCwd,
     stdio: 'inherit',
     shell: process.platform === 'win32',
-    env: withLocalTools({ ...process.env, ...extraEnv }),
+    env: mergedEnv,
   })
   if (res.status !== 0) {
     throw new Error(`Command failed (${res.status}): ${command} ${commandArgs.join(' ')}`)
@@ -298,6 +312,13 @@ try {
         ? DARWIN_PLATFORMS[archName]
         : null
     const platformFlag = forcedPlatform ?? (process.platform === 'win32' ? 'windows/amd64' : DARWIN_PLATFORMS[archName])
+    // Fail before the (multi-minute) wails build: package-mac-app.mjs can only bundle single-arch
+    // agent-host/media-runtime, so a universal dist would be rejected after the build.
+    if (cmd.startsWith('dist') && !platformFlag.startsWith('windows') && archName === 'universal') {
+      throw new Error(
+        'dist:mac requires a single architecture (agent-host Node and media-runtime ffmpeg are single-arch); pass --arch=arm64 or --arch=x64',
+      )
+    }
     // Intentionally omit desktopupdate.FeedURL / PublicKey ldflags to keep upstream auto-update disabled.
     cleanDesktopSyso()
     const appVer = runtime.appVersion || '1.0.0'

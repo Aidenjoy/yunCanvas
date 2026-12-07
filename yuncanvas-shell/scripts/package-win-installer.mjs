@@ -2,9 +2,11 @@
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BUILD_DIR, prepareBrand, REPO_ROOT, RUNTIME_PATH } from './prepare-brand.mjs'
+
+const AGENT_HOST_NODE_VERSION = '24.22.1'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SHELL_ROOT = resolve(__dirname, '..')
@@ -59,6 +61,111 @@ function findRcedit() {
   return findInDir(ebCache, 'rcedit-x64.exe', 3)
 }
 
+function findBun() {
+  const localBun = join(REPO_ROOT, '.local', 'tools', 'bun', 'bun.exe')
+  if (existsSync(localBun)) return localBun
+  const probe = spawnSync('bun', ['--version'], { stdio: 'ignore', shell: process.platform === 'win32' })
+  if (probe.status === 0) return 'bun'
+  throw new Error('[package-win-installer] bun not found; cannot package agent-host')
+}
+
+function isValidNodeRuntime(dir) {
+  const nodeExe = dir ? join(dir, 'node.exe') : ''
+  if (!nodeExe || !existsSync(nodeExe)) return false
+  const res = spawnSync(nodeExe, ['-p', 'process.versions.node'], { encoding: 'utf8', shell: false })
+  return res.status === 0 && res.stdout.trim() === AGENT_HOST_NODE_VERSION
+}
+
+function ensureWindowsNodeRuntime() {
+  const envRuntime = (process.env.BEEFTV_NODE_RUNTIME ?? '').trim()
+  if (envRuntime && isValidNodeRuntime(envRuntime)) {
+    return envRuntime
+  }
+  const toolsDir = join(REPO_ROOT, '.local', 'tools')
+  const cachedDir = join(toolsDir, `node-v${AGENT_HOST_NODE_VERSION}-win-x64`)
+  if (isValidNodeRuntime(cachedDir)) {
+    return cachedDir
+  }
+  mkdirSync(toolsDir, { recursive: true })
+  const zipName = `node-v${AGENT_HOST_NODE_VERSION}-win-x64.zip`
+  const zipPath = join(toolsDir, zipName)
+  const mirrors = [
+    `https://npmmirror.com/mirrors/node/v${AGENT_HOST_NODE_VERSION}/${zipName}`,
+    `https://nodejs.org/dist/v${AGENT_HOST_NODE_VERSION}/${zipName}`,
+  ]
+  if (!existsSync(zipPath)) {
+    let downloaded = false
+    for (const url of mirrors) {
+      console.log(`[package-win-installer] downloading Node v${AGENT_HOST_NODE_VERSION} from ${url}`)
+      const dl = spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', `$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '${url}' -OutFile '${zipPath}'`],
+        { stdio: 'inherit', shell: false },
+      )
+      if (dl.status === 0 && existsSync(zipPath)) {
+        downloaded = true
+        break
+      }
+      rmSync(zipPath, { force: true })
+    }
+    if (!downloaded) {
+      throw new Error(`[package-win-installer] failed to download ${zipName}`)
+    }
+  }
+  rmSync(cachedDir, { recursive: true, force: true })
+  console.log(`[package-win-installer] extracting ${zipName} -> ${toolsDir}`)
+  const ex = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', `$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${toolsDir}' -Force`],
+    { stdio: 'inherit', shell: false },
+  )
+  if (ex.status !== 0 || !isValidNodeRuntime(cachedDir)) {
+    throw new Error(`[package-win-installer] failed to extract valid Node v${AGENT_HOST_NODE_VERSION} runtime into ${cachedDir}`)
+  }
+  return cachedDir
+}
+
+function ensureWindowsMediaArchive() {
+  const envArchive = (process.env.BEEFTV_WINDOWS_MEDIA_ARCHIVE ?? '').trim()
+  if (envArchive && existsSync(envArchive)) {
+    return envArchive
+  }
+  const lockPath = join(REPO_ROOT, 'licenses', 'ffmpeg-windows.json')
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
+  const expectedSha = String(lock.archiveSHA256 || '').toLowerCase()
+  const toolsDir = join(REPO_ROOT, '.local', 'tools')
+  mkdirSync(toolsDir, { recursive: true })
+  const zipName = `${lock.archiveRoot || 'ffmpeg-windows'}.zip`
+  const cachedZip = join(toolsDir, zipName)
+  if (existsSync(cachedZip)) {
+    const actualSha = createHash('sha256').update(readFileSync(cachedZip)).digest('hex').toLowerCase()
+    if (!expectedSha || actualSha === expectedSha) {
+      return cachedZip
+    }
+    rmSync(cachedZip, { force: true })
+  }
+  const urls = [lock.archiveURL, lock.upstreamArchiveURL].filter(Boolean)
+  for (const url of urls) {
+    console.log(`[package-win-installer] downloading FFmpeg media runtime from ${url}`)
+    const dl = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', `$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '${url}' -OutFile '${cachedZip}' -UseBasicParsing`],
+      { stdio: 'inherit', shell: false },
+    )
+    if (dl.status === 0 && existsSync(cachedZip)) {
+      const actualSha = createHash('sha256').update(readFileSync(cachedZip)).digest('hex').toLowerCase()
+      if (!expectedSha || actualSha === expectedSha) {
+        return cachedZip
+      }
+      console.warn(`[package-win-installer] checksum mismatch for ${url} (got ${actualSha}, expected ${expectedSha})`)
+      rmSync(cachedZip, { force: true })
+    } else {
+      rmSync(cachedZip, { force: true })
+    }
+  }
+  throw new Error(`[package-win-installer] failed to download verified ${zipName}`)
+}
+
 function readArg(flag) {
   const idx = process.argv.indexOf(flag)
   return idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1] : undefined
@@ -83,6 +190,70 @@ const stagedExe = join(payloadDir, `${runtime.artifactPrefix}.exe`)
 cpSync(exePath, stagedExe)
 cpSync(RUNTIME_PATH, join(payloadDir, 'yuncanvas-runtime.json'))
 cpSync(join(REPO_ROOT, 'plugin-packages'), join(payloadDir, 'plugin-packages'), { recursive: true })
+
+const bunBin = findBun()
+const nodeRuntimeDir = ensureWindowsNodeRuntime()
+const agentHostDest = join(payloadDir, 'agent-host')
+const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') ?? 'PATH'
+const childPath = [dirname(bunBin), nodeRuntimeDir, process.env[pathKey] ?? ''].filter(Boolean).join(delimiter)
+console.log(`[package-win-installer] packaging agent-host with Node ${AGENT_HOST_NODE_VERSION} -> ${agentHostDest}`)
+const ahRes = spawnSync(
+  bunBin,
+  [join(REPO_ROOT, 'scripts', 'package-agent-host.mjs'), 'windows/amd64', agentHostDest],
+  {
+    cwd: REPO_ROOT,
+    stdio: 'inherit',
+    shell: false,
+    env: { ...process.env, [pathKey]: childPath, BEEFTV_NODE_RUNTIME: nodeRuntimeDir },
+  },
+)
+if (ahRes.status !== 0) {
+  console.error(`[package-win-installer] package-agent-host.mjs failed with exit code ${ahRes.status}`)
+  process.exit(ahRes.status ?? 1)
+}
+const stagedNodeExe = join(agentHostDest, 'runtime', 'node.exe')
+const stagedServerMjs = join(agentHostDest, 'server.mjs')
+if (!existsSync(stagedNodeExe) || !existsSync(stagedServerMjs)) {
+  console.error(`[package-win-installer] agent-host payload incomplete under ${agentHostDest}`)
+  process.exit(1)
+}
+const ahVerify = spawnSync(
+  stagedNodeExe,
+  ['--input-type=module', '-e', "await import('@earendil-works/pi-coding-agent'); await import('@earendil-works/pi-durable');"],
+  { cwd: agentHostDest, stdio: 'inherit', shell: false },
+)
+if (ahVerify.status !== 0) {
+  console.error(`[package-win-installer] staged agent-host dependency verification failed in ${agentHostDest}`)
+  process.exit(ahVerify.status ?? 1)
+}
+
+const mediaArchive = ensureWindowsMediaArchive()
+const mediaRuntimeDest = join(agentHostDest, 'media-runtime')
+console.log(`[package-win-installer] packaging media-runtime -> ${mediaRuntimeDest}`)
+const mrRes = spawnSync(
+  'powershell.exe',
+  [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    join(REPO_ROOT, 'scripts', 'package-media-runtime-windows.ps1'),
+    '-Destination',
+    mediaRuntimeDest,
+    '-ArchivePath',
+    mediaArchive,
+  ],
+  { cwd: REPO_ROOT, stdio: 'inherit', shell: false },
+)
+if (mrRes.status !== 0) {
+  console.error(`[package-win-installer] package-media-runtime-windows.ps1 failed with exit code ${mrRes.status}`)
+  process.exit(mrRes.status ?? 1)
+}
+if (!existsSync(join(mediaRuntimeDest, 'ffmpeg.exe')) || !existsSync(join(mediaRuntimeDest, 'ffprobe.exe'))) {
+  console.error(`[package-win-installer] media-runtime incomplete under ${mediaRuntimeDest}`)
+  process.exit(1)
+}
 
 const rcedit = findRcedit()
 if (rcedit) {

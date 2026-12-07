@@ -556,6 +556,7 @@ Section "Uninstall"
   SetOutPath "$0"
   StrCpy $CleanDir "$INSTDIR"
   Call un.RemovePayload
+  RMDir /r "$INSTDIR\agent-host"
   RMDir /r "$INSTDIR\plugin-packages"
   Delete "$INSTDIR\yuncanvas-runtime.json"
   RMDir "$INSTDIR"

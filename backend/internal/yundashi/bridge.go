@@ -34,6 +34,8 @@ type Bridge struct {
 	pending     map[string]*pendingAuth
 	uploads     map[string]*uploadTicket
 	topupOrders map[string]topupOrderRecord
+	mediaTaskMu sync.RWMutex
+	mediaTasks  map[string]mediaTaskBinding
 
 	keys    *keyPool
 	catalog *catalogCache
@@ -85,6 +87,7 @@ func StartBridge(dataDir string) (*Bridge, error) {
 	b.keys = newKeyPool(b)
 	b.catalog = newCatalogCache(b)
 	_ = b.loadSession()
+	_ = b.loadMediaTaskBindings()
 
 	mux := http.NewServeMux()
 	b.registerRoutes(mux)
