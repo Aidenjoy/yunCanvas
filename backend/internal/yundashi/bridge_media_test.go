@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHandleMediaTaskSubmitVideoNormalizesNumericSecondsToString(t *testing.T) {
@@ -214,6 +215,305 @@ func TestHandleMediaTaskSubmitSyncImageNoRegression(t *testing.T) {
 	}
 	if resp["task_ref"] != "img-ref-1" || resp["media_type"] != "image" || resp["status"] != "completed" {
 		t.Fatalf("unexpected image submit resp: %+v", resp)
+	}
+	outputs, ok := resp["outputs"].([]any)
+	if !ok || len(outputs) != 1 {
+		t.Fatalf("expected 1 output, got %+v", resp["outputs"])
+	}
+	first, _ := outputs[0].(map[string]any)
+	if first["kind"] != "image" || first["url"] != "https://cdn.example.com/img.png" {
+		t.Fatalf("unexpected output[0]: %+v", first)
+	}
+}
+
+func TestHandleMediaTaskSubmitSyncImageUsesLongTimeoutClient(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"url":"https://cdn.example.com/slow.png"}]}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	// Simulate short 50ms tokenClient (30s in prod) vs longer mediaClient (180s in prod).
+	b.tokenClient = &http.Client{Timeout: 50 * time.Millisecond}
+	b.mediaClient = &http.Client{Timeout: 2 * time.Second}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"img-slow-1","media_type":"image","model":"gpt-image-2.5-sunburst","input":{"prompt":"sunburst"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["status"] != "completed" {
+		t.Fatalf("status = %v, want completed", resp["status"])
+	}
+}
+
+func TestHandleMediaTaskSubmitMapsUpstream503ModelNotFoundTo400(t *testing.T) {
+	const upstreamMsg = "分组 default 下模型 doubao-seedream-5-0 无可用渠道（distributor） (request id: 202612071039327925494408268d9d6KU5kjxm0)"
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"model_not_found","message":"` + upstreamMsg + `","type":"new_api_error"}}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-503","media_type":"image","model":"doubao-seedream-5-0","input":{"prompt":"test"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Error struct {
+			Code        string `json:"code"`
+			Category    string `json:"category"`
+			Message     string `json:"message"`
+			UserMessage string `json:"user_message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Error.Code != "model_not_found" || resp.Error.Message != upstreamMsg || resp.Error.UserMessage != upstreamMsg {
+		t.Fatalf("unexpected error: %+v", resp.Error)
+	}
+}
+
+func TestHandleMediaTaskSubmitSyncImageEmptyOrErrorReturns400(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		code string
+	}{
+		{name: "empty_data", body: `{"data":[]}`, code: "empty_image_outputs"},
+		{name: "error_object", body: `{"error":{"code":"bad_prompt","message":"prompt rejected"}}`, code: "bad_prompt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer utoken.Close()
+
+			b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+			req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-empty","media_type":"image","model":"doubao-seedream-5-0-flash","input":{"prompt":"test"}}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			b.handleMediaTaskSubmit(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if resp.Error.Code != tc.code {
+				t.Fatalf("error.code = %q, want %q", resp.Error.Code, tc.code)
+			}
+		})
+	}
+}
+
+func TestHandleMediaTaskSubmitSyncImageMultiAndB64Json(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"url":"https://cdn.example.com/1.png"},{"b64_json":"iVBORw0KGgo="}]}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"img-multi-1","media_type":"image","model":"gpt-image-1","input":{"prompt":"two"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["status"] != "completed" {
+		t.Fatalf("status = %v, want completed", resp["status"])
+	}
+	outputs, ok := resp["outputs"].([]any)
+	if !ok || len(outputs) != 2 {
+		t.Fatalf("expected 2 outputs, got %+v", resp["outputs"])
+	}
+	first, _ := outputs[0].(map[string]any)
+	second, _ := outputs[1].(map[string]any)
+	if first["url"] != "https://cdn.example.com/1.png" {
+		t.Fatalf("unexpected first output: %+v", first)
+	}
+	if second["url"] != "data:image/png;base64,iVBORw0KGgo=" {
+		t.Fatalf("unexpected second output: %+v", second)
+	}
+}
+
+func TestHandleMediaTaskVideoQueryCgtUsesUnifiedGenerationsRoute(t *testing.T) {
+	var pollCount atomic.Int32
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+			_, _ = w.Write([]byte(`{"id":"cgt-20261208140235-w8yux","status":"queued"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/cgt-20261208140235-w8yux":
+			if pollCount.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"id":"cgt-20261208140235-w8yux","status":"running"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"cgt-20261208140235-w8yux","status":"succeeded","content":{"video_url":"https://cdn.example.com/seedance.mp4"}}`))
+		default:
+			t.Fatalf("unexpected upstream path: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-cgt","media_type":"video","model":"doubao-seedance-2.0-fast","input":{"prompt":"test"}}`))
+	subReq.Header.Set("Content-Type", "application/json")
+	subRec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(subRec, subReq)
+	if subRec.Code != http.StatusOK {
+		t.Fatalf("submit status = %d", subRec.Code)
+	}
+
+	for i, wantStatus := range []string{"in_progress", "completed"} {
+		qReq := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-cgt?media_type=video", nil)
+		qReq.SetPathValue("task_ref", "ref-cgt")
+		qRec := httptest.NewRecorder()
+		b.handleMediaTaskQuery(qRec, qReq)
+		if qRec.Code != http.StatusOK {
+			t.Fatalf("poll %d status = %d, body = %s", i+1, qRec.Code, qRec.Body.String())
+		}
+		var qResp map[string]any
+		if err := json.Unmarshal(qRec.Body.Bytes(), &qResp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if qResp["status"] != wantStatus {
+			t.Fatalf("poll %d status = %v, want %s", i+1, qResp["status"], wantStatus)
+		}
+		if wantStatus == "completed" {
+			outputs := qResp["outputs"].([]any)
+			first := outputs[0].(map[string]any)
+			if first["url"] != "https://cdn.example.com/seedance.mp4" {
+				t.Fatalf("unexpected output: %+v", first)
+			}
+		}
+	}
+}
+
+func TestHandleMediaTaskVideoQueryFallbackOn501AndPersists(t *testing.T) {
+	var v1VideosHits atomic.Int32
+	var unifiedHits atomic.Int32
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+			_, _ = w.Write([]byte(`{"id":"vid_ark_001","status":"queued"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/videos/vid_ark_001":
+			v1VideosHits.Add(1)
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"code":"not_implemented","data":null,"message":"not_implemented"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/vid_ark_001":
+			n := unifiedHits.Add(1)
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"id":"vid_ark_001","status":"running"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"vid_ark_001","status":"succeeded","content":{"video_url":"https://cdn.example.com/fb.mp4"}}`))
+		default:
+			t.Fatalf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-fb","media_type":"video","model":"doubao-seedance-2.0","input":{"prompt":"test"}}`))
+	subReq.Header.Set("Content-Type", "application/json")
+	subRec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(subRec, subReq)
+
+	// Poll 1: hits /v1/videos/ (501), falls back to /v1/video/generations/ and persists.
+	qReq1 := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-fb?media_type=video", nil)
+	qReq1.SetPathValue("task_ref", "ref-fb")
+	qRec1 := httptest.NewRecorder()
+	b.handleMediaTaskQuery(qRec1, qReq1)
+	if qRec1.Code != http.StatusOK {
+		t.Fatalf("poll 1 status = %d", qRec1.Code)
+	}
+
+	// Poll 2: should reuse /v1/video/generations/ directly without hitting /v1/videos/.
+	qReq2 := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-fb?media_type=video", nil)
+	qReq2.SetPathValue("task_ref", "ref-fb")
+	qRec2 := httptest.NewRecorder()
+	b.handleMediaTaskQuery(qRec2, qReq2)
+	if qRec2.Code != http.StatusOK {
+		t.Fatalf("poll 2 status = %d", qRec2.Code)
+	}
+	if v1VideosHits.Load() != 1 {
+		t.Fatalf("v1VideosHits = %d, want 1", v1VideosHits.Load())
+	}
+	if unifiedHits.Load() != 2 {
+		t.Fatalf("unifiedHits = %d, want 2", unifiedHits.Load())
+	}
+}
+
+func TestHandleMediaTaskVideoQueryCancelledAndPersistent501ReturnFailed(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+			_, _ = w.Write([]byte(`{"id":"cgt-cancel","status":"queued"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/cgt-cancel":
+			_, _ = w.Write([]byte(`{"id":"cgt-cancel","status":"cancelled"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/videos/vid_501":
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"code":"not_implemented","message":"not_implemented"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/vid_501":
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"code":"not_implemented","message":"not_implemented"}`))
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	_ = b.saveMediaTaskBinding("ref-cancel", "cgt-cancel", "video")
+	_ = b.saveMediaTaskBinding("ref-501", "vid_501", "video")
+
+	for _, ref := range []string{"ref-cancel", "ref-501"} {
+		qReq := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/"+ref+"?media_type=video", nil)
+		qReq.SetPathValue("task_ref", ref)
+		qRec := httptest.NewRecorder()
+		b.handleMediaTaskQuery(qRec, qReq)
+		if qRec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", ref, qRec.Code)
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(qRec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp["status"] != "failed" {
+			t.Fatalf("%s resp.status = %v, want failed", ref, resp["status"])
+		}
+		if resp["error"] == nil {
+			t.Fatalf("%s expected error object", ref)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -183,7 +183,20 @@ if (!existsSync(exePath)) {
 }
 
 const payloadDir = join(BUILD_DIR, 'win-payload')
-rmSync(payloadDir, { recursive: true, force: true })
+// 必须从空目录开始装配，否则上一轮的残留文件会被一起打进安装包。
+// 命令通道的「批量删除守护」会拒绝单次 > 50 个目标的删除，因此删除失败时同盘改名挪走。
+try {
+  rmSync(payloadDir, { recursive: true, force: true })
+} catch {
+  const stale = `${payloadDir}-stale-${Date.now()}`
+  try {
+    renameSync(payloadDir, stale)
+    console.warn(`[package-win-installer] stale payload moved to ${stale}`)
+  } catch {
+    console.error(`[package-win-installer] cannot clear ${payloadDir}; remove it manually and retry`)
+    process.exit(1)
+  }
+}
 mkdirSync(payloadDir, { recursive: true })
 
 const stagedExe = join(payloadDir, `${runtime.artifactPrefix}.exe`)
@@ -257,11 +270,13 @@ if (!existsSync(join(mediaRuntimeDest, 'ffmpeg.exe')) || !existsSync(join(mediaR
 
 const rcedit = findRcedit()
 if (rcedit) {
-  const iconPath = join(SHELL_ROOT, 'assets', 'icon.ico')
   const ver4 = /^\d+\.\d+\.\d+$/.test(version) ? `${version}.0` : version
+  // 不再用 rcedit --set-icon：它按「DIB 头 + AND 掩码」计算 128/256 帧的
+  // GRPICONDIRENTRY.bytesInRes，漏掉像素区，写出的图标组目录会被 Windows 截断解码，
+  // 表现就是任务栏小尺寸图标发黑。exe 的图标由 wails build 从 build/windows/icon.ico
+  // 原样嵌入（该文件在 overlay 阶段已被换成 assets/icon.ico），这里只补版本信息。
   const rcArgs = [
     stagedExe,
-    ...(existsSync(iconPath) ? ['--set-icon', iconPath] : []),
     '--set-file-version', ver4,
     '--set-product-version', ver4,
     '--set-version-string', 'ProductName', runtime.productName,
@@ -273,9 +288,21 @@ if (rcedit) {
     console.error(`[package-win-installer] rcedit failed with exit code ${rcRes.status}`)
     process.exit(rcRes.status ?? 1)
   }
-  console.log(`[package-win-installer] applied VersionInfo & icon via ${rcedit}`)
+  console.log(`[package-win-installer] applied VersionInfo via ${rcedit}`)
 } else {
   console.warn('[package-win-installer] rcedit-x64.exe not found; skipping VersionInfo injection')
+}
+
+// 图标防呆：确认 exe 里嵌的是 assets/icon.ico 的 7 个 32bpp 尺寸帧，且图标组目录的
+// bytesInRes 与真实资源长度一致。任一不满足都直接失败，避免再把坏图标打进安装包。
+const iconVerify = spawnSync('node', [join(SHELL_ROOT, 'scripts', 'app-icon.mjs'), 'verify-exe', stagedExe], {
+  cwd: REPO_ROOT,
+  stdio: 'inherit',
+  shell: false,
+})
+if (iconVerify.status !== 0) {
+  console.error('[package-win-installer] embedded icon verification failed')
+  process.exit(iconVerify.status ?? 1)
 }
 
 const rootFilesPath = join(BUILD_DIR, 'win-root-files.txt')

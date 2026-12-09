@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestTopupFlowWithUTokenDesktopAuth(t *testing.T) {
@@ -183,5 +184,72 @@ func TestTopupFlowWithUTokenDesktopAuth(t *testing.T) {
 	b.handleTopupReconcile(recPaid, httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/reconcile", strings.NewReader(`{"trade_no":"USR1NOabc123"}`)))
 	if !strings.Contains(recPaid.Body.String(), `"status":"success"`) || !strings.Contains(recPaid.Body.String(), `"credited":true`) {
 		t.Fatalf("expected success, got %s", recPaid.Body.String())
+	}
+}
+
+// 收银台参数缺失时必须就地提示，不能把用户重定向到钱包页：
+// 外跳会让系统浏览器抢前台，把已渲染二维码的支付窗口压到后台。
+func TestTopupLaunchExpiredDoesNotRedirect(t *testing.T) {
+	b := &Bridge{}
+	rec := httptest.NewRecorder()
+	b.handleTopupLaunch(rec, httptest.NewRequest(http.MethodGet, "/api/payments/enterprise/topup-launch?trade_no=missing-order", nil))
+
+	if rec.Code != http.StatusGone {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusGone)
+	}
+	if loc := rec.Header().Get("Location"); loc != "" {
+		t.Fatalf("unexpected redirect to %q", loc)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "支付页已失效") {
+		t.Fatalf("unexpected body: %s", body)
+	}
+}
+
+// 收银台记录只保留 10 分钟：过期后同样走就地提示页，不再外跳钱包页。
+func TestTopupLaunchExpiredAfterTTL(t *testing.T) {
+	b := &Bridge{topupOrders: map[string]topupOrderRecord{
+		"stale-order": {
+			TradeNo:       "stale-order",
+			GatewayURL:    "https://pay.example.com/submit.php",
+			GatewayParams: map[string]string{"out_trade_no": "stale-order"},
+			CreatedAt:     time.Now().Add(-topupOrderTTL - time.Minute),
+		},
+	}}
+	rec := httptest.NewRecorder()
+	b.handleTopupLaunch(rec, httptest.NewRequest(http.MethodGet, "/api/payments/enterprise/topup-launch?trade_no=stale-order", nil))
+
+	if rec.Code != http.StatusGone {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusGone)
+	}
+	if loc := rec.Header().Get("Location"); loc != "" {
+		t.Fatalf("unexpected redirect to %q", loc)
+	}
+	if _, still := b.topupOrders["stale-order"]; still {
+		t.Fatal("expired topup order should be pruned from memory")
+	}
+}
+
+// 未过期的记录仍应渲染跳转表单，保证浏览器刷新/预取不会误判失效。
+func TestTopupLaunchWithinTTLStillRedirects(t *testing.T) {
+	b := &Bridge{topupOrders: map[string]topupOrderRecord{
+		"fresh-order": {
+			TradeNo:       "fresh-order",
+			GatewayURL:    "https://pay.example.com/submit.php",
+			GatewayParams: map[string]string{"out_trade_no": "fresh-order"},
+			CreatedAt:     time.Now().Add(-time.Minute),
+		},
+	}}
+	rec := httptest.NewRecorder()
+	b.handleTopupLaunch(rec, httptest.NewRequest(http.MethodGet, "/api/payments/enterprise/topup-launch?trade_no=fresh-order", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "https://pay.example.com/submit.php") {
+		t.Fatalf("expected gateway form action, got: %s", body)
+	}
+	if _, still := b.topupOrders["fresh-order"]; !still {
+		t.Fatal("fresh topup order should stay in memory")
 	}
 }

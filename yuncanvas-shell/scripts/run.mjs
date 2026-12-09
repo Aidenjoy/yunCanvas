@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { prepareBrand, REPO_ROOT, RUNTIME_PATH } from './prepare-brand.mjs'
@@ -23,6 +23,39 @@ function cleanDesktopSyso() {
       console.log(`[yuncanvas:desktop] removed stale syso: ${name}`)
     }
   }
+}
+
+// 构建产物品牌门禁：dist 里出现上游算力文案就说明 overlay 的短语替换没命中（上游改了措辞），
+// 这时必须停下来人工确认，而不是把上游品牌名打进安装包。
+function verifyDistBranding(runtime) {
+  const distDir = join(REPO_ROOT, 'web', 'dist')
+  if (!existsSync(distDir)) {
+    console.warn('[yuncanvas:build] web/dist not found; skip branding verification')
+    return
+  }
+  const needles = ['BeefTV 官方算力', 'BeefTV 市場', 'BeefTV 市场']
+  const hits = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full)
+        continue
+      }
+      if (!/\.(?:js|mjs|css|html|json)$/u.test(entry.name)) continue
+      const text = readFileSync(full, 'utf8')
+      for (const needle of needles) {
+        if (text.includes(needle)) hits.push(`${full.slice(REPO_ROOT.length + 1)}: ${needle}`)
+      }
+    }
+  }
+  walk(distDir)
+  if (hits.length > 0) {
+    console.error('[yuncanvas:build] 构建产物仍含上游品牌文案：')
+    for (const hit of hits.slice(0, 10)) console.error('  -', hit)
+    throw new Error(`branding leftovers in web/dist (${hits.length} hit(s)); update WEB_COPY_PHRASES in yuncanvas-shell/scripts/brand-overlay.mjs`)
+  }
+  console.log(`[yuncanvas:build] dist branding clean (product=${runtime.productName})`)
 }
 
 function resolveEnv(defaultEnv) {
@@ -302,6 +335,9 @@ try {
     await runDesktop()
   } else if (cmd.startsWith('build') || cmd.startsWith('dist')) {
     const runtime = prepareBrand(envName)
+    // Windows 任务栏会按 DPI 取 24/32/48 等小尺寸帧：构建前统一从高清源图重新合成
+    // assets/icon.ico，再由 overlay 覆写 build/windows/icon.ico，避免 Wails 用 PNG 自行生成。
+    runSync('node', ['yuncanvas-shell/scripts/app-icon.mjs', 'generate'], REPO_ROOT)
     applyOverlay(runtime)
     if (!Object.hasOwn(DARWIN_PLATFORMS, archName)) {
       throw new Error(`Unsupported --arch "${archName}". Expected: universal, arm64, x64`)
@@ -324,6 +360,15 @@ try {
     const appVer = runtime.appVersion || '1.0.0'
     const ldflags = `"-X infinite-canvas/backend/internal/buildinfo.Version=${appVer}"`
     runSync('wails', ['build', '-platform', platformFlag, '-clean', '-ldflags', ldflags], join(REPO_ROOT, 'backend/cmd/desktop'))
+
+    // 直接校验 wails 产物里的图标资源：尺寸帧、32bpp、图标组 bytesInRes 与真实资源长度、
+    // 以及与 assets/icon.ico 的像素一致性。坏图标不进安装包。
+    if (platformFlag.startsWith('windows')) {
+      runSync('node', ['yuncanvas-shell/scripts/app-icon.mjs', 'verify-exe', `backend/cmd/desktop/build/bin/${runtime.artifactPrefix}.exe`], REPO_ROOT)
+    }
+
+    // 品牌残留门禁：overlay 之后 dist 里不应再有上游算力文案，否则说明短语替换没命中。
+    verifyDistBranding(runtime)
 
     // `dist*` wraps the freshly built payload into the platform installer, so one command is enough.
     // `build*` stops at the bare executable.

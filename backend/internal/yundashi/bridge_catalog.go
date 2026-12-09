@@ -216,6 +216,29 @@ type topupOrderRecord struct {
 	GatewayURL    string
 	GatewayParams map[string]string
 	Launched      bool
+	CreatedAt     time.Time
+}
+
+// topupOrderTTL 决定收银台参数在内存里的保留时长。
+// 收银台页只在发起充值后几秒内被打开，但浏览器预取、用户手动刷新、
+// 以及在「等待支付」里点「重新打开支付页」都会再次请求该地址，
+// 因此保留 10 分钟而不是读一次即删；超时后才按「支付页已失效」处理。
+const topupOrderTTL = 10 * time.Minute
+
+// pruneTopupOrdersLocked 清理超过 TTL 的收银台记录，避免进程长时间运行后内存无限增长。
+// 调用方必须已持有 b.mu。
+func (b *Bridge) pruneTopupOrdersLocked(now time.Time) {
+	for tradeNo, rec := range b.topupOrders {
+		if rec.CreatedAt.IsZero() {
+			// 兼容没有时间戳的历史记录：补记时间，等下一轮再按 TTL 清理。
+			rec.CreatedAt = now
+			b.topupOrders[tradeNo] = rec
+			continue
+		}
+		if now.Sub(rec.CreatedAt) > topupOrderTTL {
+			delete(b.topupOrders, tradeNo)
+		}
+	}
 }
 
 func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +346,7 @@ func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
 	if b.topupOrders == nil {
 		b.topupOrders = make(map[string]topupOrderRecord)
 	}
+	b.pruneTopupOrdersLocked(time.Now())
 	b.topupOrders[tradeNo] = topupOrderRecord{
 		TradeNo:       tradeNo,
 		PaymentMethod: paymentMethod,
@@ -330,6 +354,7 @@ func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
 		CheckoutURL:   checkoutURL,
 		GatewayURL:    strings.TrimSpace(epayResp.URL),
 		GatewayParams: params,
+		CreatedAt:     time.Now(),
 	}
 	b.mu.Unlock()
 
@@ -359,6 +384,7 @@ func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
 func (b *Bridge) handleTopupLaunch(w http.ResponseWriter, r *http.Request) {
 	tradeNo := strings.TrimSpace(r.URL.Query().Get("trade_no"))
 	b.mu.Lock()
+	b.pruneTopupOrdersLocked(time.Now())
 	rec, ok := b.topupOrders[tradeNo]
 	if ok && rec.Launched {
 		b.mu.Unlock()
@@ -374,7 +400,10 @@ func (b *Bridge) handleTopupLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Unlock()
 	if !ok || rec.GatewayURL == "" || len(rec.GatewayParams) == 0 {
-		b.handleRedirectWallet(w, r)
+		// 收银台参数缺失（订单已被新单覆盖、进程重启后内存表已清空等）。
+		// 这里不再重定向到 <utoken>/wallet：外跳会由系统浏览器抢到前台，
+		// 把已经渲染出二维码的支付窗口压到后台。改为就地给出可重试的提示页。
+		writeTopupLaunchExpired(w)
 		return
 	}
 
@@ -404,6 +433,25 @@ func (b *Bridge) handleTopupLaunch(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(sb.String()))
+}
+
+// writeTopupLaunchExpired 在收银台参数不可用时返回就地提示页。
+// 关键点：不做任何外跳，避免系统浏览器接管前台、把支付二维码窗口压到后台。
+func writeTopupLaunchExpired(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusGone)
+	_, _ = w.Write([]byte(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
+		`<title>支付页已失效</title>` +
+		`<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;` +
+		`background:#f5f5f5;font:14px/1.7 -apple-system,"Segoe UI",sans-serif;color:#333}` +
+		`.card{max-width:420px;padding:32px 28px;background:#fff;border-radius:12px;text-align:center;` +
+		`box-shadow:0 6px 24px rgba(0,0,0,.06)}h1{margin:0 0 12px;font-size:17px}p{margin:0;color:#666}` +
+		`</style></head><body><div class="card"><h1>支付页已失效</h1>` +
+		`<p>这笔充值订单的收银台信息已过期或未被找到（应用可能重启过）。</p>` +
+		`<p>请回到画布窗口，在「账号与余额」里重新发起充值。</p>` +
+		`</div></body></html>`))
 }
 
 func (b *Bridge) handleTopupReconcile(w http.ResponseWriter, r *http.Request) {

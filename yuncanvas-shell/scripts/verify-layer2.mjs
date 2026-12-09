@@ -46,7 +46,7 @@ const QUOTA = {
   'web/src/components/layout/workspace-sidebar-social-links.tsx': { add: 10, del: 2 },
   'web/src/components/layout/workspace-sidebar-account.tsx': { add: 8, del: 4 },
   'web/src/components/beeftv-connection-actions.tsx': { add: 6, del: 2 },
-  'web/src/components/account-settings/account-balance-pane.tsx': { add: 16, del: 3 },
+  'web/src/components/account-settings/account-balance-pane.tsx': { add: 25, del: 4 },
   'web/src/components/account-settings/account-settings-modal.tsx': { add: 6, del: 2 },
   'web/src/components/onboarding/first-creation-guide.tsx': { add: 6, del: 2 },
   'web/src/pages/skills/publishing-panel.tsx': { add: 8, del: 2 },

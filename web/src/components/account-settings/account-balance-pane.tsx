@@ -3,6 +3,7 @@ import { AlipayCircleOutlined, CreditCardOutlined, WechatOutlined } from "@ant-d
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useUserStore } from "@/stores/use-user-store";
+import { isDesktopShellRuntime } from "@/lib/desktop-shell";
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { YundashiUpdateSection } from "@/components/yundashi/yundashi-update-panel";
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -329,7 +330,8 @@ export function AccountBalancePane() {
         setSubmitting(true);
         setOrderHint("");
         abortAllReconciles();
-        const popup = typeof window !== "undefined" ? window.open("", "_blank") : null;
+        // 桌面端由后端 s.openURL 拉起系统浏览器，这里不再预开空白窗，避免双开抢焦点与空白窗闪烁。
+        const popup = isDesktopShellRuntime() || typeof window === "undefined" ? null : window.open("", "_blank");
         try {
             const payload = resumeTradeNo
                 ? { paymentMethod: (pendingOrder?.paymentMethod as PaymentMethodKey) || method, tradeNo: resumeTradeNo }
@@ -338,11 +340,15 @@ export function AccountBalancePane() {
                     : { paymentMethod: method, amount: selectedAmount! };
             const created = await startBeefTVTopUpCheckout(payload);
             if (popup && !popup.closed) {
-                if (created.checkoutUrl) {
-                    popup.location.href = created.checkoutUrl;
-                } else {
+                if (created.opened || !created.checkoutUrl) {
                     popup.close();
+                } else {
+                    popup.location.href = created.checkoutUrl;
+                    popup.focus();
                 }
+            } else if (!created.opened && created.checkoutUrl) {
+                // 后端没能拉起浏览器时的兜底：在应用内打开收银台窗口并置顶。
+                window.open(created.checkoutUrl, "_blank")?.focus();
             }
             updatePendingOrder(created);
             setModalMode("waiting");
@@ -350,8 +356,10 @@ export function AccountBalancePane() {
                 const errHint = created.openError || "无法自动打开系统浏览器，请点击“重新打开支付页”继续付款。";
                 setOrderHint(errHint);
                 messageRef.current.warning(errHint);
-            } else {
+            } else if (created.opened) {
                 setOrderHint("已在系统浏览器打开支付收银台，完成付款后将自动刷新账户余额。");
+            } else {
+                setOrderHint("已在支付窗口打开收银台，完成付款后将自动刷新账户余额。");
             }
         } catch (error) {
             if (popup && !popup.closed) popup.close();
