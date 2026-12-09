@@ -47,7 +47,11 @@ export function prepareBrand(profileName = 'dev') {
   }
 
   if (typeof raw.appVersion !== 'string' || raw.appVersion.trim() === '') {
-    raw.appVersion = '1.0.0'
+    // 生产包必须显式声明版本：写死兜底会让安装包版本与更新源悄悄错位。
+    if (raw.env === 'prod') {
+      throw new Error(`Profile ${profileName} missing required appVersion (prod builds must declare it explicitly)`)
+    }
+    raw.appVersion = '0.0.0-dev'
   }
 
   mkdirSync(BUILD_DIR, { recursive: true })

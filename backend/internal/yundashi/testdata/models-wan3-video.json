@@ -1,0 +1,115 @@
+{
+  "data": [
+    {
+      "capability": "video",
+      "created": 0,
+      "displayName": "wan3.0-video",
+      "id": "wan3.0-video",
+      "modelType": "video",
+      "model_type": "video",
+      "object": "model",
+      "owned_by": "",
+      "supportedEndpointTypes": [
+        "openai-video"
+      ],
+      "supported_endpoint_types": [
+        "openai-video"
+      ],
+      "videoCapabilities": {
+        "defaultOperation": "text_to_video",
+        "defaultRatio": "16:9",
+        "defaultResolution": "720p",
+        "duration": {
+          "default": 5,
+          "max": 30,
+          "min": 2,
+          "selection": "range",
+          "step": 1
+        },
+        "generateAudio": {
+          "default": false,
+          "supported": false
+        },
+        "operations": [
+          "text_to_video",
+          "image_to_video"
+        ],
+        "ratios": [
+          "16:9",
+          "9:16",
+          "1:1"
+        ],
+        "references": {
+          "maxAudioBytes": 0,
+          "maxAudioDurationSeconds": 0,
+          "maxAudios": 0,
+          "maxImageBytes": 10485760,
+          "maxImages": 2,
+          "maxVideoBytes": 0,
+          "maxVideoDurationSeconds": 0,
+          "maxVideos": 0,
+          "minImages": 0,
+          "promptMaxChars": 0
+        },
+        "resolutions": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "watermark": {
+          "default": false,
+          "supported": true
+        }
+      },
+      "videoCapabilitiesVersion": "yuncanvas-catalog-v1",
+      "video_capabilities": {
+        "defaultOperation": "text_to_video",
+        "defaultRatio": "16:9",
+        "defaultResolution": "720p",
+        "duration": {
+          "default": 5,
+          "max": 30,
+          "min": 2,
+          "selection": "range",
+          "step": 1
+        },
+        "generateAudio": {
+          "default": false,
+          "supported": false
+        },
+        "operations": [
+          "text_to_video",
+          "image_to_video"
+        ],
+        "ratios": [
+          "16:9",
+          "9:16",
+          "1:1"
+        ],
+        "references": {
+          "maxAudioBytes": 0,
+          "maxAudioDurationSeconds": 0,
+          "maxAudios": 0,
+          "maxImageBytes": 10485760,
+          "maxImages": 2,
+          "maxVideoBytes": 0,
+          "maxVideoDurationSeconds": 0,
+          "maxVideos": 0,
+          "minImages": 0,
+          "promptMaxChars": 0
+        },
+        "resolutions": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "watermark": {
+          "default": false,
+          "supported": true
+        }
+      },
+      "video_capabilities_version": "yuncanvas-catalog-v1"
+    }
+  ],
+  "object": "list"
+}

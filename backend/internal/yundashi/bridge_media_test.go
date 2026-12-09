@@ -493,8 +493,8 @@ func TestHandleMediaTaskVideoQueryCancelledAndPersistent501ReturnFailed(t *testi
 	defer utoken.Close()
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
-	_ = b.saveMediaTaskBinding("ref-cancel", "cgt-cancel", "video")
-	_ = b.saveMediaTaskBinding("ref-501", "vid_501", "video")
+	_ = b.saveMediaTaskBinding(mediaTaskBinding{TaskRef: "ref-cancel", UpstreamTaskID: "cgt-cancel", MediaType: "video"})
+	_ = b.saveMediaTaskBinding(mediaTaskBinding{TaskRef: "ref-501", UpstreamTaskID: "vid_501", MediaType: "video"})
 
 	for _, ref := range []string{"ref-cancel", "ref-501"} {
 		qReq := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/"+ref+"?media_type=video", nil)

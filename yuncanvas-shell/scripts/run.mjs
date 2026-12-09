@@ -33,7 +33,19 @@ function verifyDistBranding(runtime) {
     console.warn('[yuncanvas:build] web/dist not found; skip branding verification')
     return
   }
-  const needles = ['BeefTV 官方算力', 'BeefTV 市場', 'BeefTV 市场']
+  const needles = [
+    'BeefTV 官方算力',
+    'BeefTV 市場',
+    'BeefTV 市场',
+    'BeefTV超分',
+    'BeefTV 超分',
+    '无法连接 BeefTV',
+    '连接 BeefTV',
+    'BeefTV 账户',
+    'BeefTV 官网',
+    '请先连接 BeefTV',
+    'BeefTV 图片任务',
+  ]
   const hits = []
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -357,7 +369,7 @@ try {
     }
     // Intentionally omit desktopupdate.FeedURL / PublicKey ldflags to keep upstream auto-update disabled.
     cleanDesktopSyso()
-    const appVer = runtime.appVersion || '1.0.0'
+    const appVer = runtime.appVersion
     const ldflags = `"-X infinite-canvas/backend/internal/buildinfo.Version=${appVer}"`
     runSync('wails', ['build', '-platform', platformFlag, '-clean', '-ldflags', ldflags], join(REPO_ROOT, 'backend/cmd/desktop'))
 

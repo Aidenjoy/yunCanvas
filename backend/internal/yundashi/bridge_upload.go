@@ -96,7 +96,7 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = mw.Close()
 
-	resp, err := b.doUserAuthRequest(r.Context(), http.MethodPost, "/pg/files/upload", mw.FormDataContentType(), buf.Bytes())
+	resp, err := b.doUserAuthRequestWithClient(r.Context(), b.uploadHTTPClient(), http.MethodPost, "/pg/files/upload", mw.FormDataContentType(), buf.Bytes())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

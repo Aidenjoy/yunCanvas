@@ -282,7 +282,11 @@ export async function runOwnedCanvasHistoryInsert(input: {
 
 export function resolveVideoEditNodeDraft(effectiveConfig: AiConfig, node: CanvasNodeData, operation: "extend" | "inpaint") {
     const editQuality = node.metadata?.vquality || "720p";
-    const candidateModels = [node.metadata?.model, effectiveConfig.videoModel, ...selectableModelsByCapability(effectiveConfig, "video")].filter((item): item is string => Boolean(item));
+    const availableVideoModels = selectableModelsByCapability(effectiveConfig, "video");
+    // 候选只从当前目录内取，避免把已下线/停用渠道里的旧模型带进续写与局部修改。
+    const candidateModels = [node.metadata?.model, effectiveConfig.videoModel]
+        .map((item) => normalizeModelOptionValue(item, effectiveConfig.channels))
+        .filter((item): item is string => Boolean(item) && availableVideoModels.includes(item));
     const editRequirementsFor = (modelKey: string) => {
         const constraints = seedanceSettingsConstraints(modelCapabilityConfigFor(effectiveConfig, modelKey), 0, 1, 0, operation);
         return {
@@ -296,7 +300,7 @@ export function resolveVideoEditNodeDraft(effectiveConfig: AiConfig, node: Canva
     const targetModel =
         candidateModels.find((item) => modelCapabilityConfigFor(effectiveConfig, item).video?.operations?.includes(operation) && !modelCompatibilityError(effectiveConfig, item, editRequirementsFor(item))) ||
         candidateModels.find((item) => !modelCompatibilityError(effectiveConfig, item, editRequirementsFor(item))) ||
-        node.metadata?.model;
+        availableVideoModels[0];
     const constraints = targetModel ? seedanceSettingsConstraints(modelCapabilityConfigFor(effectiveConfig, targetModel), 0, 1, 0, operation) : {};
     return {
         model: targetModel,

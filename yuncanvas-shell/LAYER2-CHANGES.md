@@ -34,7 +34,7 @@
 | `web/src/components/account-settings/account-settings-modal.tsx` | 账号设置模型渠道标题读 `brand.productName` | 默认回退 `"BeefTV"` |
 | `web/src/components/onboarding/first-creation-guide.tsx` | 欢迎引导结束按钮读 `brand.productName` | 默认回退 `"BeefTV"` |
 | `web/src/pages/skills/publishing-panel.tsx` | `hideUpstreamLinks` 为真时不回退 `https://beeftv.cn/skills` | 默认 `false`，保留原回退 |
-| `web/src/stores/use-config-store.ts` | `effectiveConfigForCustomChannels` 关闭自定义渠道时保留内置托管渠道 | `customChannelsEnabled` 为真时原样返回 |
+| `web/src/stores/use-config-store.ts` | `effectiveConfigForCustomChannels` 关闭自定义渠道时保留内置托管渠道；`selectableModelsByCapability` 过滤 `enabled === false` 的渠道，与助手侧栏口径对齐 | `customChannelsEnabled` 为真时原样返回；渠道 `enabled` 未设置时照旧参与 |
 | `web/src/pages/settings/model-default-grid.tsx` | 无模型时按 `customChannelsEnabled` 控制「添加模型渠道」入口，渠道标签读 `brand.productName` | 默认 `true` / 回退 `"BeefTV"` |
 | `web/src/pages/home/home-dashboard.tsx` | 首页 `agent` 入口与 `aria-label` 动态读 `brand.productName` | 无品牌契约时保留 `"Beef Agent"` / `"BeefTV"` |
 | `web/src/pages/canvas/canvas-assistant-sidebar.tsx` | 画布右侧助手面板标题与 `aria-label` 动态读 `brand.productName` | 无品牌契约时回退 `"BeefTV Agent"` |
@@ -64,16 +64,18 @@
 | `backend/cmd/desktop/crash_resilience.go` | 崩溃诊断包文件名前缀支持 `yundashi.AppSlug()` 隔离 | 返回空串时保留 `"beeftv-"` |
 | `backend/cmd/desktop/main.go` | Wails 原生窗口标题支持 `yundashi.ProductName()` | 返回空串时回退 `"BeefTV"` |
 | `web/src/components/layout/workspace-sidebar-update.tsx` | 品牌态隐藏上游禁用更新按钮（由 `YundashiUpdateBadge` 接管） | 无契约时保持原版更新按钮 |
+| `web/src/components/model-provider-menu.tsx` | 未选过供应商或已选供应商不存在时，合成「全部供应商」分组（`groups.flatMap`），并在弹层顶部提供该选项；`groups.length > 1` 时才出现 | 单供应商或已显式选过供应商时行为不变；供应商偏好按原 `rememberModelProvider` 通道存储 |
+| `web/src/pages/canvas/canvas-generation-orchestration.ts` | `resolveVideoEditNodeDraft` 的候选模型改用 `selectableModelsByCapability(..., "video")` 白名单过滤，兜底取目录内首个可用视频模型 | 候选仍在目录内时结果与原逻辑一致；仅剔除已下线/停用渠道的旧模型 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 
-以下文件在 `yuncanvas-shell/scripts/brand-overlay.mjs` 的 `applyWebOverlay` / `applyOverlay` 阶段被临时覆写，构建结束（或 `yuncanvas:restore`）后按 `manifest.json` 原样还原，仓库内源文件始终保持上游状态，因此**不登记为 Layer 2 改动、不计入 57 个文件的上限**。
+以下文件在 `yuncanvas-shell/scripts/brand-overlay.mjs` 的 `applyWebOverlay` / `applyOverlay` 阶段被临时覆写，构建结束（或 `yuncanvas:restore`）后按 `manifest.json` 原样还原，仓库内源文件始终保持上游状态，因此**不登记为 Layer 2 改动、不计入 59 个文件的上限**。
 
 | 文件 | 接管方式 | 原因 |
 | :--- | :--- | :--- |
 | `web/src/components/layout/app-changelog.zh.ts` | 用 `yuncanvas-shell/catalog/app-changelog.zh.ts` 整体替换 | 应用内「更新日志」只展示云大师画布 v1.0.0 的真实功能，去掉上游 v2.6.2 及历史条目 |
 | `scripts/distribution-notices.mjs` | 用 `yuncanvas-shell/catalog/distribution-notices.mjs` 替换（品牌名/源码包前缀由占位符注入） | 「第三方许可与源码」页不再出现上游品牌名与上游仓库发行页链接；许可证清单与 FFmpeg 校验逻辑不变 |
 | `web/src/**/*.{ts,tsx}` 中的上游算力文案 | 短语级替换（`WEB_COPY_PHRASES`，仅匹配含中文的整句，不命中标识符） | 清理「BeefTV 官方算力」等仍硬编码在 UI 文案里的上游品牌名 |
-| `VERSION` | 写入 `runtime.appVersion` | 让 `__APP_VERSION__`、`VITE_APP_VERSION` 与 `distributionNotices` 统一显示 1.0.0，而不是上游 2.6.2 |
+| `VERSION` | 写入 `runtime.appVersion`（唯一版本来源） | 让 `__APP_VERSION__`、`VITE_APP_VERSION` 与 `distributionNotices` 统一显示品牌版本（当前 1.0.2），而不是上游 2.6.2 |
 
 门禁：`run.mjs` 在 `wails build` 之后执行 `verifyDistBranding()`，`web/dist` 里若仍有上游算力文案会直接失败，避免上游改措辞后短语替换静默失效。

@@ -2,14 +2,15 @@ package yundashi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -17,15 +18,36 @@ import (
 const (
 	mediaTaskBindingsFileName = "media-task-bindings.json"
 	maxMediaTaskBindings      = 500
+
+	// mediaUpstreamTimeout 必须小于桌面端媒体请求总超时（5 分钟），
+	// 留出桥接层回写响应的余量，否则桥先断开会让桌面端只看到传输失败。
+	mediaUpstreamTimeout = 240 * time.Second
+	// mediaUploadTimeout 给参考素材上传用：几十 MB 的文件不能按 30s 会话超时算。
+	mediaUploadTimeout = 180 * time.Second
+
+	// mediaResultTTL 是 task_ref → 提交/终态结果的短时缓存寿命。
+	mediaResultTTL  = 30 * time.Minute
+	maxMediaResults = 256
+	// mediaQueryFaultThreshold 是轮询阶段连续可重试异常的容忍次数：
+	// 偶发 5xx/429 不能单次误杀，连续超过阈值才收敛为失败，避免无限 2.5s 轮询。
+	mediaQueryFaultThreshold = 8
 )
+
+var errUnsupportedMediaType = errors.New("当前托管模式暂不支持该媒体类型")
 
 type mediaTaskBinding struct {
 	TaskRef        string `json:"task_ref"`
 	UpstreamTaskID string `json:"upstream_task_id"`
 	MediaType      string `json:"media_type"`
 	QueryPrefix    string `json:"query_prefix,omitempty"`
-	CreatedAt      int64  `json:"created_at"`
+	// Model/Resolution 让查询沿用提交时的视频 Key 规格（模型 + 4K 档位），
+	// 不再落到通用 Key 上。
+	Model      string `json:"model,omitempty"`
+	Resolution string `json:"resolution,omitempty"`
+	CreatedAt  int64  `json:"created_at"`
 }
+
+// mediaResult 是一次提交/查询已经确定的响应。
 
 func (b *Bridge) mediaTaskBindingsPath() string {
 	if strings.TrimSpace(b.dataDir) == "" {
@@ -96,24 +118,28 @@ func (b *Bridge) writeMediaTaskBindingsLocked() error {
 	return os.Rename(tmpPath, path)
 }
 
-func (b *Bridge) saveMediaTaskBinding(taskRef, upstreamTaskID, mediaType string) error {
-	taskRef = strings.TrimSpace(taskRef)
-	upstreamTaskID = strings.TrimSpace(upstreamTaskID)
-	if taskRef == "" || upstreamTaskID == "" {
+func (b *Bridge) saveMediaTaskBinding(binding mediaTaskBinding) error {
+	binding.TaskRef = strings.TrimSpace(binding.TaskRef)
+	binding.UpstreamTaskID = strings.TrimSpace(binding.UpstreamTaskID)
+	if binding.TaskRef == "" || binding.UpstreamTaskID == "" {
 		return nil
 	}
 	b.mediaTaskMu.Lock()
 	if b.mediaTasks == nil {
 		b.mediaTasks = make(map[string]mediaTaskBinding)
 	}
-	existing := b.mediaTasks[taskRef]
-	b.mediaTasks[taskRef] = mediaTaskBinding{
-		TaskRef:        taskRef,
-		UpstreamTaskID: upstreamTaskID,
-		MediaType:      mediaType,
-		QueryPrefix:    existing.QueryPrefix,
-		CreatedAt:      time.Now().UnixNano(),
+	existing := b.mediaTasks[binding.TaskRef]
+	if binding.QueryPrefix == "" {
+		binding.QueryPrefix = existing.QueryPrefix
 	}
+	if binding.Model == "" {
+		binding.Model = existing.Model
+	}
+	if binding.Resolution == "" {
+		binding.Resolution = existing.Resolution
+	}
+	binding.CreatedAt = time.Now().UnixNano()
+	b.mediaTasks[binding.TaskRef] = binding
 	if len(b.mediaTasks) > maxMediaTaskBindings {
 		list := make([]mediaTaskBinding, 0, len(b.mediaTasks))
 		for _, v := range b.mediaTasks {
@@ -163,56 +189,15 @@ func (b *Bridge) lookupMediaTaskBinding(taskRef string) (mediaTaskBinding, bool)
 	return binding, ok
 }
 
-func normalizeMediaTaskStatus(raw, mediaType string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "completed", "succeeded", "success":
-		return "completed"
-	case "failed", "canceled", "cancelled", "expired", "error":
-		return "failed"
-	case "in_progress", "running", "processing":
-		return "in_progress"
-	case "queued", "submitted", "pending", "unknown":
-		return "queued"
-	case "":
-		if mediaType == "video" {
-			return "queued"
-		}
-		return "completed"
-	default:
-		return "queued"
-	}
+// queryKeySpec 让查询沿用提交时的视频 Key 规格（模型 + 4K 档位），
+// 而不是传空 model 落回通用 Key。
+func (binding mediaTaskBinding) queryKeySpec() (string, bool) {
+	return strings.TrimSpace(binding.Model), normalizeVideoResolutionTier(binding.Resolution) == "4k"
 }
 
-func normalizeDecimalString(v any) (string, bool) {
-	switch val := v.(type) {
-	case string:
-		return val, true
-	case json.Number:
-		if i, err := val.Int64(); err == nil {
-			return strconv.FormatInt(i, 10), true
-		}
-		if f, err := val.Float64(); err == nil {
-			return strconv.FormatFloat(f, 'f', -1, 64), true
-		}
-		return val.String(), true
-	case float64:
-		return strconv.FormatFloat(val, 'f', -1, 64), true
-	case float32:
-		return strconv.FormatFloat(float64(val), 'f', -1, 32), true
-	case int:
-		return strconv.Itoa(val), true
-	case int64:
-		return strconv.FormatInt(val, 10), true
-	case int32:
-		return strconv.FormatInt(int64(val), 10), true
-	case uint:
-		return strconv.FormatUint(uint64(val), 10), true
-	case uint64:
-		return strconv.FormatUint(val, 10), true
-	default:
-		return "", false
-	}
-}
+// ---------------------------------------------------------------------------
+// 提交
+// ---------------------------------------------------------------------------
 
 func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
@@ -220,69 +205,63 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
 		return
 	}
-	var req struct {
-		TaskRef   string `json:"task_ref"`
-		MediaType string `json:"media_type"`
-		Model     string `json:"model"`
-		Input     struct {
-			Prompt     string `json:"prompt"`
-			References []struct {
-				Kind string `json:"kind"`
-				URL  string `json:"url"`
-			} `json:"references"`
-		} `json:"input"`
-		Options map[string]any `json:"options"`
-	}
+	var req mediaSubmitRequest
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-
-	targetPath := "/v1/images/generations"
-	upstreamBody := map[string]any{
-		"model":  req.Model,
-		"prompt": req.Input.Prompt,
-	}
-	for k, v := range req.Options {
-		upstreamBody[k] = v
-	}
-	if len(req.Input.References) > 0 {
-		var imgs []string
-		for _, ref := range req.Input.References {
-			if strings.TrimSpace(ref.URL) != "" {
-				imgs = append(imgs, ref.URL)
-			}
-		}
-		if len(imgs) > 0 {
-			upstreamBody["image"] = imgs[0]
-			if len(imgs) > 1 {
-				upstreamBody["images"] = imgs
-			}
-		}
-	}
-	if req.MediaType == "video" {
-		targetPath = "/v1/videos"
-		if sec, ok := upstreamBody["seconds"]; ok {
-			if normalized, converted := normalizeDecimalString(sec); converted {
-				upstreamBody["seconds"] = normalized
-			}
-		}
-		if sz, ok := upstreamBody["size"]; ok {
-			if normalized, converted := normalizeDecimalString(sz); converted {
-				upstreamBody["size"] = normalized
-			}
-		}
+	req.TaskRef = strings.TrimSpace(req.TaskRef)
+	if req.TaskRef == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+			"code":     "missing_task_ref",
+			"category": "client",
+			"message":  "缺少 task_ref，无法保证同一次提交只扣费一次",
+		}})
+		return
 	}
 
-	encoded, _ := json.Marshal(upstreamBody)
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL(targetPath), bytes.NewReader(encoded))
+	// 桌面端在超时后会按同一个 task_ref 重发，命中缓存就不再向上游提交。
+	if cached, ok := b.lookupMediaResult(req.TaskRef, false); ok {
+		writeRawJSON(w, cached.StatusCode, cached.Body)
+		return
+	}
+
+	value, err := b.sf.Do("media-submit:"+req.TaskRef, func() (any, error) {
+		if cached, ok := b.lookupMediaResult(req.TaskRef, false); ok {
+			return cached, nil
+		}
+		return b.submitMediaTask(r.Context(), req)
+	})
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	result, _ := value.(mediaResult)
+	if result.StatusCode == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "媒体提交未返回结果"})
+		return
+	}
+	writeRawJSON(w, result.StatusCode, result.Body)
+}
+
+func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (mediaResult, error) {
+	targetPath, upstreamBody, is4K := buildMediaUpstreamBody(req)
+	if targetPath == "" {
+		// 目录已不再声明 audio，这里只做兜底提示，不再把音频塞进图片接口。
+		return mediaResult{}, errUnsupportedMediaType
+	}
+
+	encoded, err := json.Marshal(upstreamBody)
+	if err != nil {
+		return mediaResult{}, err
+	}
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL(targetPath), bytes.NewReader(encoded))
+	if err != nil {
+		return mediaResult{}, err
+	}
 	upReq.Header.Set("Content-Type", "application/json")
 	if b.keys != nil {
-		if key, err := b.keys.ResolveKeyForRequest(r.Context(), targetPath, req.Model, false); err == nil && key != "" {
+		if key, keyErr := b.keys.ResolveKeyForRequest(ctx, targetPath, req.Model, is4K); keyErr == nil && key != "" {
 			upReq.Header.Set("Authorization", "Bearer "+key)
 		}
 	}
@@ -292,48 +271,20 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := httpClient.Do(upReq)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
+		return mediaResult{}, err
 	}
 	defer resp.Body.Close()
 	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+
 	if resp.StatusCode >= 400 {
-		if resp.StatusCode >= 500 && isUpstreamRequestValidationFailure(respBytes) {
-			code, msg := extractUpstreamErrorFields(respBytes)
-			if code == "" {
-				code = "upstream_invalid_request"
-			}
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": map[string]any{
-					"code":         code,
-					"category":     "upstream",
-					"message":      msg,
-					"user_message": msg,
-				},
-			})
-			return
-		}
-		if ct := resp.Header.Get("Content-Type"); ct != "" {
-			w.Header().Set("Content-Type", ct)
-		}
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(respBytes)
-		return
+		return b.mediaSubmitFailure(req, resp, respBytes), nil
 	}
 
 	// Wrap synchronous/async upstream response into managed-media-v1 MediaTask envelope.
 	var parsed map[string]any
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		if req.MediaType != "video" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": map[string]any{
-					"code":         "invalid_upstream_response",
-					"category":     "upstream",
-					"message":      "上游返回了无效的生图响应",
-					"user_message": "上游返回了无效的生图响应",
-				},
-			})
-			return
+			return jsonMediaResult(http.StatusBadRequest, "invalid_upstream_response", "upstream", "上游返回了无效的生图响应"), nil
 		}
 	}
 	taskID := req.TaskRef
@@ -351,27 +302,11 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 			if code == "" {
 				code = "upstream_image_error"
 			}
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": map[string]any{
-					"code":         code,
-					"category":     "upstream",
-					"message":      msg,
-					"user_message": msg,
-				},
-			})
-			return
+			return jsonMediaResult(http.StatusBadRequest, code, "upstream", msg), nil
 		}
 		outputs := extractImageOutputs(parsed)
 		if len(outputs) == 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": map[string]any{
-					"code":         "empty_image_outputs",
-					"category":     "upstream",
-					"message":      "上游未返回有效的图片结果",
-					"user_message": "上游未返回有效的图片结果",
-				},
-			})
-			return
+			return jsonMediaResult(http.StatusBadRequest, "empty_image_outputs", "upstream", "上游未返回有效的图片结果"), nil
 		}
 		out := map[string]any{
 			"task_ref":   req.TaskRef,
@@ -385,14 +320,24 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 		if usage, ok := parsed["usage"]; ok && usage != nil {
 			out["usage"] = usage
 		}
-		writeJSON(w, http.StatusOK, out)
-		return
+		result := mediaOKResult(out)
+		// 生图是同步的：结果落进 task_ref 缓存，客户端超时后重发或补查都能拿到，
+		// 不会落到「图片任务只能按原编号查询」的 404 死路。
+		b.storeMediaResult(req.TaskRef, result, true)
+		return result, nil
 	}
 
-	if req.MediaType == "video" && taskID != "" && taskID != req.TaskRef {
-		_ = b.saveMediaTaskBinding(req.TaskRef, taskID, req.MediaType)
+	if taskID != "" && taskID != req.TaskRef {
+		binding := mediaTaskBinding{
+			TaskRef:        req.TaskRef,
+			UpstreamTaskID: taskID,
+			MediaType:      req.MediaType,
+			Model:          req.Model,
+			Resolution:     mediaStringOption(req.Options, "resolution"),
+		}
+		_ = b.saveMediaTaskBinding(binding)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	result := mediaOKResult(map[string]any{
 		"task_ref":   req.TaskRef,
 		"task_id":    taskID,
 		"id":         taskID,
@@ -400,6 +345,45 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 		"status":     status,
 		"result":     parsed,
 	})
+	// 视频提交只做去重缓存，不能标记成可查询终态，否则轮询会一直读到 queued。
+	b.storeMediaResult(req.TaskRef, result, false)
+	return result, nil
+}
+
+// mediaSubmitFailure 把提交阶段的失败映射成桌面端能判定的确定性拒绝。
+// 401/402/403 本来就是确定性 4xx；明确的 429（限流/额度拒绝）如果原样回 429，
+// 桌面端会认为「可能已受理」而进入 2.5s 无限轮询，所以收敛成 400 + 原始错误信息。
+func (b *Bridge) mediaSubmitFailure(req mediaSubmitRequest, resp *http.Response, body []byte) mediaResult {
+	code, message, explicit := parseUpstreamErrorEnvelope(body)
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
+		if !explicit {
+			code, message = mediaStatusMessage(resp.StatusCode)
+		}
+		if code == "" {
+			code, _ = mediaStatusMessage(resp.StatusCode)
+		}
+		return jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message)
+	case http.StatusTooManyRequests:
+		if explicit {
+			if code == "" {
+				code = "rate_limit_rejected"
+			}
+			return jsonMediaResult(http.StatusBadRequest, code, mediaErrorCategory(resp.StatusCode), message)
+		}
+	}
+	if resp.StatusCode >= 500 && isUpstreamRequestValidationFailure(body) {
+		upstreamCode, upstreamMessage := extractUpstreamErrorFields(body)
+		if upstreamCode == "" {
+			upstreamCode = "upstream_invalid_request"
+		}
+		return jsonMediaResult(http.StatusBadRequest, upstreamCode, "upstream", upstreamMessage)
+	}
+	if len(body) == 0 {
+		code, message = mediaStatusMessage(resp.StatusCode)
+		return jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message)
+	}
+	return mediaResult{StatusCode: resp.StatusCode, Body: body}
 }
 
 func extractImageOutputs(parsed map[string]any) []map[string]any {
@@ -460,20 +444,8 @@ func isUpstreamRequestValidationFailure(body []byte) bool {
 }
 
 func extractUpstreamErrorFields(body []byte) (string, string) {
-	var parsed map[string]any
-	if json.Unmarshal(body, &parsed) == nil {
-		if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
-			code, _ := errObj["code"].(string)
-			msg, _ := errObj["message"].(string)
-			if strings.TrimSpace(msg) != "" {
-				return strings.TrimSpace(code), strings.TrimSpace(msg)
-			}
-		}
-		code, _ := parsed["code"].(string)
-		msg, _ := parsed["message"].(string)
-		if strings.TrimSpace(msg) != "" {
-			return strings.TrimSpace(code), strings.TrimSpace(msg)
-		}
+	if code, message, ok := parseUpstreamErrorEnvelope(body); ok {
+		return code, message
 	}
 	raw := strings.TrimSpace(string(body))
 	if raw == "" {
@@ -534,14 +506,15 @@ func extractVideoStatus(parsed map[string]any) string {
 	return ""
 }
 
-func (b *Bridge) doVideoQuery(r *http.Request, prefix, upstreamTaskID string) (int, http.Header, []byte, error) {
+func (b *Bridge) doVideoQuery(r *http.Request, prefix, upstreamTaskID, model string, is4K bool) (int, http.Header, []byte, error) {
 	targetPath := prefix + url.PathEscape(upstreamTaskID)
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, b.utokenURL(targetPath), nil)
 	if err != nil {
 		return 0, nil, nil, err
 	}
 	if b.keys != nil {
-		if key, err := b.keys.ResolveKeyForRequest(r.Context(), prefix, "", false); err == nil && key != "" {
+		// 查询沿用提交时的视频 Key 规格（模型 + 4K），不要落回通用 Key。
+		if key, keyErr := b.keys.ResolveKeyForRequest(r.Context(), prefix, model, is4K); keyErr == nil && key != "" {
 			upReq.Header.Set("Authorization", "Bearer "+key)
 		}
 	}
@@ -554,6 +527,19 @@ func (b *Bridge) doVideoQuery(r *http.Request, prefix, upstreamTaskID string) (i
 	return resp.StatusCode, resp.Header, respBytes, nil
 }
 
+// handleUnsupportedTool 给上游未实现的工具能力一个明确的中文结论。
+func (b *Bridge) handleUnsupportedTool(w http.ResponseWriter, r *http.Request) {
+	message := "当前托管模式暂不支持该工具能力（超分 / 智能擦除），请在本地处理或改用其他工具"
+	writeJSON(w, http.StatusNotImplemented, map[string]any{
+		"error": map[string]any{
+			"code":         "capability_not_available",
+			"category":     "upstream",
+			"message":      message,
+			"user_message": message,
+		},
+	})
+}
+
 func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	taskRef := strings.TrimSpace(r.PathValue("task_ref"))
 	if taskRef == "" {
@@ -562,6 +548,11 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 			"category": "client",
 			"message":  "missing task_ref",
 		}})
+		return
+	}
+	// 终态结果（同步生图 / 已完成的视频）直接复用，避免重复查询与重复计异常。
+	if cached, ok := b.lookupMediaResult(taskRef, true); ok {
+		writeRawJSON(w, cached.StatusCode, cached.Body)
 		return
 	}
 	binding, ok := b.lookupMediaTaskBinding(taskRef)
@@ -589,14 +580,14 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 			prefix = "/v1/videos/"
 		}
 	}
-
-	statusCode, respHeader, respBytes, err := b.doVideoQuery(r, prefix, binding.UpstreamTaskID)
+	model, is4K := binding.queryKeySpec()
+	statusCode, respHeader, respBytes, err := b.doVideoQuery(r, prefix, binding.UpstreamTaskID, model, is4K)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	if prefix == "/v1/videos/" && statusCode == http.StatusNotImplemented {
-		fbStatus, fbHeader, fbBytes, fbErr := b.doVideoQuery(r, "/v1/video/generations/", binding.UpstreamTaskID)
+		fbStatus, fbHeader, fbBytes, fbErr := b.doVideoQuery(r, "/v1/video/generations/", binding.UpstreamTaskID, model, is4K)
 		if fbErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fbErr.Error()})
 			return
@@ -612,23 +603,28 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(msg) == "" {
 			msg = "当前模型或接口暂不支持查询任务状态 (not_implemented)"
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"task_ref":   taskRef,
-			"task_id":    binding.UpstreamTaskID,
-			"media_type": mediaType,
-			"status":     "failed",
-			"error": map[string]any{
-				"code":         "not_implemented",
-				"category":     "upstream",
-				"message":      msg,
-				"user_message": msg,
-				"task_id":      binding.UpstreamTaskID,
-			},
-		})
+		b.finishMediaTask(w, taskRef, binding, mediaType, "not_implemented", "upstream", msg)
 		return
 	}
 
 	if statusCode >= 400 {
+		// 401/402/403 是确定性失败：继续轮询只会让桌面端一直转。
+		if statusCode == http.StatusUnauthorized || statusCode == http.StatusPaymentRequired || statusCode == http.StatusForbidden {
+			code, msg := mediaStatusMessage(statusCode)
+			if _, upstreamMessage, ok := parseUpstreamErrorEnvelope(respBytes); ok && strings.TrimSpace(upstreamMessage) != "" {
+				msg = upstreamMessage
+			}
+			b.finishMediaTask(w, taskRef, binding, mediaType, code, mediaErrorCategory(statusCode), msg)
+			return
+		}
+		// 429/5xx 多为瞬时抖动：先放行让桌面端重试，连续超阈值再收敛为失败。
+		if statusCode == http.StatusTooManyRequests || statusCode >= 500 {
+			if b.bumpMediaQueryFaults(taskRef) >= mediaQueryFaultThreshold {
+				code, msg := mediaStatusMessage(statusCode)
+				b.finishMediaTask(w, taskRef, binding, mediaType, code, mediaErrorCategory(statusCode), msg)
+				return
+			}
+		}
 		if ct := respHeader.Get("Content-Type"); ct != "" {
 			w.Header().Set("Content-Type", ct)
 		}
@@ -646,6 +642,7 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 		}})
 		return
 	}
+	b.clearMediaQueryFaults(taskRef)
 
 	rawStatus := extractVideoStatus(parsed)
 	status := normalizeMediaTaskStatus(rawStatus, mediaType)
@@ -692,5 +689,30 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 			"task_id":  binding.UpstreamTaskID,
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	result := mediaOKResult(out)
+	if status == "completed" || status == "failed" {
+		b.storeMediaResult(taskRef, result, true)
+	}
+	writeRawJSON(w, result.StatusCode, result.Body)
+}
+
+// finishMediaTask 输出一个确定的 failed 终态，并缓存下来避免重复判定。
+func (b *Bridge) finishMediaTask(w http.ResponseWriter, taskRef string, binding mediaTaskBinding, mediaType, code, category, message string) {
+	b.clearMediaQueryFaults(taskRef)
+	out := map[string]any{
+		"task_ref":   taskRef,
+		"task_id":    binding.UpstreamTaskID,
+		"media_type": mediaType,
+		"status":     "failed",
+		"error": map[string]any{
+			"code":         code,
+			"category":     category,
+			"message":      message,
+			"user_message": message,
+			"task_id":      binding.UpstreamTaskID,
+		},
+	}
+	result := mediaOKResult(out)
+	b.storeMediaResult(taskRef, result, true)
+	writeRawJSON(w, result.StatusCode, result.Body)
 }

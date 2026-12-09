@@ -202,6 +202,14 @@ mkdirSync(payloadDir, { recursive: true })
 const stagedExe = join(payloadDir, `${runtime.artifactPrefix}.exe`)
 cpSync(exePath, stagedExe)
 cpSync(RUNTIME_PATH, join(payloadDir, 'yuncanvas-runtime.json'))
+// 部署方模型能力覆盖表：bridge_catalog.go 优先读 <exeDir>/model-capabilities.json，
+// 漏拷会让视频模型的能力声明在安装态整体失效（开发态有、装完没有）。
+const capabilityOverrideSrc = join(SHELL_ROOT, 'catalog', 'model-capabilities.json')
+if (!existsSync(capabilityOverrideSrc)) {
+  console.error(`[package-win-installer] missing model capability overrides: ${capabilityOverrideSrc}`)
+  process.exit(1)
+}
+cpSync(capabilityOverrideSrc, join(payloadDir, 'model-capabilities.json'))
 cpSync(join(REPO_ROOT, 'plugin-packages'), join(payloadDir, 'plugin-packages'), { recursive: true })
 
 const bunBin = findBun()
@@ -303,6 +311,24 @@ const iconVerify = spawnSync('node', [join(SHELL_ROOT, 'scripts', 'app-icon.mjs'
 if (iconVerify.status !== 0) {
   console.error('[package-win-installer] embedded icon verification failed')
   process.exit(iconVerify.status ?? 1)
+}
+
+// 覆盖表防呆：必须落到 payload 根目录（安装后就是 exeDir）且是合法的「模型 ID → 能力」对象。
+const stagedOverrides = join(payloadDir, 'model-capabilities.json')
+if (!existsSync(stagedOverrides)) {
+  console.error(`[package-win-installer] model-capabilities.json missing from payload: ${stagedOverrides}`)
+  process.exit(1)
+}
+try {
+  const parsed = JSON.parse(readFileSync(stagedOverrides, 'utf8'))
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('root must be an object')
+  for (const [model, entry] of Object.entries(parsed)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`entry for ${model} must be an object`)
+  }
+  console.log(`[package-win-installer] model capabilities -> ${stagedOverrides} (${Object.keys(parsed).length} model(s))`)
+} catch (err) {
+  console.error(`[package-win-installer] invalid model-capabilities.json: ${err.message}`)
+  process.exit(1)
 }
 
 const rootFilesPath = join(BUILD_DIR, 'win-root-files.txt')

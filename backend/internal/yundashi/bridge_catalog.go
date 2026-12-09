@@ -694,42 +694,28 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 	overrides := loadCapabilityOverrides()
 	items := make([]map[string]any, 0, len(modelsBody.Data))
 	for _, m := range modelsBody.Data {
-		cap := inferBridgeCapability(m.ID, m.Type)
-		endpoints := defaultEndpointsForCapability(m.ID, cap)
-		item := map[string]any{
-			"id":                       m.ID,
-			"object":                   m.Object,
-			"created":                  m.Created,
-			"owned_by":                 m.OwnedBy,
-			"displayName":              m.ID,
-			"modelType":                m.Type,
-			"model_type":               cap,
-			"supported_endpoint_types": endpoints,
-			"capability":               cap,
-		}
-		if len(m.InputModalities) > 0 {
-			item["inputModalities"] = m.InputModalities
-		}
+		var pricing *pricingEntry
 		if pe, ok := pricingMap[m.ID]; ok {
-			item["pricing"] = map[string]any{
-				"modelPrice":  pe.ModelPrice,
-				"modelRatio":  pe.ModelRatio,
-				"billingMode": pe.BillingMode,
-			}
+			entry := pe
+			pricing = &entry
 		}
-		if ov, ok := overrides[m.ID]; ok {
-			for k, v := range ov {
-				item[k] = v
-			}
-		}
-		items = append(items, item)
+		items = append(items, buildBridgeCatalogItem(bridgeCatalogModel{
+			ID:              m.ID,
+			Object:          m.Object,
+			Created:         m.Created,
+			OwnedBy:         m.OwnedBy,
+			RawType:         m.Type,
+			InputModalities: m.InputModalities,
+		}, pricing, overrides))
 	}
 
 	raw, _ := json.Marshal(map[string]any{
 		"object": "list",
 		"media_protocol": map[string]any{
-			"version":                 "managed-media-v1",
-			"supported_media_types":   []string{"image", "video", "audio"},
+			"version": "managed-media-v1",
+			// audio 不在这里声明：上游 utoken 没有媒体信封形式的音频任务，
+			// 声明了只会让桌面端走一条必失败的路。音频统一回退旧链路 /v1/audio/speech。
+			"supported_media_types":   []string{"image", "video"},
 			"task_submit_url":         "/v1/media/tasks",
 			"task_query_url_template": "/v1/media/tasks/{task_ref}",
 			"uploads_url":             "/v1/media/uploads",
@@ -752,34 +738,152 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 	return out, nil
 }
 
+// bridgeCatalogModel 是构造一条 /v1/models 条目所需的上游 /v1/modelsinfo 字段。
+type bridgeCatalogModel struct {
+	ID              string
+	Object          string
+	Created         int64
+	OwnedBy         string
+	RawType         string
+	InputModalities []string
+}
+
+// buildBridgeCatalogItem 组装单条 /v1/models 条目。
+//
+// 前端 sanitizeChannelModelCatalogItem 只认 camelCase 的 modelType / supportedEndpointTypes，
+// 早先这里把上游原始 type 原样写进 modelType、把归一化结果只写在 snake_case 的 model_type /
+// capability 上，归一化等于白写（上游 type 为空时 modelType 就是空串，能力判定退回名称启发式）。
+// 现在三个字段统一写归一化后的能力值，snake_case 保留做协议兼容，上游原始 type 另存 upstreamType
+// 供排查。部署方覆盖表（model-capabilities.json）最后合并，优先级最高。
+func buildBridgeCatalogItem(m bridgeCatalogModel, pricing *pricingEntry, overrides map[string]map[string]any) map[string]any {
+	capability := inferBridgeCapability(m.ID, m.RawType)
+	endpoints := defaultEndpointsForCapability(m.ID, capability)
+	item := map[string]any{
+		"id":                       m.ID,
+		"object":                   m.Object,
+		"created":                  m.Created,
+		"owned_by":                 m.OwnedBy,
+		"displayName":              m.ID,
+		"modelType":                capability,
+		"model_type":               capability,
+		"capability":               capability,
+		"supportedEndpointTypes":   endpoints,
+		"supported_endpoint_types": endpoints,
+	}
+	if upstream := strings.TrimSpace(m.RawType); upstream != "" {
+		item["upstreamType"] = upstream
+	}
+	if len(m.InputModalities) > 0 {
+		item["inputModalities"] = m.InputModalities
+	}
+	if pricing != nil {
+		item["pricing"] = map[string]any{
+			"modelPrice":  pricing.ModelPrice,
+			"modelRatio":  pricing.ModelRatio,
+			"billingMode": pricing.BillingMode,
+		}
+	}
+	if ov := capabilityOverrideFor(m.ID, overrides); ov != nil {
+		for k, v := range ov {
+			item[k] = v
+		}
+	}
+	syncBridgeCatalogAliases(item)
+	return item
+}
+
+// bridgeCatalogCamelToSnake 是 /v1/models 里同一字段的两套命名。
+// 前端直连渠道目录时（services/api/image-models.ts fetchOpenAIModelCatalog）读的是 snake_case，
+// 托管目录与 sanitizeChannelModelCatalogItem 读的是 camelCase；只写一套会让另一半消费者拿不到值。
+var bridgeCatalogCamelToSnake = map[string]string{
+	"supportedEndpointTypes":   "supported_endpoint_types",
+	"inputModalities":          "input_modalities",
+	"imageCapabilities":        "image_capabilities",
+	"imageCapabilitiesVersion": "image_capabilities_version",
+	"videoCapabilities":        "video_capabilities",
+	"videoCapabilitiesVersion": "video_capabilities_version",
+	"mediaCapabilities":        "media_capabilities",
+	"mediaCapabilitiesVersion": "media_capabilities_version",
+	"videoPricing":             "video_pricing",
+	"defaultParameters":        "default_parameters",
+}
+
+// syncBridgeCatalogAliases 补齐缺失的另一套命名（camelCase → snake_case）。
+// 只在对方缺失时补，不覆盖显式写入的值，保证覆盖表里两种写法都能生效。
+func syncBridgeCatalogAliases(item map[string]any) {
+	for camel, snake := range bridgeCatalogCamelToSnake {
+		value, ok := item[camel]
+		if !ok || value == nil {
+			continue
+		}
+		if _, exists := item[snake]; exists {
+			continue
+		}
+		item[snake] = value
+	}
+}
+
+// 名称兜底词汇与 backend/internal/beeftv/catalog.go 的端点/名称兜底保持同一套口径，
+// 避免同一个模型在托管目录（/beeftv/connection/models）和本地代理（/v1/models）里被判成
+// 不同能力，进而只出现在某一类节点的下拉里。
+var (
+	bridgeVideoNameHints = []string{
+		"seedance", "video", "sora", "veo", "kling", "hailuo", "vidu", "pika",
+		"runway", "luma", "mochi", "cogvideo", "grok-imagine", "minimax-h3",
+	}
+	bridgeImageNameHints = []string{
+		"seedream", "seededit", "gpt-image", "image", "imagen", "flux",
+		"nano-banana", "midjourney", "hy-image", "kolors", "stable-diffusion",
+		"sdxl", "sd3", "wanx", "qwen-image",
+	}
+	bridgeAudioNameHints = []string{
+		"tts", "speech", "music", "voice", "audio", "whisper", "asr",
+		"transcription", "suno",
+	}
+)
+
+// inferBridgeCapability 归一化上游模型能力。
+//
+// 上游 /v1/modelsinfo 的 type 经常为空（聚合网关尤其明显），所以必须靠名称兜底；名称兜底
+// 覆盖线上主力模型（seedance / seedream / hailuo / wan3.0-video / minimax-h3 等）。
 func inferBridgeCapability(modelID, rawType string) string {
 	switch strings.ToLower(strings.TrimSpace(rawType)) {
 	case "image":
 		return "image"
 	case "video":
 		return "video"
-	case "audio", "tts":
+	case "audio", "tts", "speech", "music":
 		return "audio"
 	case "text", "chat":
 		return "text"
 	}
-	low := strings.ToLower(modelID)
-	for _, kw := range []string{"seedance", "video", "sora", "veo", "kling", "wan"} {
-		if strings.Contains(low, kw) {
-			return "video"
-		}
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if id == "" {
+		return "text"
 	}
-	for _, kw := range []string{"seedream", "gpt-image", "image", "imagen", "flux", "nano-banana", "midjourney"} {
-		if strings.Contains(low, kw) {
-			return "image"
-		}
+	if bridgeNameMatches(id, bridgeAudioNameHints) {
+		return "audio"
 	}
-	for _, kw := range []string{"tts", "audio", "speech", "voice"} {
-		if strings.Contains(low, kw) {
-			return "audio"
-		}
+	if bridgeNameMatches(id, bridgeVideoNameHints) {
+		return "video"
+	}
+	// wan2.x / wan3.0-video 是视频模型，wanx 是图片系列，必须排除。
+	if strings.Contains(id, "wan") && !strings.Contains(id, "wanx") {
+		return "video"
+	}
+	if bridgeNameMatches(id, bridgeImageNameHints) {
+		return "image"
 	}
 	return "text"
+}
+
+func bridgeNameMatches(id string, hints []string) bool {
+	for _, hint := range hints {
+		if strings.Contains(id, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultEndpointsForCapability(modelID, cap string) []string {
@@ -802,13 +906,31 @@ func defaultEndpointsForCapability(modelID, cap string) []string {
 	}
 }
 
+const capabilityOverrideFileName = "model-capabilities.json"
+
+// capabilityOverrideCandidates 返回覆盖表候选路径，按优先级排列：
+//  1. <exeDir>/model-capabilities.json（打包时随 payload 落到 exe 同级，Windows 安装目录）
+//  2. <exeDir>/../Resources/model-capabilities.json（macOS .app 的 Contents/Resources）
+//  3. 仓库内 yuncanvas-shell/catalog/model-capabilities.json（开发态兜底）
+func capabilityOverrideCandidates() []string {
+	var paths []string
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		exeDir := filepath.Dir(exe)
+		paths = append(paths,
+			filepath.Join(exeDir, capabilityOverrideFileName),
+			filepath.Join(exeDir, "..", "Resources", capabilityOverrideFileName),
+		)
+	}
+	return append(paths, filepath.Join("yuncanvas-shell", "catalog", capabilityOverrideFileName))
+}
+
 func loadCapabilityOverrides() map[string]map[string]any {
-	candidates := []string{
-		filepath.Join("yuncanvas-shell", "catalog", "model-capabilities.json"),
-	}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "model-capabilities.json"))
-	}
+	return loadCapabilityOverridesFrom(capabilityOverrideCandidates())
+}
+
+// loadCapabilityOverridesFrom 是 loadCapabilityOverrides 的纯函数部分，便于单测注入候选路径。
+// 取第一个可解析的候选；解析失败继续往下找，避免一个坏文件把仓库兜底也挡掉。
+func loadCapabilityOverridesFrom(candidates []string) map[string]map[string]any {
 	for _, p := range candidates {
 		raw, err := os.ReadFile(p)
 		if err != nil {
@@ -820,4 +942,31 @@ func loadCapabilityOverrides() map[string]map[string]any {
 		}
 	}
 	return nil
+}
+
+// capabilityOverrideFor 取某个模型的覆盖项：先精确匹配，再支持以 "*" 结尾的前缀规则
+// （例如 "doubao-seedance-2.0*"），前缀规则里最长的那条生效。
+func capabilityOverrideFor(modelID string, overrides map[string]map[string]any) map[string]any {
+	if len(overrides) == 0 {
+		return nil
+	}
+	if ov, ok := overrides[modelID]; ok {
+		return ov
+	}
+	var matched map[string]any
+	matchedPrefix := -1
+	for key, ov := range overrides {
+		if !strings.HasSuffix(key, "*") {
+			continue
+		}
+		prefix := strings.TrimSuffix(key, "*")
+		if prefix == "" || len(prefix) <= matchedPrefix {
+			continue
+		}
+		if strings.HasPrefix(modelID, prefix) {
+			matched = ov
+			matchedPrefix = len(prefix)
+		}
+	}
+	return matched
 }

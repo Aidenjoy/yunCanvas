@@ -20,15 +20,16 @@ import (
 const sessionFileName = "yundashi-session.json"
 
 type Bridge struct {
-	contract   RuntimeContract
-	dataDir    string
-	listener   net.Listener
-	server     *http.Server
-	origin      string
-	httpClient  *http.Client // sessionClient with CookieJar for UserAuth endpoints
-	tokenClient *http.Client // cookieless client for Bearer desktop_token / APIKey endpoints
-	mediaClient *http.Client // long-timeout cookieless client for sync image / media submit endpoints
-	jar         *cookiejar.Jar
+	contract     RuntimeContract
+	dataDir      string
+	listener     net.Listener
+	server       *http.Server
+	origin       string
+	httpClient   *http.Client // sessionClient with CookieJar for UserAuth endpoints
+	tokenClient  *http.Client // cookieless client for Bearer desktop_token / APIKey endpoints
+	mediaClient  *http.Client // long-timeout cookieless client for sync image / media submit endpoints
+	uploadClient *http.Client // long-timeout session client (CookieJar) for large media uploads
+	jar          *cookiejar.Jar
 
 	mu          sync.RWMutex
 	session     *persistedSession
@@ -37,6 +38,12 @@ type Bridge struct {
 	topupOrders map[string]topupOrderRecord
 	mediaTaskMu sync.RWMutex
 	mediaTasks  map[string]mediaTaskBinding
+
+	// 媒体提交去重与终态缓存：桌面端超时后会按同一个 task_ref 重发提交或查询，
+	// 这里按编号复用第一次的结果，避免重复提交（重复扣费）与查询 404 死路。
+	mediaStateMu sync.Mutex
+	mediaResults map[string]mediaResultEntry
+	mediaFaults  map[string]int
 
 	keys    *keyPool
 	catalog *catalogCache
@@ -83,7 +90,11 @@ func StartBridge(dataDir string) (*Bridge, error) {
 			Timeout: 30 * time.Second,
 		},
 		mediaClient: &http.Client{
-			Timeout: 180 * time.Second,
+			Timeout: mediaUpstreamTimeout,
+		},
+		uploadClient: &http.Client{
+			Jar:     jar,
+			Timeout: mediaUploadTimeout,
 		},
 		pending: make(map[string]*pendingAuth),
 		uploads: make(map[string]*uploadTicket),
@@ -124,10 +135,26 @@ func (b *Bridge) mediaHTTPClient() *http.Client {
 	if b.mediaClient != nil {
 		return b.mediaClient
 	}
-	if b.tokenClient != nil && b.tokenClient.Timeout >= 180*time.Second {
+	if b.tokenClient != nil && b.tokenClient.Timeout >= mediaUpstreamTimeout {
 		return b.tokenClient
 	}
-	return &http.Client{Timeout: 180 * time.Second}
+	return &http.Client{Timeout: mediaUpstreamTimeout}
+}
+
+// uploadHTTPClient 给大文件上传用：带 CookieJar（UserAuth 需要）但超时远长于
+// 普通会话请求，避免几十 MB 参考图在 30s 被掐断。
+func (b *Bridge) uploadHTTPClient() *http.Client {
+	if b.uploadClient != nil {
+		return b.uploadClient
+	}
+	if b.httpClient != nil && b.httpClient.Timeout >= mediaUploadTimeout {
+		return b.httpClient
+	}
+	client := &http.Client{Timeout: mediaUploadTimeout}
+	if b.jar != nil {
+		client.Jar = b.jar
+	}
+	return client
 }
 
 func (b *Bridge) sessionHTTPClient() *http.Client {
@@ -178,6 +205,16 @@ func (b *Bridge) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/media/uploads/abort", b.requireBridgeAuth(b.handleUploadAbort))
 	mux.HandleFunc("POST /v1/media/tasks", b.requireBridgeAuth(b.handleMediaTaskSubmit))
 	mux.HandleFunc("GET /v1/media/tasks/{task_ref}", b.requireBridgeAuth(b.handleMediaTaskQuery))
+
+	// 上游 utoken 目前没有超分/智能擦除路由。明确回 501 + 中文原因，
+	// 避免落进透明代理变成上游 404（用户只看到一句 404 page not found）。
+	for _, prefix := range []string{
+		"/v1/media-upscale/",
+		"/v1/video-smart-erase/",
+		"/v1/video-subtitle-erase/",
+	} {
+		mux.HandleFunc(prefix, b.requireBridgeAuth(b.handleUnsupportedTool))
+	}
 
 	// Transparent generation reverse proxy (whitelisted paths only)
 	proxyHandler := b.requireBridgeAuth(b.handleProxy)

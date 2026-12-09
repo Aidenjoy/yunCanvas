@@ -7,6 +7,7 @@ import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-s
 import type { ModelCapability } from "@/stores/use-config-store";
 
 const modelLabels = { text: "文本模型", image: "图片模型", video: "视频模型", audio: "音频模型" };
+const ALL_PROVIDERS = "__all__";
 
 export type ModelProviderGroup = { key: string; label: string; models: DisplayModelGroup[] };
 
@@ -31,7 +32,13 @@ export function ModelProviderMenu({ groups, current, capability, preferenceKey =
     renderOption: (model: DisplayModelGroup) => ReactNode;
 }) {
     const preferred = useCreationPreferencesStore(state => state.preferences.providers?.[preferenceKey]);
+    // 未选过供应商、或选过的供应商已不存在时，默认展示全部供应商，
+    // 避免同一份目录在不同节点因"默认落到当前模型所在分组"而看起来列表不同。
+    const allProviders: ModelProviderGroup | undefined = groups.length > 1
+        ? { key: ALL_PROVIDERS, label: "全部供应商", models: groups.flatMap(group => group.models) }
+        : undefined;
     const provider = groups.find(group => group.key === preferred)
+        ?? allProviders
         ?? groups.find(group => group.models.some(model => model.models.includes(current)))
         ?? groups[0]!;
     const [query, setQuery] = useState("");
@@ -68,6 +75,17 @@ export function ModelProviderMenu({ groups, current, capability, preferenceKey =
                                 buttons[next]?.focus();
                             }
                         }}>
+                        {allProviders && (
+                            <button type="button" role="menuitemradio" aria-checked={provider.key === ALL_PROVIDERS}
+                                className="provider-model-menu-row" onClick={() => {
+                                    useCreationPreferencesStore.getState().rememberModelProvider(preferenceKey, ALL_PROVIDERS);
+                                    setQuery("");
+                                    closeProviders();
+                                }}>
+                                <span className="truncate">{allProviders.label}</span>
+                                {provider.key === ALL_PROVIDERS && <Check aria-hidden="true" />}
+                            </button>
+                        )}
                         {groups.map(group => (
                             <button type="button" key={group.key} role="menuitemradio" aria-checked={group.key === provider.key}
                                 className="provider-model-menu-row" onClick={() => {

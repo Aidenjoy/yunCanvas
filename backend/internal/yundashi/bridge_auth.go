@@ -281,11 +281,20 @@ func (b *Bridge) refreshSessionCookie(ctx context.Context) error {
 // doUserAuthRequest executes a UserAuth-protected utoken request with CookieJar + New-Api-User,
 // automatically refreshing the session cookie on 401 and retrying once.
 func (b *Bridge) doUserAuthRequest(ctx context.Context, method, path, contentType string, body []byte) (*http.Response, error) {
+	return b.doUserAuthRequestWithClient(ctx, nil, method, path, contentType, body)
+}
+
+// doUserAuthRequestWithClient 与 doUserAuthRequest 相同，但允许指定超时更长的客户端
+// （大文件上传需要 180s，普通会话请求仍是 30s）。client 为 nil 时沿用会话客户端。
+func (b *Bridge) doUserAuthRequestWithClient(ctx context.Context, client *http.Client, method, path, contentType string, body []byte) (*http.Response, error) {
 	b.mu.RLock()
 	sess := b.session
 	b.mu.RUnlock()
 	if sess == nil {
 		return nil, errors.New("not authenticated")
+	}
+	if client == nil {
+		client = b.sessionHTTPClient()
 	}
 
 	u, _ := url.Parse(b.utokenURL(path))
@@ -308,7 +317,7 @@ func (b *Bridge) doUserAuthRequest(ctx context.Context, method, path, contentTyp
 			req.Header.Set("Content-Type", contentType)
 		}
 		req.Header.Set("New-Api-User", strconv.Itoa(sess.UserID))
-		return b.sessionHTTPClient().Do(req)
+		return client.Do(req)
 	}
 
 	resp, err := send()

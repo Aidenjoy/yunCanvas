@@ -264,6 +264,25 @@ mkdirSync(resourcesDir, { recursive: true })
 cpSync(RUNTIME_PATH, join(resourcesDir, 'yuncanvas-runtime.json'))
 console.log(`[package-mac-app] contract -> ${join(resourcesDir, 'yuncanvas-runtime.json')} (env=${runtime.env})`)
 
+// 模型能力覆盖表：bridge_catalog.go 依次探测 <exeDir>/model-capabilities.json、
+// <exeDir>/../Resources/model-capabilities.json；.app 里后者就是 Contents/Resources。
+const capabilityOverrideSrc = join(SHELL_ROOT, 'catalog', 'model-capabilities.json')
+if (!existsSync(capabilityOverrideSrc)) {
+  throw new Error(`[package-mac-app] missing model capability overrides: ${capabilityOverrideSrc}`)
+}
+const stagedOverrides = join(resourcesDir, 'model-capabilities.json')
+cpSync(capabilityOverrideSrc, stagedOverrides)
+try {
+  const parsed = JSON.parse(readFileSync(stagedOverrides, 'utf8'))
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('root must be an object')
+  for (const [model, entry] of Object.entries(parsed)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`entry for ${model} must be an object`)
+  }
+  console.log(`[package-mac-app] model capabilities -> ${stagedOverrides} (${Object.keys(parsed).length} model(s))`)
+} catch (err) {
+  throw new Error(`[package-mac-app] invalid model-capabilities.json: ${err.message}`)
+}
+
 // Official plugin packages must sit beside the binary just like the NSIS payload puts them next to the
 // .exe: generation/registry.go probes <exeDir>/plugin-packages and <exeDir>/../Resources/plugin-packages.
 const pluginSource = join(REPO_ROOT, 'plugin-packages')

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -26,18 +27,16 @@ const QUOTA = {
   'web/src/components/brand/brand-logo.tsx': { add: 6, del: 1 },
   'web/src/components/model-logo.tsx': { add: 6, del: 0 },
   'web/src/components/ui/aceternity/full-screen-loader.tsx': { add: 6, del: 2 },
-  'web/src/components/layout/workspace-sidebar-nav.tsx': { add: 3, del: 2 },
   'web/src/pages/agents/index.tsx': { add: 4, del: 2 },
   'web/src/pages/skills/marketplace.tsx': { add: 3, del: 1 },
   'web/src/pages/settings/channel-settings-pane.tsx': { add: 21, del: 13 },
   'web/src/pages/settings/model-default-grid.tsx': { add: 5, del: 2 },
-  'web/src/stores/use-config-store.ts': { add: 1, del: 1 },
+  'web/src/stores/use-config-store.ts': { add: 5, del: 3 },
   'web/src/pages/home/home-dashboard.tsx': { add: 13, del: 9 },
   'web/src/pages/canvas/canvas-assistant-sidebar.tsx': { add: 5, del: 3 },
   'web/src/pages/plugins/index.tsx': { add: 2, del: 1 },
   'web/vite.config.ts': { add: 19, del: 3 },
   'web/src/hooks/use-external-asset-sources.ts': { add: 8, del: 3 },
-  'web/src/pages/assets/index.tsx': { add: 11, del: 0 },
   'web/src/pages/settings/prompt-preferences-pane.tsx': { add: 9, del: 0 },
   'web/src/services/api/web-search.ts': { add: 2, del: 1 },
   'web/src/components/account-settings/account-builtin-plugins.tsx': { add: 4, del: 1 },
@@ -68,10 +67,28 @@ const QUOTA = {
   'backend/cmd/desktop/crash_resilience.go': { add: 4, del: 0 },
   'backend/cmd/desktop/main.go': { add: 6, del: 1 },
   'web/src/components/layout/workspace-sidebar-update.tsx': { add: 3, del: 0 },
+  'web/src/components/model-provider-menu.tsx': { add: 18, del: 0 },
+  'web/src/pages/canvas/canvas-generation-orchestration.ts': { add: 6, del: 2 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']
 const LAYER1_FILES = new Set(['package.json'])
+
+// 对象字面量里重复的键会被后者静默覆盖，看起来"登记了"其实生效的是另一条配额。
+// 这里直接数源文件里的键出现次数，重复就报错，避免配额表悄悄漂移。
+{
+  const source = readFileSync(fileURLToPath(import.meta.url), 'utf8')
+  const counts = new Map()
+  for (const match of source.matchAll(/^ {2}'([^']+)': \{/gmu)) {
+    counts.set(match[1], (counts.get(match[1]) ?? 0) + 1)
+  }
+  const duplicated = [...counts].filter(([, count]) => count > 1)
+  if (duplicated.length > 0) {
+    console.error('[verify-layer2] FAILED: duplicated QUOTA keys (later entry silently wins):')
+    for (const [file, count] of duplicated) console.error(`  - ${file} ×${count}`)
+    process.exit(1)
+  }
+}
 
 function findMergeBase() {
   for (const ref of ['main', 'origin/main', 'upstream/main']) {
