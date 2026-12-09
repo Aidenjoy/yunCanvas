@@ -12,14 +12,14 @@
   "insecure": false,
   "utokenOnly": true,
   "hideUpstreamLinks": true,
-  "appVersion": "1.0.1",
-  "updateFeedUrl": "https://agent.yundashi.com/api/v2/releases/latest",
+  "appVersion": "1.0.2",
+  "updateFeedUrl": "https://token.yundashi.com/api/v2/releases/latest",
   "update": {
-    "feedUrl": "https://agent.yundashi.com/api/v2/releases/latest",
+    "feedUrl": "https://token.yundashi.com/api/v2/releases/latest",
     "releaseTypes": {
-      "windows": "yuncanvas-windows",
-      "darwin-arm64": "yuncanvas-macos-arm64",
-      "darwin-amd64": "yuncanvas-macos-x64"
+      "windows": "desktop-windows",
+      "darwin-arm64": "desktop-macos-arm64",
+      "darwin-amd64": "desktop-macos-x64"
     }
   }
 }
