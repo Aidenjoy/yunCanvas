@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -504,5 +505,172 @@ func TestBridgeCatalogPayloadMatchesCrossLayerFixture(t *testing.T) {
 	wantJSON, _ := json.Marshal(wantObj)
 	if string(gotJSON) != string(wantJSON) {
 		t.Fatalf("桥接层产出的目录条目与跨层样本不一致（消费方契约已变，确认后设置 YUNCANVAS_UPDATE_CATALOG_FIXTURE=1 更新）:\n got: %s\nwant: %s", gotJSON, wantJSON)
+	}
+}
+
+// wan3 只接受 480P/720P/1080P：1:1 画幅过去会派生 size=1024x1024，
+// utoken 在提交前就 400「wan3.0 仅支持 480P/720P/1080P 分辨率: 1024x1024」。
+func TestBuildMediaUpstreamBodyDropsWan3PixelSize(t *testing.T) {
+	for _, ratio := range []string{"1:1", "16:9", "9:16"} {
+		_, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+			MediaType: "video",
+			Model:     "wan3.0-video",
+			Options:   map[string]any{"aspect_ratio": ratio, "resolution": "720p"},
+			Input: struct {
+				Prompt     string                 `json:"prompt"`
+				References []mediaSubmitReference `json:"references"`
+			}{Prompt: "p"},
+		})
+		if _, exists := body["size"]; exists {
+			t.Fatalf("%s: wan3 不能带像素尺寸，got size=%v", ratio, body["size"])
+		}
+		metadata, _ := body["metadata"].(map[string]any)
+		params, _ := metadata["parameters"].(map[string]any)
+		if params == nil || params["resolution"] != "720P" {
+			t.Fatalf("%s: wan3 分辨率必须落在 metadata.parameters.resolution（utoken 只读这里），got %v", ratio, metadata["parameters"])
+		}
+		if params["ratio"] != ratio {
+			t.Fatalf("%s: parameters.ratio = %v", ratio, params["ratio"])
+		}
+	}
+}
+
+func TestBuildMediaUpstreamBodyNormalizesWan3Resolution(t *testing.T) {
+	cases := []struct {
+		name       string
+		options    map[string]any
+		wantTier   string
+		wantTopRes string
+	}{
+		{"缺省兜底", map[string]any{"aspect_ratio": "16:9"}, "720P", "720P"},
+		{"显式 1080p", map[string]any{"resolution": "1080p"}, "1080P", "1080P"},
+		{"大写带 P", map[string]any{"resolution": "480P"}, "480P", "480P"},
+		{"数字档", map[string]any{"resolution": "1080"}, "1080P", "1080P"},
+		{"像素尺寸", map[string]any{"size": "1024x1024"}, "720P", "720P"},
+		{"4K 降档", map[string]any{"resolution": "4k"}, "1080P", "1080P"},
+	}
+	for _, tc := range cases {
+		_, body, is4K := buildMediaUpstreamBody(mediaSubmitRequest{
+			MediaType: "video",
+			Model:     "wan3.0-video",
+			Options:   tc.options,
+			Input: struct {
+				Prompt     string                 `json:"prompt"`
+				References []mediaSubmitReference `json:"references"`
+			}{Prompt: "p"},
+		})
+		if is4K {
+			t.Fatalf("%s: wan3 不应走 4K Key 规格", tc.name)
+		}
+		if body["resolution"] != tc.wantTopRes {
+			t.Fatalf("%s: top-level resolution = %v, want %v", tc.name, body["resolution"], tc.wantTopRes)
+		}
+		if _, exists := body["size"]; exists {
+			t.Fatalf("%s: wan3 不能带 size, got %v", tc.name, body["size"])
+		}
+		metadata, _ := body["metadata"].(map[string]any)
+		params, _ := metadata["parameters"].(map[string]any)
+		if params == nil || params["resolution"] != tc.wantTier {
+			t.Fatalf("%s: parameters.resolution = %v, want %v", tc.name, metadata["parameters"], tc.wantTier)
+		}
+	}
+}
+
+// 非 wan3 渠道保持原口径：kling/hailuo 等仍按画幅反推像素尺寸。
+func TestBuildMediaUpstreamBodyKeepsDerivedSizeForNonWan3(t *testing.T) {
+	_, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+		MediaType: "video",
+		Model:     "kling-video-v3",
+		Options:   map[string]any{"aspect_ratio": "1:1"},
+		Input: struct {
+			Prompt     string                 `json:"prompt"`
+			References []mediaSubmitReference `json:"references"`
+		}{Prompt: "p"},
+	})
+	if body["size"] != "1024x1024" {
+		t.Fatalf("kling 仍需要 size 反推画幅，got %v", body["size"])
+	}
+}
+
+// 提交阶段被 4xx 拒掉后，补查必须回放原始原因，而不是「查不到这个编号的提交记录」。
+func TestMediaSubmitRejectionIsReplayableOnQuery(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"unsupported_resolution","message":"wan3.0 仅支持 480P/720P/1080P 分辨率: 1024x1024"}}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	submit := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+		`{"task_ref":"ref-400","media_type":"video","model":"wan3.0-video","options":{"aspect_ratio":"1:1"},"input":{"prompt":"p"}}`))
+	submit.Header.Set("Content-Type", "application/json")
+	submitRec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(submitRec, submit)
+	utoken.Close()
+
+	if submitRec.Code != http.StatusBadRequest {
+		t.Fatalf("submit status = %d, want 400", submitRec.Code)
+	}
+
+	query := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-400?media_type=video", nil)
+	query.SetPathValue("task_ref", "ref-400")
+	queryRec := httptest.NewRecorder()
+	b.handleMediaTaskQuery(queryRec, query)
+
+	if queryRec.Code != http.StatusBadRequest {
+		t.Fatalf("query status = %d, want 400（回放提交时的确定性拒绝）", queryRec.Code)
+	}
+	if !strings.Contains(queryRec.Body.String(), "仅支持 480P/720P/1080P") {
+		t.Fatalf("查询未回放真实原因: %s", queryRec.Body.String())
+	}
+}
+
+// 5xx 不代表上游拒单，不能进终态缓存，否则同 task_ref 重发会被永久短路。
+func TestMediaSubmitServerErrorIsNotCached(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"internal"}}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	submit := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+		`{"task_ref":"ref-500","media_type":"video","model":"wan3.0-video","input":{"prompt":"p"}}`))
+	submit.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(rec, submit)
+
+	if _, ok := b.lookupMediaResult("ref-500", true); ok {
+		t.Fatalf("5xx 不应写入 task_ref 终态缓存")
+	}
+}
+
+// 升级后保留的旧画布节点会把图片尺寸当画幅带过来，wan3 必须归一成比例写法。
+func TestBuildMediaUpstreamBodyNormalizesWan3PixelRatio(t *testing.T) {
+	cases := []struct{ ratio, want string }{
+		{"1024x1024", "1:1"},
+		{"1792x1024", "16:9"},
+		{"1024x1792", "9:16"},
+		{"16:9", "16:9"},
+	}
+	for _, tc := range cases {
+		_, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+			MediaType: "video",
+			Model:     "wan3.0-video",
+			Options:   map[string]any{"aspect_ratio": tc.ratio},
+			Input: struct {
+				Prompt     string                 `json:"prompt"`
+				References []mediaSubmitReference `json:"references"`
+			}{Prompt: "p"},
+		})
+		if body["aspect_ratio"] != tc.want {
+			t.Fatalf("%s: aspect_ratio = %v, want %s", tc.ratio, body["aspect_ratio"], tc.want)
+		}
+		metadata, _ := body["metadata"].(map[string]any)
+		params, _ := metadata["parameters"].(map[string]any)
+		if params == nil || params["ratio"] != tc.want {
+			t.Fatalf("%s: parameters.ratio = %v, want %s", tc.ratio, metadata["parameters"], tc.want)
+		}
 	}
 }

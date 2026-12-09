@@ -14,10 +14,11 @@ import (
 
 func TestHandleMediaTaskSubmitVideoNormalizesNumericSecondsToString(t *testing.T) {
 	var seen struct {
-		Model   string `json:"model"`
-		Prompt  string `json:"prompt"`
-		Seconds string `json:"seconds"`
-		Size    string `json:"size"`
+		Model      string `json:"model"`
+		Prompt     string `json:"prompt"`
+		Seconds    string `json:"seconds"`
+		Size       string `json:"size"`
+		Resolution string `json:"resolution"`
 	}
 
 	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,8 +47,13 @@ func TestHandleMediaTaskSubmitVideoNormalizesNumericSecondsToString(t *testing.T
 	if seen.Seconds != "5" {
 		t.Fatalf("seconds = %q, want %q", seen.Seconds, "5")
 	}
-	if seen.Size != "1:1" {
-		t.Fatalf("size = %q, want %q", seen.Size, "1:1")
+	// wan3 只认 480P/720P/1080P：old node 里存成 size 的画幅写法（如 1:1）
+	// 不能被当成像素尺寸透给 utoken，否则提交前就会被 400 拒掉。
+	if seen.Size != "" {
+		t.Fatalf("wan3 请求不应携带 size，got %q", seen.Size)
+	}
+	if seen.Resolution != "720P" {
+		t.Fatalf("wan3 分辨率档 = %q, want %q", seen.Resolution, "720P")
 	}
 }
 

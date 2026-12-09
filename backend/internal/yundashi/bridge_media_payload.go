@@ -95,6 +95,34 @@ func orderVideoFrameImages(refs []mediaSubmitReference) ([]string, string) {
 	return rest, ""
 }
 
+// normalizeWan3AspectRatio 把旧画布节点里存成像素尺寸的画幅
+// （1024x1024 / 1792x1024 / 1024x1792）归一成 wan3 接受的 1:1 / 16:9 / 9:16。
+// 1.0.0 的图片尺寸字段与视频画幅字段共用同一个 config.size，
+// 升级后老节点会把 "1024x1024" 原样带进 aspect_ratio。
+func normalizeWan3AspectRatio(ratio string) string {
+	value := strings.TrimSpace(ratio)
+	if value == "" || !strings.ContainsAny(value, "xX*") {
+		return value
+	}
+	parts := strings.FieldsFunc(value, func(r rune) bool { return r == 'x' || r == 'X' || r == '*' })
+	if len(parts) != 2 {
+		return ""
+	}
+	width, widthErr := strconv.Atoi(strings.TrimSpace(parts[0]))
+	height, heightErr := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if widthErr != nil || heightErr != nil || width <= 0 || height <= 0 {
+		return ""
+	}
+	switch {
+	case width == height:
+		return "1:1"
+	case width > height:
+		return "16:9"
+	default:
+		return "9:16"
+	}
+}
+
 // normalizeVideoResolutionTier 与 utoken 的 4K 口径对齐：只有 "4k" 才触发 4K Key，
 // 同时把 2160/3840x2160 这类等价写法归一成 "4k"，避免桥接层与 utoken 判定不一致
 // 而被「当前密钥仅允许 4K 视频请求」拒掉。
@@ -123,6 +151,39 @@ func sizeForAspectRatio(ratio string) string {
 	return ""
 }
 
+// isWan3VideoModel 判断 wan3 系列：utoken 的 ali 适配器只接受
+// 480P/720P/1080P 分辨率档，任何像素尺寸（含 1:1 派生出的 1024x1024）
+// 都会在提交前被「wan3.0 仅支持 480P/720P/1080P 分辨率」直接 400 拒掉。
+func isWan3VideoModel(model string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "wan3")
+}
+
+// normalizeWan3ResolutionTier 把任意写法（480p / 1080P / 1080 / 空值 /
+// 1024x1024 这类像素尺寸 / 4k）归一成 utoken 校验通过的大写档位。
+// 上游只认大写 "480P"/"720P"/"1080P"（见 ark_content.go 的严格比较），
+// 因此这里必须返回大写。
+func normalizeWan3ResolutionTier(options map[string]any) string {
+	raw := mediaStringOption(options, "resolution")
+	if raw == "" {
+		raw = mediaStringOption(options, "vquality")
+	}
+	value := strings.ToLower(strings.TrimSpace(raw))
+	// 4K 在 wan3 上没有对应档位：降到最高可用的 1080P，而不是把非法写法透给上游。
+	if value == "4k" || strings.Contains(value, "2160") || strings.HasPrefix(value, "3840x") || strings.HasPrefix(value, "3840*") {
+		return "1080P"
+	}
+	switch strings.TrimSuffix(value, "p") {
+	case "480":
+		return "480P"
+	case "720":
+		return "720P"
+	case "1080":
+		return "1080P"
+	}
+	// 空值、像素尺寸（1024x1024）、未知档位统一按能力配置的默认 720P 兜底。
+	return "720P"
+}
+
 func mediaStringOption(options map[string]any, key string) string {
 	if raw, ok := options[key]; ok {
 		if value, ok := normalizeDecimalString(raw); ok {
@@ -137,7 +198,7 @@ func mediaStringOption(options map[string]any, key string) string {
 
 // buildVideoMetadata 把用户选项同时写进 metadata：utoken 的选路/计费读顶层，
 // 而真正发给上游的请求体只从 metadata 取（见 doubao convertToRequestPayload）。
-func buildVideoMetadata(options map[string]any, mode, resolution, seconds string, videos, audios []string) map[string]any {
+func buildVideoMetadata(options map[string]any, mode, resolution, seconds string, videos, audios []string, model string) map[string]any {
 	metadata := make(map[string]any, len(options)+8)
 	for key, value := range options {
 		metadata[key] = value
@@ -152,13 +213,26 @@ func buildVideoMetadata(options map[string]any, mode, resolution, seconds string
 	if ratio == "" {
 		ratio = mediaStringOption(options, "ratio")
 	}
+	wan3 := isWan3VideoModel(model)
+	params, _ := metadata["parameters"].(map[string]any)
+	if params == nil {
+		params = map[string]any{}
+	}
 	if ratio != "" {
 		metadata["ratio"] = ratio
 		metadata["aspect_ratio"] = ratio
 		// ali 的 wan3 只从 parameters.ratio 读取画幅。
-		if _, exists := metadata["parameters"]; !exists {
-			metadata["parameters"] = map[string]any{"ratio": ratio}
-		}
+		params["ratio"] = ratio
+	}
+	if wan3 && resolution != "" {
+		// utoken 的 ali 适配器把 metadata 反序列化进 AliVideoRequest，
+		// 分辨率档必须落在 parameters.resolution 才会被提交前校验读到；
+		// 同时清掉像素尺寸，否则 normalizeWan3Input 会拿它去 sizeToResolution 报错。
+		params["resolution"] = resolution
+		delete(params, "size")
+	}
+	if len(params) > 0 {
+		metadata["parameters"] = params
 	}
 	if seconds != "" {
 		metadata["seconds"] = seconds
@@ -166,7 +240,7 @@ func buildVideoMetadata(options map[string]any, mode, resolution, seconds string
 			metadata["duration"] = value
 		}
 	}
-	if size := mediaStringOption(options, "size"); size != "" {
+	if size := mediaStringOption(options, "size"); size != "" && !wan3 {
 		metadata["size"] = size
 	}
 	if len(videos) > 0 {
@@ -216,7 +290,24 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 			body["image"] = orderedImages[0]
 			body["images"] = orderedImages
 		}
+		wan3 := isWan3VideoModel(req.Model)
 		resolution := normalizeVideoResolutionTier(mediaStringOption(options, "resolution"))
+		if wan3 {
+			// 旧画布节点把图片尺寸共用给视频画幅，升级后会带出 "1024x1024"；
+			// wan3 只认比例写法，这里先归一，避免把像素串当画幅透给上游。
+			if raw := mediaStringOption(options, "aspect_ratio"); raw != "" {
+				normalized := normalizeWan3AspectRatio(raw)
+				options["aspect_ratio"] = normalized
+				if normalized != "" {
+					body["aspect_ratio"] = normalized
+				} else {
+					delete(body, "aspect_ratio")
+				}
+			}
+			// wan3 只认分辨率档：分辨率统一归一成大写 480P/720P/1080P，
+			// 空值、像素尺寸、4K 都在这里被收敛，不再透给上游触发 400。
+			resolution = normalizeWan3ResolutionTier(options)
+		}
 		if resolution != "" {
 			body["resolution"] = resolution
 		}
@@ -234,14 +325,25 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 				body["duration"] = value
 			}
 		}
-		if size := mediaStringOption(options, "size"); size != "" {
-			body["size"] = size
-		} else if ratio := mediaStringOption(options, "aspect_ratio"); ratio != "" {
-			if derived := sizeForAspectRatio(ratio); derived != "" {
-				body["size"] = derived
+		// wan3 不接受任何像素尺寸：1:1 画幅派生出的 1024x1024 曾直接撞
+		// utoken 的「仅支持 480P/720P/1080P」校验并 400 拒单。
+		// 其余渠道维持原行为（kling/hailuo 等仍按画幅反推 size）。
+		videoSize := mediaStringOption(options, "size")
+		if wan3 {
+			videoSize = ""
+		} else if videoSize == "" {
+			if ratio := mediaStringOption(options, "aspect_ratio"); ratio != "" {
+				videoSize = sizeForAspectRatio(ratio)
 			}
 		}
-		body["metadata"] = buildVideoMetadata(options, mode, resolution, seconds, videos, audios)
+		if videoSize != "" {
+			body["size"] = videoSize
+		} else {
+			// options 已整体平铺进 body，这里必须显式清掉，否则旧节点残留的
+			// size=1024x1024 会继续出现在 wan3 请求体里。
+			delete(body, "size")
+		}
+		body["metadata"] = buildVideoMetadata(options, mode, resolution, seconds, videos, audios, req.Model)
 		return "/v1/videos", body, resolution == "4k"
 
 	default:

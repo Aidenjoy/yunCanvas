@@ -363,13 +363,13 @@ func (b *Bridge) mediaSubmitFailure(req mediaSubmitRequest, resp *http.Response,
 		if code == "" {
 			code, _ = mediaStatusMessage(resp.StatusCode)
 		}
-		return jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message)
+		return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message))
 	case http.StatusTooManyRequests:
 		if explicit {
 			if code == "" {
 				code = "rate_limit_rejected"
 			}
-			return jsonMediaResult(http.StatusBadRequest, code, mediaErrorCategory(resp.StatusCode), message)
+			return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(http.StatusBadRequest, code, mediaErrorCategory(resp.StatusCode), message))
 		}
 	}
 	if resp.StatusCode >= 500 && isUpstreamRequestValidationFailure(body) {
@@ -377,13 +377,42 @@ func (b *Bridge) mediaSubmitFailure(req mediaSubmitRequest, resp *http.Response,
 		if upstreamCode == "" {
 			upstreamCode = "upstream_invalid_request"
 		}
-		return jsonMediaResult(http.StatusBadRequest, upstreamCode, "upstream", upstreamMessage)
+		return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(http.StatusBadRequest, upstreamCode, "upstream", upstreamMessage))
 	}
 	if len(body) == 0 {
 		code, message = mediaStatusMessage(resp.StatusCode)
-		return jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message)
+		return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message))
 	}
-	return mediaResult{StatusCode: resp.StatusCode, Body: body}
+	return b.rememberMediaSubmitRejection(req.TaskRef, mediaResult{StatusCode: resp.StatusCode, Body: body})
+}
+
+// rememberMediaSubmitRejection 把确定性拒单按 task_ref 记进终态缓存。
+//
+// 没有这条记录时，提交阶段被 4xx 拒掉的任务在后续「查询上游状态」里既没有
+// binding 也没有结果缓存，会被当成「查不到这个编号的提交记录」，把真实的
+// 参数错误（例如 wan3.0 分辨率）掩盖成一句误导性的 404；自动取回也会因为
+// 分类不到终态而反复重扫。写入后查询直接回放原始 4xx，桌面端据此判成
+// 确定性拒绝并停止轮询。5xx 不写缓存：它不代表上游拒绝，同 task_ref 重发
+// 仍应重新提交。
+func (b *Bridge) rememberMediaSubmitRejection(taskRef string, result mediaResult) mediaResult {
+	if isCacheableMediaSubmitRejection(result.StatusCode) {
+		b.storeMediaResult(taskRef, result, true)
+	}
+	return result
+}
+
+func isCacheableMediaSubmitRejection(status int) bool {
+	switch status {
+	case http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusPaymentRequired,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusMethodNotAllowed,
+		http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
 }
 
 func extractImageOutputs(parsed map[string]any) []map[string]any {
