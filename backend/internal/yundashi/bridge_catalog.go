@@ -111,7 +111,7 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 			"email":        "",
 		},
 		"token_id":       sess.UserID,
-		"key_name":       "云大师画布",
+		"key_name":       productLabel(),
 		"balance_cny":    balCNY,
 		"quota":          quota,
 		"quota_per_unit": 500000,
@@ -274,7 +274,7 @@ func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
 
 	token := b.desktopToken()
 	if token == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "未登录云大师账号"})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": loginRequiredMessage()})
 		return
 	}
 	if amount < 1 {

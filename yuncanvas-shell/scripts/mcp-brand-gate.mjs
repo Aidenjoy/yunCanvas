@@ -53,6 +53,19 @@ const GATE_EXEMPT = [
   'internal/beeftv',
   'X-BeefTV',
   'X-Beeftv',
+  // ---- 白牌分支（uyaogui）额外豁免 ----
+  // 共用同一套 utoken 后端：这是合法服务域名，不是品牌泄露。
+  'token.yundashi.com',
+  // Go 包路径（-trimpath 后仍是 module 路径）：内部实现名，不对用户可见。
+  'infinite-canvas/backend/internal/yundashi',
+  // 运行时管线变量名与契约文件名：内部标识，改掉会破坏读写。
+  'YUNCANVAS_RUNTIME_CONFIG',
+  'YUNCANVAS_APP_VERSION',
+  'YUNCANVAS_UPDATE_RELEASE_TYPE',
+  'YUNCANVAS_UPDATE_FEED_URL',
+  'yuncanvas-runtime.json',
+  'yuncanvas-shell',
+  '__YUNCANVAS_BRAND__',
 ]
 
 const GATE_DIR = join(REPO_ROOT, 'yuncanvas-shell', '.yuncanvas-build', 'mcp-gate')
@@ -76,14 +89,24 @@ function maskBrand(text) {
   return out
 }
 
+// 白牌分支：同时拦上游 BeefTV 与「云大师 / Yundashi / yuncanvas」两套品牌名。
+// 豁免项（共用后端域名、Go 包路径、内部变量名）先挖空，避免误拦。
+const BRAND_PATTERNS = [
+  /(?<![A-Za-z0-9_])beeftv(?![A-Za-z0-9_])/giu,
+  /(?<![A-Za-z0-9_])yundashi(?![A-Za-z0-9_])/giu,
+  /(?<![A-Za-z0-9_])yuncanvas(?![A-Za-z0-9_])/giu,
+  /云大师/gu,
+]
+
 function findBrandHits(text) {
   const hits = []
-  const pattern = /(?<![A-Za-z0-9_])beeftv(?![A-Za-z0-9_])/giu
   const masked = maskBrand(text)
-  let match
-  while ((match = pattern.exec(masked)) !== null) {
-    hits.push(masked.slice(Math.max(0, match.index - 40), match.index + 40).replace(/\s+/gu, ' '))
-    if (hits.length >= 6) break
+  for (const pattern of BRAND_PATTERNS) {
+    let match
+    while ((match = pattern.exec(masked)) !== null) {
+      hits.push(masked.slice(Math.max(0, match.index - 40), match.index + 40).replace(/\s+/gu, ' '))
+      if (hits.length >= 6) return hits
+    }
   }
   return hits
 }
@@ -434,10 +457,28 @@ async function main() {
     runs.push(await runCase('旧前缀 DATA_DIR（回退）', { ...baseEnv, BEEFTV_DATA_DIR: scene.dataDir }))
 
     const binaryHint = readFileSync(cliPath).toString('latin1')
+    const binaryUtf8 = readFileSync(cliPath).toString('utf8')
+    const binaryUtf16 = readFileSync(cliPath).toString('utf16le')
+    // -trimpath 生效后，CLI 里不应再出现本机仓库目录名（白牌场景该目录名本身就带另一套品牌）。
+    const repoDirName = REPO_ROOT.split(/[\\/]/u).filter(Boolean).pop() ?? ''
+    const parentDirName = REPO_ROOT.split(/[\\/]/u).filter(Boolean).slice(-2, -1)[0] ?? ''
     const binaryChecks = [
       { ok: !binaryHint.includes('beeftv.discover'), label: '二进制不含 beeftv.discover' },
       { ok: !binaryHint.includes('beeftv.call'), label: '二进制不含 beeftv.call' },
       { ok: !binaryHint.includes('BeefTV 画布工作方法'), label: '二进制不含上游技能正文' },
+      // 白牌分支：另一套品牌名同样不能编进 CLI
+      { ok: !binaryUtf8.includes('云大师'), label: '二进制不含「云大师」' },
+      { ok: !binaryUtf8.includes('YundashiCanvas'), label: '二进制不含 YundashiCanvas' },
+      { ok: !binaryUtf8.includes('yundashi-canvas'), label: '二进制不含 yundashi-canvas' },
+      // 路径泄露：-trimpath 后仍带本机源码目录说明编译参数丢了。
+      {
+        ok: !(repoDirName && (binaryUtf8.includes(repoDirName) || binaryUtf16.includes(repoDirName))),
+        label: `二进制不含本机源码路径（${repoDirName || 'n/a'}）`,
+      },
+      {
+        ok: !(parentDirName && (binaryUtf8.includes(parentDirName) || binaryUtf16.includes(parentDirName))),
+        label: `二进制不含上级目录名（${parentDirName || 'n/a'}）`,
+      },
     ]
 
     const ok = runs.every((run) => run.ok) && binaryChecks.every((check) => check.ok)

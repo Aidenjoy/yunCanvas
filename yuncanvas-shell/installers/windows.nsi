@@ -1,18 +1,33 @@
 ﻿Unicode true
 !include "MUI2.nsh"
+
+# ---- 品牌参数（由 yuncanvas-shell/scripts/package-win-installer.mjs 按 profile 传入）----
+# 默认值与云大师画布一致，未传参时行为不变。
+!ifndef PRODUCT_NAME
+  !define PRODUCT_NAME "云大师画布"
+!endif
+!ifndef ARTIFACT_PREFIX
+  !define ARTIFACT_PREFIX "YundashiCanvas"
+!endif
+!ifndef APP_SCHEME
+  !define APP_SCHEME "yundashi-canvas"
+!endif
+!ifndef APP_EXE
+  !define APP_EXE "${ARTIFACT_PREFIX}.exe"
+!endif
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
 !include "TextFunc.nsh"
 !include "FileFunc.nsh"
 ${StrStr}
 ${UnStrStr}
-Name "云大师画布"
+Name "${PRODUCT_NAME}"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-InstallDir "$LOCALAPPDATA\Programs\YundashiCanvas"
+InstallDir "$LOCALAPPDATA\Programs\${ARTIFACT_PREFIX}"
 # Upgrades default to the previous location; the user can still choose another folder.
-InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "InstallLocation"
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "InstallLocation"
 Var BackupDir
 Var CleanDir
 Var InstallParent
@@ -28,50 +43,50 @@ Var MoveError
 Var MoveAttempt
 Var OldMoved
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "云大师画布"
+VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "云大师画布 Setup"
-VIAddVersionKey "LegalCopyright" "云大师画布"
+VIAddVersionKey "FileDescription" "${PRODUCT_NAME} Setup"
+VIAddVersionKey "LegalCopyright" "${PRODUCT_NAME}"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryPageLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\YundashiCanvas.exe"
-!define MUI_FINISHPAGE_RUN_FUNCTION LaunchInstalled云大师画布
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchInstalledApp
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-LangString 云大师画布_DIR_FOREIGN ${LANG_ENGLISH} "This folder already holds other files and is not a 云大师画布 installation. Choose an empty folder or the current 云大师画布 location."
-LangString 云大师画布_DIR_FOREIGN ${LANG_SIMPCHINESE} "这个文件夹里已有其他文件，不是 云大师画布 安装位置。请选择一个空文件夹，或当前的 云大师画布 安装位置。"
-LangString 云大师画布_DIR_WRITE ${LANG_ENGLISH} "云大师画布 cannot write here. Administrator rights are required, so choose another folder."
-LangString 云大师画布_DIR_WRITE ${LANG_SIMPCHINESE} "需要管理员权限，请选择其他文件夹。"
-LangString 云大师画布_BUSY ${LANG_ENGLISH} "Another 云大师画布 installer or uninstaller is running. Close it and try again."
-LangString 云大师画布_BUSY ${LANG_SIMPCHINESE} "另一个 云大师画布 安装或卸载程序正在运行。请先关闭它，再试一次。"
-LangString 云大师画布_CLOSE ${LANG_ENGLISH} "Please close 云大师画布 and its CLI, then choose Retry."
-LangString 云大师画布_CLOSE ${LANG_SIMPCHINESE} "请退出 云大师画布 及其命令行程序，然后点击“重试”。"
-LangString 云大师画布_RETRY ${LANG_ENGLISH} "Windows could not move this application folder (error $MoveError):$\r$\n$MoveFrom$\r$\n$\r$\nClose programs or terminal windows using it, then choose Retry. Cancel stops this installation.$\r$\nLog: $InstallLog"
-LangString 云大师画布_RETRY ${LANG_SIMPCHINESE} "Windows 无法移动以下程序文件夹（错误 $MoveError）：$\r$\n$MoveFrom$\r$\n$\r$\n请关闭正在使用它的程序或终端窗口，然后点击“重试”。点击“取消”将停止安装。$\r$\n安装日志：$InstallLog"
-LangString 云大师画布_PRESERVED ${LANG_ENGLISH} "Installation stopped. The previous application is still at $INSTDIR. Your projects are preserved.$\r$\nLog: $InstallLog"
-LangString 云大师画布_PRESERVED ${LANG_SIMPCHINESE} "安装已停止，原程序仍保留在 $INSTDIR，项目不会被删除。$\r$\n安装日志：$InstallLog"
-LangString 云大师画布_STOPPED ${LANG_ENGLISH} "Installation stopped. Your projects are preserved.$\r$\nLog: $InstallLog"
-LangString 云大师画布_STOPPED ${LANG_SIMPCHINESE} "安装已停止，项目不会被删除。$\r$\n安装日志：$InstallLog"
-LangString 云大师画布_RESTORE_FAILED ${LANG_ENGLISH} "Windows could not restore the previous application. It is preserved at:$\r$\n$BackupDir$\r$\nDo not delete this folder. Contact support with this log:$\r$\n$InstallLog"
-LangString 云大师画布_RESTORE_FAILED ${LANG_SIMPCHINESE} "Windows 未能恢复原程序，原文件保留在：$\r$\n$BackupDir$\r$\n请不要删除此文件夹，并将安装日志发给客服：$\r$\n$InstallLog"
+LangString BRAND_DIR_FOREIGN ${LANG_ENGLISH} "This folder already holds other files and is not a ${PRODUCT_NAME} installation. Choose an empty folder or the current ${PRODUCT_NAME} location."
+LangString BRAND_DIR_FOREIGN ${LANG_SIMPCHINESE} "这个文件夹里已有其他文件，不是 ${PRODUCT_NAME} 安装位置。请选择一个空文件夹，或当前的 ${PRODUCT_NAME} 安装位置。"
+LangString BRAND_DIR_WRITE ${LANG_ENGLISH} "${PRODUCT_NAME} cannot write here. Administrator rights are required, so choose another folder."
+LangString BRAND_DIR_WRITE ${LANG_SIMPCHINESE} "需要管理员权限，请选择其他文件夹。"
+LangString BRAND_BUSY ${LANG_ENGLISH} "Another ${PRODUCT_NAME} installer or uninstaller is running. Close it and try again."
+LangString BRAND_BUSY ${LANG_SIMPCHINESE} "另一个 ${PRODUCT_NAME} 安装或卸载程序正在运行。请先关闭它，再试一次。"
+LangString BRAND_CLOSE ${LANG_ENGLISH} "Please close ${PRODUCT_NAME} and its CLI, then choose Retry."
+LangString BRAND_CLOSE ${LANG_SIMPCHINESE} "请退出 ${PRODUCT_NAME} 及其命令行程序，然后点击“重试”。"
+LangString BRAND_RETRY ${LANG_ENGLISH} "Windows could not move this application folder (error $MoveError):$\r$\n$MoveFrom$\r$\n$\r$\nClose programs or terminal windows using it, then choose Retry. Cancel stops this installation.$\r$\nLog: $InstallLog"
+LangString BRAND_RETRY ${LANG_SIMPCHINESE} "Windows 无法移动以下程序文件夹（错误 $MoveError）：$\r$\n$MoveFrom$\r$\n$\r$\n请关闭正在使用它的程序或终端窗口，然后点击“重试”。点击“取消”将停止安装。$\r$\n安装日志：$InstallLog"
+LangString BRAND_PRESERVED ${LANG_ENGLISH} "Installation stopped. The previous application is still at $INSTDIR. Your projects are preserved.$\r$\nLog: $InstallLog"
+LangString BRAND_PRESERVED ${LANG_SIMPCHINESE} "安装已停止，原程序仍保留在 $INSTDIR，项目不会被删除。$\r$\n安装日志：$InstallLog"
+LangString BRAND_STOPPED ${LANG_ENGLISH} "Installation stopped. Your projects are preserved.$\r$\nLog: $InstallLog"
+LangString BRAND_STOPPED ${LANG_SIMPCHINESE} "安装已停止，项目不会被删除。$\r$\n安装日志：$InstallLog"
+LangString BRAND_RESTORE_FAILED ${LANG_ENGLISH} "Windows could not restore the previous application. It is preserved at:$\r$\n$BackupDir$\r$\nDo not delete this folder. Contact support with this log:$\r$\n$InstallLog"
+LangString BRAND_RESTORE_FAILED ${LANG_SIMPCHINESE} "Windows 未能恢复原程序，原文件保留在：$\r$\n$BackupDir$\r$\n请不要删除此文件夹，并将安装日志发给客服：$\r$\n$InstallLog"
 
 # Keep the handle until process exit. Installation and uninstallation must not
 # race while moving folders or updating the per-user registration.
 !macro InstallerLock PREFIX
 Function ${PREFIX}AcquireInstallerLock
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\YundashiCanvas.Installation") p .r0 ?e'
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${ARTIFACT_PREFIX}.Installation") p .r0 ?e'
   Pop $1
   StrCpy $InstallerMutex $0
   ${If} $0 == 0
   ${OrIf} $1 == 183
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(云大师画布_BUSY)" /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(BRAND_BUSY)" /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
@@ -113,19 +128,19 @@ Function MoveInstallFolder
       Goto move_attempt
     ${EndIf}
   ${EndIf}
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(云大师画布_RETRY)" /SD IDCANCEL IDRETRY move_retry
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BRAND_RETRY)" /SD IDCANCEL IDRETRY move_retry
   StrCpy $0 0
 FunctionEnd
 
-# Appends a dedicated 云大师画布 subfolder to the chosen location (including drive
+# Appends a dedicated ${PRODUCT_NAME} subfolder to the chosen location (including drive
 # roots like D:\ or E:\), then validates that final folder. Choosing E:\ or
-# D:\Apps therefore installs to E:\云大师画布 or D:\Apps\云大师画布 and never mixes the
+# D:\Apps therefore installs to E:\${PRODUCT_NAME} or D:\Apps\${PRODUCT_NAME} and never mixes the
 # payload with the user's other files. Sets $0 to 0 when valid, or 2 (foreign
 # folder), 3 (not writable).
 Function PrepareInstallDir
   StrCpy $0 0
   ${If} $INSTDIR == ""
-    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\YundashiCanvas"
+    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${ARTIFACT_PREFIX}"
   ${EndIf}
   # Drop trailing separators so the last component is a real name.
   StrCpy $1 "$INSTDIR"
@@ -141,19 +156,19 @@ Function PrepareInstallDir
     ${EndIf}
   ${GetRoot} "$1" $2
   ${If} $2 == "$1"
-    StrCpy $1 "$1\YundashiCanvas"
+    StrCpy $1 "$1\${ARTIFACT_PREFIX}"
   ${Else}
     ${GetFileName} "$1" $2
-    ${If} $2 != "YundashiCanvas"
-      StrCpy $1 "$1\YundashiCanvas"
+    ${If} $2 != "${ARTIFACT_PREFIX}"
+      StrCpy $1 "$1\${ARTIFACT_PREFIX}"
     ${EndIf}
   ${EndIf}
-  # An existing final folder is only reused when it is a previous 云大师画布
-  # install (or portable 云大师画布 directory) or empty.
+  # An existing final folder is only reused when it is a previous ${PRODUCT_NAME}
+  # install (or portable ${PRODUCT_NAME} directory) or empty.
   StrCpy $5 ""
   ${If} ${FileExists} "$1\*.*"
     ${IfNot} ${FileExists} "$1\.installed-root-files.txt"
-    ${AndIfNot} ${FileExists} "$1\YundashiCanvas.exe"
+    ${AndIfNot} ${FileExists} "$1\${APP_EXE}"
       StrCpy $3 ""
       FindFirst $2 $4 "$1\*"
       PrepareInstallDir_scan:
@@ -182,12 +197,12 @@ Function PrepareInstallDir
   # administrator-only folders must be rejected before anything is written.
   ClearErrors
   CreateDirectory "$1"
-  FileOpen $2 "$1\.云大师画布-write-test" w
+  FileOpen $2 "$1\.${PRODUCT_NAME}-write-test" w
   ${If} ${Errors}
     StrCpy $0 3
   ${Else}
     FileClose $2
-    Delete "$1\.云大师画布-write-test"
+    Delete "$1\.${PRODUCT_NAME}-write-test"
   ${EndIf}
   # Leave no empty folder behind if the user goes back and picks another one.
   ${If} $5 == "created"
@@ -200,9 +215,9 @@ FunctionEnd
 
 Function ShowInstallDirError
   ${If} $0 == 2
-    MessageBox MB_OK|MB_ICONSTOP "$(云大师画布_DIR_FOREIGN)" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "$(BRAND_DIR_FOREIGN)" /SD IDOK
   ${ElseIf} $0 == 3
-    MessageBox MB_OK|MB_ICONSTOP "$(云大师画布_DIR_WRITE)" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "$(BRAND_DIR_WRITE)" /SD IDOK
   ${EndIf}
 FunctionEnd
 
@@ -214,15 +229,15 @@ Function DirectoryPageLeave
   ${EndIf}
 FunctionEnd
 
-Function LaunchInstalled云大师画布
+Function LaunchInstalledApp
   # When the user ran Setup as Administrator (e.g. custom drive folder), launch via
-  # Explorer's shell token so %APPDATA%\YundashiCanvas.exe is not created with elevated ACLs.
+  # Explorer's shell token so %APPDATA%\${APP_EXE} is not created with elevated ACLs.
   System::Call 'shell32::IsUserAnAdmin() i .r0'
   ${If} $0 != 0
   ${AndIf} ${FileExists} "$WINDIR\explorer.exe"
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\YundashiCanvas.exe"'
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP_EXE}"'
   ${Else}
-    Exec '"$INSTDIR\YundashiCanvas.exe"'
+    Exec '"$INSTDIR\${APP_EXE}"'
   ${EndIf}
 FunctionEnd
 
@@ -231,31 +246,31 @@ Function ${PREFIX}RequireClosed
   retry_closed_${PREFIX}:
   StrCpy $3 0
   check_closed_${PREFIX}:
-  nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq YundashiCanvas.exe" /NH'
+  nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq ${APP_EXE}" /NH'
   Pop $0
   Pop $1
 !if "${PREFIX}" == "un."
-  ${UnStrStr} $2 $1 "YundashiCanvas.exe"
+  ${UnStrStr} $2 $1 "${APP_EXE}"
 !else
-  ${StrStr} $2 $1 "YundashiCanvas.exe"
+  ${StrStr} $2 $1 "${APP_EXE}"
 !endif
   ${If} $2 == ""
 !if "${PREFIX}" == "un."
-    ${UnStrStr} $2 $1 "YundashiCanvas.exe"
+    ${UnStrStr} $2 $1 "${APP_EXE}"
 !else
-    ${StrStr} $2 $1 "YundashiCanvas.exe"
+    ${StrStr} $2 $1 "${APP_EXE}"
 !endif
   ${EndIf}
   ${If} $0 == 0
   ${AndIf} $2 == ""
     # Wait up to 5s for WebView2 child processes to flush IndexedDB and release lockfile;
-    # if still wedged after YundashiCanvas.exe exited, terminate only orphaned msedgewebview2.exe
-    # bound to %APPDATA%\YundashiCanvas.exe\EBWebView (covers elevated residuals before de-elevation).
-    ${If} ${FileExists} "$APPDATA\YundashiCanvas.exe\EBWebView\lockfile"
+    # if still wedged after ${APP_EXE} exited, terminate only orphaned msedgewebview2.exe
+    # bound to %APPDATA%\${APP_EXE}\EBWebView (covers elevated residuals before de-elevation).
+    ${If} ${FileExists} "$APPDATA\${APP_EXE}\EBWebView\lockfile"
       StrCpy $4 0
       wait_webview_${PREFIX}:
         ClearErrors
-        FileOpen $5 "$APPDATA\YundashiCanvas.exe\EBWebView\lockfile" a
+        FileOpen $5 "$APPDATA\${APP_EXE}\EBWebView\lockfile" a
         ${IfNot} ${Errors}
           FileClose $5
           Goto done_webview_${PREFIX}
@@ -267,7 +282,7 @@ Function ${PREFIX}RequireClosed
         ${EndIf}
       InitPluginsDir
       File "/oname=$PLUGINSDIR\reclaim-webview.ps1" "reclaim-webview.ps1"
-      nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\reclaim-webview.ps1" "$APPDATA\YundashiCanvas.exe\EBWebView"'
+      nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\reclaim-webview.ps1" "$APPDATA\${APP_EXE}\EBWebView"'
       Pop $5
 !if "${PREFIX}" == ""
       ${If} $5 != 0
@@ -286,9 +301,9 @@ Function ${PREFIX}RequireClosed
   ${EndIf}
   IntOp $3 $3 + 1
   ${If} $3 == 1
-    # Ask 云大师画布's main window to close cleanly first so SQLite and WebView2
+    # Ask ${PRODUCT_NAME}'s main window to close cleanly first so SQLite and WebView2
     # flush state before exiting.
-    nsExec::Exec '"$SYSDIR\taskkill.exe" /IM YundashiCanvas.exe'
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /IM ${APP_EXE}'
     Pop $0
     Sleep 500
     Goto check_closed_${PREFIX}
@@ -296,10 +311,10 @@ Function ${PREFIX}RequireClosed
     Sleep 500
     Goto check_closed_${PREFIX}
   ${ElseIf} $3 == 11
-    # Force-terminate any remaining 云大师画布 or CLI process tree.
-    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM YundashiCanvas.exe /T'
+    # Force-terminate any remaining ${PRODUCT_NAME} or CLI process tree.
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${APP_EXE} /T'
     Pop $0
-    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM YundashiCanvas.exe /T'
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${APP_EXE} /T'
     Pop $0
     Sleep 500
     Goto check_closed_${PREFIX}
@@ -307,7 +322,7 @@ Function ${PREFIX}RequireClosed
     Sleep 500
     Goto check_closed_${PREFIX}
   ${EndIf}
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(云大师画布_CLOSE)" /SD IDCANCEL IDRETRY retry_closed_${PREFIX}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BRAND_CLOSE)" /SD IDCANCEL IDRETRY retry_closed_${PREFIX}
   SetErrorLevel 2
   Abort
 FunctionEnd
@@ -347,7 +362,7 @@ Function ${PREFIX}RemovePayload
     done_${PREFIX}:
     FileClose $0
   ${EndIf}
-  Delete "$CleanDir\YundashiCanvas.exe"
+  Delete "$CleanDir\${APP_EXE}"
   Delete "$CleanDir\.installed-root-files.txt"
   Delete "$CleanDir\Uninstall.exe"
   RMDir /r "$CleanDir\agent-host"
@@ -364,13 +379,13 @@ Function .onInit
   SetShellVarContext current
   Call AcquireInstallerLock
   ClearErrors
-  CreateDirectory "$LOCALAPPDATA\YundashiCanvas\Installer"
-  GetTempFileName $InstallLog "$LOCALAPPDATA\YundashiCanvas\Installer"
+  CreateDirectory "$LOCALAPPDATA\${ARTIFACT_PREFIX}\Installer"
+  GetTempFileName $InstallLog "$LOCALAPPDATA\${ARTIFACT_PREFIX}\Installer"
   ${If} ${Errors}
     ClearErrors
     GetTempFileName $InstallLog "$TEMP"
     ${If} ${Errors}
-      MessageBox MB_OK|MB_ICONSTOP "$(云大师画布_DIR_WRITE)" /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "$(BRAND_DIR_WRITE)" /SD IDOK
       SetErrorLevel 1
       Abort
     ${EndIf}
@@ -380,7 +395,7 @@ Function .onInit
   StrCpy $InstallPhase "startup"
   StrCpy $LogLine 'version=${VERSION} destination="$INSTDIR"'
   Call WriteInstallLog
-  ReadRegStr $PreviousInstallDir HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "InstallLocation"
+  ReadRegStr $PreviousInstallDir HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "InstallLocation"
   Call RequireClosed
   # Interactive runs validate on the directory page; /D= needs the same checks here.
   ${If} ${Silent}
@@ -404,7 +419,7 @@ Function .onInstFailed
   Call WriteInstallLog
 FunctionEnd
 
-Section "云大师画布 (required)" SEC_APP
+Section "${PRODUCT_NAME} (required)" SEC_APP
   SectionIn RO
   Call RequireClosed
   StrCpy $InstallPhase "prepare"
@@ -431,7 +446,7 @@ Section "云大师画布 (required)" SEC_APP
   prepare_failed:
   StrCpy $LogLine 'could not prepare installation beside "$INSTDIR"'
   Call WriteInstallLog
-  MessageBox MB_OK|MB_ICONSTOP "$(云大师画布_STOPPED)" /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "$(BRAND_STOPPED)" /SD IDOK
   SetErrorLevel 1
   Abort
   backup_existing:
@@ -501,36 +516,36 @@ Section "云大师画布 (required)" SEC_APP
     ${If} $0 == 0
       # Preserve BOTH trees when rollback is blocked; never delete the only
       # working old application or obscure its exact recovery location.
-      MessageBox MB_OK|MB_ICONSTOP "$(云大师画布_RESTORE_FAILED)" /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "$(BRAND_RESTORE_FAILED)" /SD IDOK
       SetErrorLevel 1
       Abort
     ${EndIf}
   ${EndIf}
   install_failed:
   ${If} ${FileExists} "$INSTDIR\*.*"
-    MessageBox MB_OK|MB_ICONSTOP "$(云大师画布_PRESERVED)" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "$(BRAND_PRESERVED)" /SD IDOK
   ${Else}
-    MessageBox MB_OK|MB_ICONSTOP "$(云大师画布_STOPPED)" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "$(BRAND_STOPPED)" /SD IDOK
   ${EndIf}
   SetErrorLevel 1
   Abort
   install_registered:
   SetOutPath "$INSTDIR"
-  CreateDirectory "$SMPROGRAMS\云大师画布"
-  CreateShortcut "$SMPROGRAMS\云大师画布\云大师画布.lnk" "$INSTDIR\YundashiCanvas.exe"
-  CreateShortcut "$SMPROGRAMS\云大师画布\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\云大师画布.lnk" "$INSTDIR\YundashiCanvas.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "DisplayName" "云大师画布"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "DisplayIcon" "$INSTDIR\YundashiCanvas.exe"
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "NoModify" 1
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "NoRepair" 1
-  WriteRegStr HKCU "Software\Classes\yundashi-canvas" "" "URL:云大师画布 skill link"
-  WriteRegStr HKCU "Software\Classes\yundashi-canvas" "URL Protocol" ""
-  WriteRegStr HKCU "Software\Classes\yundashi-canvas\shell\open\command" "" '$\"$INSTDIR\YundashiCanvas.exe$\" $\"%1$\"'
+  CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
+  CreateShortcut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "DisplayName" "${PRODUCT_NAME}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "NoRepair" 1
+  WriteRegStr HKCU "Software\Classes\${APP_SCHEME}" "" "URL:${PRODUCT_NAME} skill link"
+  WriteRegStr HKCU "Software\Classes\${APP_SCHEME}" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\${APP_SCHEME}\shell\open\command" "" '$\"$INSTDIR\${APP_EXE}$\" $\"%1$\"'
   # A successful move replaces the registered install; remove only the old
   # installer's shipped payload. Unknown user files remain in that directory.
   ${If} $PreviousInstallDir != ""
@@ -562,16 +577,16 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   # A stale uninstaller copied from an older location must not unregister
   # or remove shortcuts for the current installation.
-  ReadRegStr $RegisteredInstallDir HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas" "InstallLocation"
+  ReadRegStr $RegisteredInstallDir HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}" "InstallLocation"
   ${If} $RegisteredInstallDir == $INSTDIR
-    ReadRegStr $0 HKCU "Software\Classes\yundashi-canvas\shell\open\command" ""
-    ${If} $0 == '$\"$INSTDIR\YundashiCanvas.exe$\" $\"%1$\"'
-      DeleteRegKey HKCU "Software\Classes\yundashi-canvas"
+    ReadRegStr $0 HKCU "Software\Classes\${APP_SCHEME}\shell\open\command" ""
+    ${If} $0 == '$\"$INSTDIR\${APP_EXE}$\" $\"%1$\"'
+      DeleteRegKey HKCU "Software\Classes\${APP_SCHEME}"
     ${EndIf}
-    Delete "$DESKTOP\云大师画布.lnk"
-    Delete "$SMPROGRAMS\云大师画布\云大师画布.lnk"
-    Delete "$SMPROGRAMS\云大师画布\Uninstall.lnk"
-    RMDir "$SMPROGRAMS\云大师画布"
-    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\YundashiCanvas"
+    Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+    Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+    Delete "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall.lnk"
+    RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ARTIFACT_PREFIX}"
   ${EndIf}
 SectionEnd

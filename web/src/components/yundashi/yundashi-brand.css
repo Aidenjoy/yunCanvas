@@ -4,3 +4,27 @@
 body .canvas-topbar-brand-mark {
     background: transparent;
 }
+
+/* 友药柜画布品牌主题色 #EC662A（Layer 1 覆写，不改上游 token 文件）。
+ * 用 html:root / html.dark 提高特异性，避免被上游 semantic-tokens.css 的
+ * :root / .dark 规则按加载顺序覆盖。 */
+html:root,
+html.dark {
+    --brand-accent: #ec662a;
+    --brand-accent-foreground: #ffffff;
+
+    --primary: #ec662a;
+    --primary-foreground: #ffffff;
+    --ring: #ec662a;
+
+    --sidebar-primary: #ec662a;
+    --sidebar-primary-foreground: #ffffff;
+
+    --btn-solid-bg: #ec662a;
+    --btn-solid-hover-bg: #d9591f;
+    --btn-solid-active-bg: #bf4e19;
+    --btn-solid-fg: #ffffff;
+
+    --canvas-folder-action-bg: #ec662a;
+    --canvas-folder-action-fg: #ffffff;
+}

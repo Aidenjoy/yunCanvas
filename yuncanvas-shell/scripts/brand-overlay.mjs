@@ -44,12 +44,18 @@ export function applyWebOverlay(runtime) {
       productName: runtime.productName,
       utokenOnly: Boolean(runtime.utokenOnly),
       hideUpstreamLinks: Boolean(runtime.hideUpstreamLinks),
+      // 更新开关随 profile 走：update.feedUrl 为空即视为彻底关闭更新，
+      // 前端据此下线更新入口/横幅（yundashi-update-panel.tsx）。
+      updatesEnabled: Boolean(String(runtime.update?.feedUrl ?? '').trim()),
     })
     if (!html.includes('window.__YUNCANVAS_BRAND__')) {
       html = html.replace(/<\/head>/iu, `  <script>window.__YUNCANVAS_BRAND__=${brandPayload};</script>\n  </head>`)
     }
     if (existsSync(join(SHELL_ROOT, 'assets', 'loading-logo.svg'))) {
-      html = html.replace(/\/beef-logo\.png/g, '/loading-logo.svg')
+      html = html
+        .replace(/\/beef-logo\.png/g, '/loading-logo.svg')
+        // 换成 SVG 后 MIME 也要跟着改，否则部分浏览器按 PNG 解析会显示破图。
+        .replace(/(<link rel="icon"[^>]*type=")image\/png(")/giu, '$1image/svg+xml$2')
     }
     writeFileSync(indexPath, html, 'utf8')
   }
@@ -92,6 +98,12 @@ export function applyWebOverlay(runtime) {
     backupFile(presetRel, backedUp)
     const preset = JSON.parse(readFileSync(presetPath, 'utf8'))
     preset.displayName = runtime.productName
+    // 官方渠道的 baseUrl 只用于展示（真实请求在 utokenOnly 模式下统一走本机桥
+    // ManagedOrigin，preset.BaseURL 不参与路由），因此可以安全地换成本品牌站点。
+    // 非 utokenOnly（直连上游）时保持原值，避免 IsBeefTVEndpoint 判定失效。
+    if (runtime.utokenOnly && runtime.officialSiteUrl) {
+      preset.baseUrl = runtime.officialSiteUrl
+    }
     writeFileSync(presetPath, JSON.stringify(preset, null, 2) + '\n', 'utf8')
   }
 
@@ -139,11 +151,177 @@ export function applyWebOverlay(runtime) {
   // 不做全文件模糊替换，协议路径 / JSON 字段 / DB 名 / 目录名都不受影响。
   applySourceBrandSweep(runtime, backedUp)
 
+  // 7.5 身份类定点覆写：进程名与深链 scheme。这三个常量都是小写标识符，
+  // 不在上面 'BeefTV' 字面量扫描范围内，但对同机隔离与深链可用性是硬需求。
+  applyIdentityHooks(runtime, backedUp)
+
+  // 7.6 补漏覆写：内置助手提示词、CLI 命令名、默认 UA、插件开发指南。
+  // 这些位置不含「引号中文」形态，扫不到但对用户/模型可见。
+  applyExtraHooks(runtime, backedUp)
+  applyPluginDocCopy(runtime, backedUp)
+
   writeFileSync(MANIFEST_PATH, JSON.stringify(backedUp, null, 2) + '\n', 'utf8')
 }
 
-const WEB_COPY_PHRASES = ['BeefTV 官方算力']
+// ============================================================================
+// 身份类定点覆写（进程名 / 深链前缀）——纯 Layer 1，构建期替换、restore 还原
+// ----------------------------------------------------------------------------
+//   * webviewlock 的 desktopExeName 用来识别「自家主进程」，写死 beeftv.exe 会让
+//     白牌包认不出自己的进程，回收 WebView2 锁时可能误杀或误判；
+//   * 深链前缀写死 beeftv: 会让 profile 声明的 scheme 注册后打不开；
+//   * skillLinkRoute 里还单独校验了 u.Scheme，只改前缀不改这里链接照样被拒。
+// 每条规则未命中即构建失败，避免上游改名后静默漏改。
+// ============================================================================
 
+const IDENTITY_HOOKS = [
+  {
+    rel: 'backend/internal/webviewlock/lock_windows.go',
+    label: 'webviewlock desktopExeName',
+    from: 'desktopExeName    = "beeftv.exe"',
+    to: (runtime) => `desktopExeName    = "${String(runtime.artifactPrefix).toLowerCase()}.exe"`,
+  },
+  {
+    rel: 'backend/cmd/desktop/main.go',
+    label: 'main.go 深链前缀',
+    from: '"beeftv:"',
+    to: (runtime) => `"${runtime.protocolScheme}:"`,
+  },
+  {
+    rel: 'backend/cmd/desktop/command_guard.go',
+    label: 'command_guard.go 深链前缀',
+    from: '"beeftv:"',
+    to: (runtime) => `"${runtime.protocolScheme}:"`,
+  },
+  {
+    rel: 'backend/cmd/desktop/skill_links.go',
+    label: 'skill_links.go scheme 校验',
+    from: 'u.Scheme != "beeftv"',
+    to: (runtime) => `u.Scheme != "${runtime.protocolScheme}"`,
+  },
+]
+
+function applyIdentityHooks(runtime, backedUp) {
+  for (const hook of IDENTITY_HOOKS) {
+    const abs = join(REPO_ROOT, hook.rel)
+    if (!existsSync(abs)) {
+      throw new Error(`[brand-overlay] 身份覆写失败：缺少 ${hook.rel}（${hook.label}）`)
+    }
+    const text = readFileSync(abs, 'utf8')
+    if (!text.includes(hook.from)) {
+      throw new Error(`[brand-overlay] 身份覆写未命中：${hook.rel} 里找不到 ${hook.from}（${hook.label}）`)
+    }
+    backupFile(hook.rel, backedUp)
+    writeFileSync(abs, text.split(hook.from).join(hook.to(runtime)), 'utf8')
+  }
+  console.log(`[brand-overlay] identity hooks applied: ${IDENTITY_HOOKS.map((hook) => hook.label).join(', ')}`)
+}
+
+// ============================================================================
+// 补漏定点覆写（非引号中文文案 / 小写命令名 / 默认 UA / 内置助手提示词）
+// ----------------------------------------------------------------------------
+// 上面 applySourceBrandSweep 只处理「含中文的引号字面量」与独立的 "BeefTV"，
+// 下面这些位置因此漏网，且都直接对用户或大模型可见：
+//   * agent-host 的两段系统提示词（随包发布，直接发给模型）；
+//   * 接入抽屉 / 桌面端报错 / CLI 用法里的 `beeftv` 命令名（写错会让用户执行不存在的命令）；
+//   * 技能投稿的客户端名、渠道默认 User-Agent（会真的随请求发出去）。
+// 每条都是精确串替换，未命中即构建失败。
+// ============================================================================
+
+const EXTRA_HOOKS = [
+  {
+    rel: 'agent-host/system-prompt.mjs',
+    label: '内置助手系统提示词',
+    pairs: [['你是 BeefTV 画布助手，', (r) => `你是 ${r.productName} 画布助手，`]],
+  },
+  {
+    rel: 'agent-host/durable-compaction.mjs',
+    label: '上下文压缩提示词',
+    pairs: [['AI 影视与短剧工作台（BeefTV）的上下文压缩助手', (r) => `AI 影视与短剧工作台（${r.productName}）的上下文压缩助手`]],
+  },
+  {
+    rel: 'web/src/pages/agents/index.tsx',
+    label: '接入抽屉 CLI 命令名',
+    pairs: [['即可使用 beeftv。', (r) => `即可使用 ${r.mcp.cliName}。`]],
+  },
+  {
+    rel: 'backend/cmd/desktop/command_guard.go',
+    label: '桌面端 CLI 提示命令名',
+    pairs: [['CLI/MCP 请使用 beeftv 命令行程序', (r) => `CLI/MCP 请使用 ${r.mcp.cliName} 命令行程序`]],
+  },
+  {
+    rel: 'backend/cmd/beeftv/diagnostics.go',
+    label: 'CLI 用法提示命令名',
+    pairs: [['用法：beeftv diagnostics', (r) => `用法：${r.mcp.cliName} diagnostics`]],
+  },
+  {
+    rel: 'backend/internal/skillhubcli/publish.go',
+    label: '技能投稿客户端名',
+    pairs: [['"clientName": "BeefTV Skills CLI"', (r) => `"clientName": "${r.productName} Skills CLI"`]],
+  },
+  {
+    rel: 'web/src/components/channel-headers-editor.tsx',
+    label: '渠道默认 User-Agent',
+    pairs: [
+      [
+        'const DEFAULT_USER_AGENT = "BeefTV/1.0 (+https://github.com/glanderness/BeefTV)";',
+        (r) => `const DEFAULT_USER_AGENT = "${r.artifactPrefix}/1.0";`,
+      ],
+    ],
+  },
+]
+
+function applyExtraHooks(runtime, backedUp) {
+  for (const hook of EXTRA_HOOKS) {
+    const abs = join(REPO_ROOT, hook.rel)
+    if (!existsSync(abs)) {
+      throw new Error(`[brand-overlay] 补漏覆写失败：缺少 ${hook.rel}（${hook.label}）`)
+    }
+    const text = readFileSync(abs, 'utf8')
+    let next = text
+    for (const [from, to] of hook.pairs) {
+      if (!next.includes(from)) {
+        throw new Error(`[brand-overlay] 补漏覆写未命中：${hook.rel} 里找不到 ${from}（${hook.label}）`)
+      }
+      // 品牌名是中文时要贴住中文正文（"你是 BeefTV 画布助手" → "你是友药柜画布助手"，
+      // 而不是「友药柜画布 画布助手」或「画布画布」）。
+      next = normalizeBrandSpacing(next.split(from).join(to(runtime)), runtime.productName)
+    }
+    if (next === text) continue
+    backupFile(hook.rel, backedUp)
+    writeFileSync(abs, next, 'utf8')
+  }
+  console.log(`[brand-overlay] extra hooks applied: ${EXTRA_HOOKS.map((hook) => hook.label).join(', ')}`)
+}
+
+// 插件开发指南被前端以 ?raw 内联进「上传插件」弹窗，用户能看到全文。
+// 这里替换的是展示用品牌名与上游仓库地址；`beeftv.*` 协议字段、
+// `beeftv-plugin-*` 包名、`@beeftv/plugin-sdk` 是真实技术标识，必须原样保留。
+const PLUGIN_DOC_REL = 'docs/content/docs/plugins/plugin-development.mdx'
+
+function applyPluginDocCopy(runtime, backedUp) {
+  const abs = join(REPO_ROOT, PLUGIN_DOC_REL)
+  if (!existsSync(abs)) {
+    throw new Error(`[brand-overlay] 插件开发指南缺失：${PLUGIN_DOC_REL}`)
+  }
+  const text = readFileSync(abs, 'utf8')
+  if (!/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/u.test(text)) {
+    throw new Error(`[brand-overlay] 插件开发指南里已找不到独立 "BeefTV" 字样（${PLUGIN_DOC_REL}），请更新覆写规则`)
+  }
+  let next = normalizeBrandSpacing(replaceBrandToken(text, runtime.productName), runtime.productName)
+  // 上游仓库地址：既不保留品牌，也不留死链，改成中性表述。
+  next = next
+    .replace(/\[Sunnyender-org\/beeftv-plugins\]\(https:\/\/github\.com\/Sunnyender-org\/beeftv-plugins\)/gu, '插件市场仓库')
+    .replace(/Sunnyender-org\/beeftv-plugins/gu, '插件市场仓库')
+  if (/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/u.test(next) || next.includes('Sunnyender-org')) {
+    throw new Error(`[brand-overlay] 插件开发指南仍残留上游品牌：${PLUGIN_DOC_REL}`)
+  }
+  if (next === text) return
+  backupFile(PLUGIN_DOC_REL, backedUp)
+  writeFileSync(abs, next, 'utf8')
+  console.log(`[brand-overlay] rewrote plugin development guide copy`)
+}
+
+const WEB_COPY_PHRASES = ['BeefTV 官方算力']
 function applyWebCopySweep(runtime, backedUp) {
   const webSrc = join(REPO_ROOT, 'web', 'src')
   if (!existsSync(webSrc) || !runtime.productName) return
@@ -190,7 +368,7 @@ const UPDATER_PREFIX = 'backend/internal/desktopupdate/'
 // 出站 UA 把上游品牌与仓库地址发给了所有第三方，按整行精确替换。
 const OUTBOUND_UA_FILE = 'backend/internal/outbound/outbound.go'
 const OUTBOUND_UA_FROM = 'DefaultOutboundUserAgent = "BeefTV/1.0 (+https://github.com/glanderness/BeefTV)"'
-const OUTBOUND_UA_TO = 'DefaultOutboundUserAgent = "YundashiCanvas/1.0"'
+const outboundUATo = (runtime) => `DefaultOutboundUserAgent = "${runtime.artifactPrefix}/1.0"`
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
@@ -285,8 +463,12 @@ function applySourceBrandSweep(runtime, backedUp) {
       if (relPath === LOCATION_FILE && runtime.dataDirName) {
         next = next.split('D:\\\\BeefTV').join(`D:\\\\${runtime.dataDirName}`)
       }
-      if (relPath === OUTBOUND_UA_FILE && next.includes(OUTBOUND_UA_FROM)) {
-        next = next.split(OUTBOUND_UA_FROM).join(OUTBOUND_UA_TO)
+      if (relPath === OUTBOUND_UA_FILE) {
+        // 未命中即失败：上游一旦改写 UA 常量，宁可构建报错，也不要把上游品牌名发给第三方。
+        if (!next.includes(OUTBOUND_UA_FROM)) {
+          throw new Error(`[brand-overlay] 出站 UA 规则未命中：${OUTBOUND_UA_FILE} 里找不到上游 UA 常量，请更新 OUTBOUND_UA_FROM`)
+        }
+        next = next.split(OUTBOUND_UA_FROM).join(outboundUATo(runtime))
       }
       if (next === text) continue
       backupFile(relPath, backedUp)
@@ -702,6 +884,12 @@ export function applyOverlay(runtime) {
     backupFile(presetRel, backedUp)
     const preset = JSON.parse(readFileSync(presetPath, 'utf8'))
     preset.displayName = runtime.productName
+    // 官方渠道的 baseUrl 只用于展示（真实请求在 utokenOnly 模式下统一走本机桥
+    // ManagedOrigin，preset.BaseURL 不参与路由），因此可以安全地换成本品牌站点。
+    // 非 utokenOnly（直连上游）时保持原值，避免 IsBeefTVEndpoint 判定失效。
+    if (runtime.utokenOnly && runtime.officialSiteUrl) {
+      preset.baseUrl = runtime.officialSiteUrl
+    }
     writeFileSync(presetPath, JSON.stringify(preset, null, 2) + '\n', 'utf8')
   }
 
@@ -713,6 +901,17 @@ export function applyOverlay(runtime) {
     const wails = JSON.parse(readFileSync(wailsPath, 'utf8'))
     wails.name = runtime.productName
     wails.outputfilename = runtime.artifactPrefix
+    if (wails.author && typeof wails.author === 'object') {
+      wails.author.name = runtime.productName
+    }
+    // 前端构建入口换成 Layer 1 包装脚本：先跑上游 build:desktop，再从 dist 里删掉
+    // 已无引用、但会被 vite 的 publicDir 原样拷出的上游二维码图。
+    // dist 会被 //go:embed 进 exe，删晚了就来不及（构建后删 dist 不影响已编译的二进制）。
+    const upstreamBuild = wails['frontend:build']
+    if (typeof upstreamBuild !== 'string' || !upstreamBuild.includes('build:desktop')) {
+      throw new Error(`[brand-overlay] wails.json frontend:build 不是预期的 build:desktop（实际：${String(upstreamBuild)}），请更新覆写规则`)
+    }
+    wails['frontend:build'] = 'node ../yuncanvas-shell/scripts/web-build-desktop.mjs'
     if (wails.info && typeof wails.info === 'object') {
       wails.info.productName = runtime.productName
       wails.info.productVersion = runtime.appVersion

@@ -351,6 +351,12 @@ if (!existsSync(join(mediaRuntimeDest, 'ffmpeg')) || !existsSync(join(mediaRunti
 }
 console.log(`[package-mac-app] agent-host + media-runtime -> ${agentHostDest}`)
 
+// 产物品牌清洗 + 反扫（与 Windows 打包共用同一份实现）。必须放在签名之前：
+// 签名之后再改文件会让密封失效。
+run(process.execPath, [join(SHELL_ROOT, 'scripts', 'sanitize-payload-branding.mjs'), resourcesDir], {
+  cwd: REPO_ROOT,
+})
+
 // 2. Pin the bundle identity before signing, so the signature covers the final plist.
 patchInfoPlist(appPath, runtime, version)
 

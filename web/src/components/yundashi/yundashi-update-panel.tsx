@@ -19,11 +19,20 @@ function formatBytes(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// 构建期品牌契约里的更新开关：profile 的 update.feedUrl 为空时由 brand-overlay 注入 false，
+// 更新入口与横幅整体下线，不留点了就报错的死按钮。
+function brandUpdatesEnabled(): boolean {
+    if (typeof window === "undefined") return false;
+    const flag = (window as { __YUNCANVAS_BRAND__?: { updatesEnabled?: boolean } }).__YUNCANVAS_BRAND__?.updatesEnabled;
+    return flag !== false;
+}
+
 export function YundashiUpdateBadge({ collapsed, onOpenSettings }: { collapsed: boolean; onOpenSettings: () => void }) {
     const brand = useUserStore((s) => s.brand);
-    const { snapshot } = useYundashiUpdate(Boolean(brand));
+    const updatesEnabled = brandUpdatesEnabled();
+    const { snapshot } = useYundashiUpdate(Boolean(brand) && updatesEnabled);
 
-    if (!brand || !snapshot) return null;
+    if (!brand || !updatesEnabled || !snapshot) return null;
     if (snapshot.phase !== "available" && snapshot.phase !== "ready" && snapshot.phase !== "downloading") {
         return null;
     }
@@ -56,9 +65,10 @@ export function YundashiUpdateBadge({ collapsed, onOpenSettings }: { collapsed: 
 export function YundashiUpdateSection() {
     const brand = useUserStore((s) => s.brand);
     const brandName = useBrandDisplayName();
-    const { snapshot, busy, hint, check, download, install } = useYundashiUpdate(Boolean(brand));
+    const updatesEnabled = brandUpdatesEnabled();
+    const { snapshot, busy, hint, check, download, install } = useYundashiUpdate(Boolean(brand) && updatesEnabled);
 
-    if (!brand) return null;
+    if (!brand || !updatesEnabled) return null;
 
     const phase = snapshot?.phase ?? "idle";
     const pct =

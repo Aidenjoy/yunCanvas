@@ -1,32 +1,33 @@
 {
   "version": 1,
   "env": "dev",
-  "productName": "云大师画布",
-  "shortName": "云大师画布",
-  "appId": "com.yundashi.canvas",
-  "protocolScheme": "yundashi-canvas",
-  "artifactPrefix": "YundashiCanvas",
-  "dataDirName": "YundashiCanvas",
-  "runtimeDirName": ".yundashi-canvas",
+  "productName": "友药柜画布",
+  "shortName": "友药柜画布",
+  "appId": "cn.uyaogui.canvas",
+  "protocolScheme": "uyaogui-canvas",
+  "artifactPrefix": "UyaoguiCanvas",
+  "dataDirName": "UyaoguiCanvas",
+  "runtimeDirName": ".uyaogui-canvas",
   "utokenBaseUrl": "http://192.168.110.152:3000",
+  "officialSiteUrl": "https://uyaogui.cn",
   "insecure": true,
   "utokenOnly": true,
   "hideUpstreamLinks": true,
   "mcp": {
-    "serverName": "yuncanvas",
-    "cliName": "yuncanvas",
-    "skillPrefix": "yuncanvas",
-    "envPrefix": "YUNCANVAS",
-    "displayName": "云大师画布"
+    "serverName": "uyaogui",
+    "cliName": "uyaogui-canvas",
+    "skillPrefix": "uyaogui",
+    "envPrefix": "UYAOGUI",
+    "displayName": "友药柜画布"
   },
-  "appVersion": "1.0.3",
-  "updateFeedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
+  "appVersion": "1.0.0",
+  "updateFeedUrl": "",
   "update": {
-    "feedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
+    "feedUrl": "",
     "releaseTypes": {
-      "windows": "yuncanvas-windows",
-      "darwin-arm64": "yuncanvas-macos-arm64",
-      "darwin-amd64": "yuncanvas-macos-x64"
+      "windows": "uyaogui-windows",
+      "darwin-arm64": "uyaogui-macos-arm64",
+      "darwin-amd64": "uyaogui-macos-x64"
     }
   }
 }

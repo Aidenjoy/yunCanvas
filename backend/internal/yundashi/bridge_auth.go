@@ -179,7 +179,7 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`<!doctype html><html><meta charset="utf-8"><title>授权成功</title><body style="font-family:sans-serif;text-align:center;padding:48px;"><h2>授权成功，可返回云大师画布</h2></body></html>`))
+	_, _ = w.Write([]byte(`<!doctype html><html><meta charset="utf-8"><title>授权成功</title><body style="font-family:sans-serif;text-align:center;padding:48px;"><h2>` + authSuccessHint() + `</h2></body></html>`))
 }
 
 func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +211,7 @@ func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 		"base_url": b.origin + "/v1",
 		"market":   "enterprise",
 		"group":    "enterprise",
-		"key_name": "云大师画布",
+		"key_name": productLabel(),
 		"token_id": sess.UserID,
 		"account": map[string]any{
 			"id":           sess.UserID,

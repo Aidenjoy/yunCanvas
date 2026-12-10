@@ -368,6 +368,20 @@ try {
 }
 
 const rootFilesPath = join(BUILD_DIR, 'win-root-files.txt')
+
+// 产物品牌清洗 + 反扫：插件 manifest 的说明/作者、内置助手宿主的元数据与提示词
+// 都会原样进安装目录，这里在 payload 副本上清洗并立即断言零品牌。
+// 必须放在「payload 装配完成之后、写 rootfiles 之前」——rootfiles 决定安装包收哪些文件。
+const sanitize = spawnSync('node', [join(SHELL_ROOT, 'scripts', 'sanitize-payload-branding.mjs'), payloadDir], {
+  cwd: REPO_ROOT,
+  stdio: 'inherit',
+  shell: false,
+})
+if (sanitize.status !== 0) {
+  console.error('[package-win-installer] payload branding sanitization failed')
+  process.exit(sanitize.status ?? 1)
+}
+
 writeFileSync(rootFilesPath, readdirSync(payloadDir).sort().join('\n') + '\n', 'utf8')
 console.log(`[package-win-installer] assembled payload at ${payloadDir}`)
 
@@ -382,9 +396,21 @@ const outExe = join(BUILD_DIR, `${installerPrefix}-${version}-x64-Setup.exe`)
 const nsiScript = join(SHELL_ROOT, 'installers', 'windows.nsi')
 const iconPath = join(SHELL_ROOT, 'assets', 'icon.ico')
 console.log(`[package-win-installer] compiling NSIS via ${makensis}`)
+// 品牌参数全部来自 profile：安装目录 / 卸载注册表键 / 安装互斥量 / 日志目录 /
+// 快捷方式 / URL 协议注册都跟着走，保证同机与其它白牌互不干扰。
 const res = spawnSync(
   makensis,
-  [`/DVERSION=${version}`, `/DPAYLOAD=${payloadDir}`, `/DROOTFILES=${rootFilesPath}`, `/DOUTPUT=${outExe}`, `/DICON=${iconPath}`, nsiScript],
+  [
+    `/DVERSION=${version}`,
+    `/DPRODUCT_NAME=${runtime.productName}`,
+    `/DARTIFACT_PREFIX=${runtime.artifactPrefix}`,
+    `/DAPP_SCHEME=${runtime.protocolScheme}`,
+    `/DPAYLOAD=${payloadDir}`,
+    `/DROOTFILES=${rootFilesPath}`,
+    `/DOUTPUT=${outExe}`,
+    `/DICON=${iconPath}`,
+    nsiScript,
+  ],
   { stdio: 'inherit', shell: false },
 )
 if (res.status !== 0) {

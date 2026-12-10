@@ -145,6 +145,34 @@ func ProductName() string {
 	return strings.TrimSpace(loadedContract.ProductName)
 }
 
+// productLabel returns the contract product name, or a neutral fallback when no
+// runtime contract is present (upstream / dev builds).
+//
+// 这里刻意不写任何品牌字面量：Go 字符串常量会被编进二进制，写死品牌名等于把
+// 品牌泄露固化进产物（白牌门禁会直接拦下）。
+func productLabel() string {
+	if name := ProductName(); name != "" {
+		return name
+	}
+	return "Canvas"
+}
+
+// authSuccessHint 是授权回调落地页的提示语。有契约时带产品名，无契约时保持中性。
+func authSuccessHint() string {
+	if name := ProductName(); name != "" {
+		return "授权成功，可返回" + name
+	}
+	return "授权成功，可返回应用"
+}
+
+// loginRequiredMessage 是「未登录」提示。产品名只在契约存在时插入。
+func loginRequiredMessage() string {
+	if name := ProductName(); name != "" {
+		return "未登录" + name + "账号"
+	}
+	return "未登录账号"
+}
+
 // AppSlug returns a lowercase identifier prefix for diagnostic/log filenames, or "" when inactive.
 func AppSlug() string {
 	load()
