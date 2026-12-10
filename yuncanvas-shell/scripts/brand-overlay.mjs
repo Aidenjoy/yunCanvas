@@ -21,6 +21,8 @@ function backupFile(relPath, backedUp) {
     copyFileSync(src, dst)
   }
   if (!backedUp.includes(relPath)) backedUp.push(relPath)
+  // 每次备份立即落盘：applyOverlay 中途失败时 restore 仍能完整还原，不会留下脏工作区。
+  writeFileSync(MANIFEST_PATH, JSON.stringify(backedUp, null, 2) + '\n', 'utf8')
 }
 
 export function applyWebOverlay(runtime) {
@@ -298,6 +300,378 @@ function applySourceBrandSweep(runtime, backedUp) {
   if (changed > 0) console.log(`[brand-overlay] rewrote user-visible brand copy in ${changed} source file(s)`)
 }
 
+// ============================================================================
+// MCP 品牌参数化覆写（纯 Layer 1）
+// ----------------------------------------------------------------------------
+// 目标：把「对外配置 / CLI / Token / MCP 元信息」里的上游标识符换成 profile.mcp
+// 的参数，构建结束按 manifest 原样还原，仓库源码永远保持上游状态。
+//
+// 约定：
+//   * 只改「对外可见的标识符」与「上游品牌串」，绝不改真实协议与凭据头；
+//   * 每条替换必须命中，上游改了措辞就立即失败，而不是静默漏改；
+//   * 目录改名单独记在 renames.json，restore 时逆序还原。
+// ============================================================================
+
+const MCP_RENAME_PATH = join(BACKUP_DIR, 'renames.json')
+const MCP_SKILL_SUFFIXES = ['canvas', 'h3-prompt', 'climax-first', 'media-review', 'timeline-deliver', 'ecosystem']
+const MCP_PLUGIN_ONLY_SKILLS = ['find', 'publish']
+// 真实插件加载协议、内部错误码、桌面内部 URL 段：改名会破坏既有插件包解析或老配置识别。
+const MCP_EXEMPT = [
+  'beeftv.plugin/v2',
+  '.beeftv-plugin',
+  'BEEFTV_PROVISION_CANCELLED',
+  '/beeftv/app/',
+  // 真实托管域名与用户数据目录名：改了会让 CLI 连错服务、或让用户照着帮助文本找错目录。
+  'beeftv.cn',
+  'beeftv.app',
+  '.beeftv',
+  // 上游技能市场投稿协议里的能力标签枚举（skillhub 服务端校验），改了投稿会被拒。
+  'beeftv.canvas',
+]
+
+function maskExempt(text) {
+  const store = []
+  let out = text
+  for (const token of MCP_EXEMPT) {
+    out = out.split(token).join(`\x00MCPEXEMPT${store.length}\x00`)
+    store.push(token)
+  }
+  return {
+    text: out,
+    restore: (value) => value.replace(/\x00MCPEXEMPT(\d+)\x00/gu, (_, index) => store[Number(index)]),
+  }
+}
+
+/** mustReplace：命中即替换；一条都没命中说明上游改了措辞，必须停下来。 */
+function mcpEditor(relPath) {
+  let hits = 0
+  return {
+    apply(text, from, to, label) {
+      if (!text.includes(from)) {
+        throw new Error(`[brand-overlay] MCP 覆写未命中 ${relPath}：${label ?? from.slice(0, 90)}`)
+      }
+      hits += text.split(from).length - 1
+      return text.split(from).join(to)
+    },
+    get hits() {
+      return hits
+    },
+  }
+}
+
+function rewriteMcpFile(relPath, edit, mcp, backedUp) {
+  const abs = join(REPO_ROOT, relPath)
+  if (!existsSync(abs)) {
+    console.log(`[brand-overlay] skip missing mcp target: ${relPath}`)
+    return
+  }
+  const text = readFileSync(abs, 'utf8')
+  const editor = mcpEditor(relPath)
+  const next = edit(text, mcp, editor)
+  if (next === text) {
+    throw new Error(`[brand-overlay] MCP 覆写没有产生变化：${relPath}`)
+  }
+  backupFile(relPath, backedUp)
+  writeFileSync(abs, next, 'utf8')
+  console.log(`[brand-overlay] mcp: ${relPath} (${editor.hits > 0 ? `${editor.hits} edits` : 'branded text rewritten'})`)
+}
+
+function replaceAllToken(text, from, to) {
+  return text.split(from).join(to)
+}
+
+/** 改写字符串字面量里的品牌，但保留协议与豁免串。 */
+function rewriteBrandedText(text, mcp) {
+  const masked = maskExempt(text)
+  let body = masked.text
+  // 技能目录名先于裸 token 处理，避免 beeftv-canvas 被拆成 <prefix>-canvas 两次命中。
+  for (const suffix of MCP_SKILL_SUFFIXES) {
+    body = replaceAllToken(body, `beeftv-${suffix}`, `${mcp.skillPrefix}-${suffix}`)
+  }
+  body = replaceAllToken(body, 'beeftv.discover', `${mcp.serverName}.discover`)
+  body = replaceAllToken(body, 'beeftv.call', `${mcp.serverName}.call`)
+  body = replaceAllToken(body, 'mcp__beeftv__', `mcp__${mcp.serverName}__`)
+  body = body.replace(/(?<![A-Za-z0-9_])beeftv(?![A-Za-z0-9_])/gu, mcp.cliName)
+  body = body.replace(/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/gu, mcp.displayName)
+  // 中文品牌名两侧不留 ASCII 空格；品牌名本身以「画布」结尾时避免「云大师画布画布」。
+  body = normalizeBrandSpacing(body, mcp.displayName)
+  return masked.restore(body)
+}
+
+function applyMcpOverlay(runtime, backedUp) {
+  const mcp = runtime.mcp
+  // serverInfo.version 跟随 profile.appVersion，避免 MCP 客户端看到与安装包不一致的版本。
+  const appVersion = typeof runtime.appVersion === 'string' && runtime.appVersion.trim() ? runtime.appVersion.trim() : '1.0.0'
+  if (!mcp || typeof mcp !== 'object') {
+    console.log('[brand-overlay] mcp section missing from profile; MCP identifiers stay upstream')
+    return
+  }
+
+  // ---- 1. 一键接入与配置生成 ----
+  rewriteMcpFile('backend/internal/agentconnect/launch.go', (text, m, e) => {
+    let s = text
+    s = e.apply(s, 'const ServerName = "beeftv"', `const ServerName = "${m.serverName}"`)
+    s = e.apply(s, 'const SkillName = "beeftv-canvas"', `const SkillName = "${m.skillPrefix}-canvas"`)
+    // FILE 必须先于 TOKEN 替换，否则 "BEEFTV_CLIENT_TOKEN" 会吃掉 FILE 的前缀。
+    s = e.apply(s, '"BEEFTV_CLIENT_TOKEN_FILE"', `"${m.envPrefix}_CLIENT_TOKEN_FILE"`)
+    s = e.apply(s, '"BEEFTV_CLIENT_TOKEN"', `"${m.envPrefix}_CLIENT_TOKEN"`)
+    s = e.apply(s, '{Key: "BEEFTV_DATA_DIR", Value: dataDir}', `{Key: "${m.envPrefix}_DATA_DIR", Value: dataDir}`)
+    s = e.apply(s, '{Key: "BEEFTV_CLIENT_ID", Value: clientID}', `{Key: "${m.envPrefix}_CLIENT_ID", Value: clientID}`)
+    return s
+  }, mcp, backedUp)
+
+  rewriteMcpFile('backend/internal/handler/agent_clients.go', (text, m, e) => {
+    let s = text
+    s = e.apply(s, '"codex mcp add beeftv"', `"codex mcp add ${m.serverName}"`)
+    s = e.apply(s, '"claude mcp add beeftv --scope user"', `"claude mcp add ${m.serverName} --scope user"`)
+    for (const key of ['DATA_DIR', 'CLIENT_ID']) {
+      s = e.apply(s, `--env BEEFTV_${key}=`, `--env ${m.envPrefix}_${key}=`)
+      s = e.apply(s, `-e BEEFTV_${key}=`, `-e ${m.envPrefix}_${key}=`)
+    }
+    s = e.apply(s, '--env BEEFTV_CLIENT_TOKEN=', `--env ${m.envPrefix}_CLIENT_TOKEN=`)
+    s = e.apply(s, '-e BEEFTV_CLIENT_TOKEN=', `-e ${m.envPrefix}_CLIENT_TOKEN=`)
+    s = e.apply(s, 'map[string]any{"beeftv": map[string]any{', `map[string]any{"${m.serverName}": map[string]any{`)
+    s = e.apply(s, 'name := "beeftv"', `name := "${m.cliName}"`)
+    s = e.apply(s, 'name = "beeftv.exe"', `name = "${m.cliName}.exe"`)
+    s = e.apply(s, '" /usr/local/bin/beeftv"', `" /usr/local/bin/${m.cliName}"`)
+    return s
+  }, mcp, backedUp)
+
+  rewriteMcpFile('backend/internal/agentconnect/manager.go', (text, m, e) => {
+    let s = text
+    // 旧 server 名清理：品牌切换后老机器配置里会残留 beeftv 条目，不清会双 server 并存。
+    s = e.apply(
+      s,
+      '\t_ = m.run(cli, removeArgs(kind))',
+      `\t// 品牌切换后旧 server 名会残留在 agent 配置里；先按旧名清理，避免双 server 并存。\n\tif legacyServerName != ServerName {\n\t\t_ = m.run(cli, removeArgsFor(kind, legacyServerName))\n\t}\n\t_ = m.run(cli, removeArgs(kind))`,
+    )
+    s = e.apply(
+      s,
+      'func removeArgs(kind agentops.ClientKind) []string {\n\tif kind == agentops.ClientKindClaude {\n\t\treturn []string{"mcp", "remove", "--scope", "user", ServerName}\n\t}\n\treturn []string{"mcp", "remove", ServerName}\n}',
+      '// legacyServerName 是品牌参数化之前的 MCP server 键名，只用于清理存量配置。\nconst legacyServerName = "beeftv"\n\nfunc removeArgs(kind agentops.ClientKind) []string {\n\treturn removeArgsFor(kind, ServerName)\n}\n\nfunc removeArgsFor(kind agentops.ClientKind, name string) []string {\n\tif kind == agentops.ClientKindClaude {\n\t\treturn []string{"mcp", "remove", "--scope", "user", name}\n\t}\n\treturn []string{"mcp", "remove", name}\n}',
+    )
+    return s
+  }, mcp, backedUp)
+
+  rewriteMcpFile('backend/internal/agentconnect/skill.go', (text, m, e) => {
+    let s = text
+    // 旧技能目录（beeftv-*）用同一个 marker 认领；不清理会和新的技能目录各装一份。
+    s = e.apply(
+      s,
+      '\tvar lastErr error\n\tfor _, dir := range dirs {\n\t\tfor _, skill := range managedSkills {\n\t\t\tif err := installManagedSkill(dir, skill); err != nil {',
+      '\tvar lastErr error\n\tfor _, dir := range dirs {\n\t\tremoveLegacyManagedSkills(dir)\n\t\tfor _, skill := range managedSkills {\n\t\t\tif err := installManagedSkill(dir, skill); err != nil {',
+    )
+    s = e.apply(
+      s,
+      'func installManagedSkill(skillsDir string, skill agentguide.ManagedSkill) error {',
+      '// legacyManagedSkillNames 是品牌参数化之前的技能目录名，只用于清理存量安装。\nvar legacyManagedSkillNames = []string{\n' +
+        MCP_SKILL_SUFFIXES.map((suffix) => `\t"beeftv-${suffix}",`).join('\n') +
+        '\n}\n\n// removeLegacyManagedSkills 只删除带本管理器 marker 的旧目录，绝不动用户自建技能。\nfunc removeLegacyManagedSkills(skillsDir string) {\n\tfor _, name := range legacyManagedSkillNames {\n\t\ttarget := filepath.Join(skillsDir, name)\n\t\tinfo, err := os.Lstat(target)\n\t\tif err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !markerOwned(target) {\n\t\t\tcontinue\n\t\t}\n\t\t_ = os.RemoveAll(target)\n\t}\n}\n\nfunc installManagedSkill(skillsDir string, skill agentguide.ManagedSkill) error {',
+    )
+    return s
+  }, mcp, backedUp)
+
+  // ---- 2. mcp serve 对外元信息 + env 双读 ----
+  rewriteMcpFile('backend/cmd/beeftv/main.go', (text, m, e) => {
+    let s = text
+    // 双读 helper：新前缀优先，旧前缀兜底（老机器配置平滑过渡）。
+    s = e.apply(
+      s,
+      'const mcpStartupTimeout = 5 * time.Second',
+      'const mcpStartupTimeout = 5 * time.Second\n\n// envFirst 读侧双读：新品牌前缀优先，旧前缀兜底，保证存量配置平滑过渡。\nfunc envFirst(keys ...string) string {\n\tfor _, key := range keys {\n\t\tif value := strings.TrimSpace(os.Getenv(key)); value != "" {\n\t\t\treturn value\n\t\t}\n\t}\n\treturn ""\n}',
+    )
+    // runtimeinfo 的数据目录解析只认旧名（上游 Layer 2 文件，不动它），
+    // 这里在进程内把新前缀回填成旧名，保证自定义数据目录在品牌态下照样能连。
+    s = e.apply(
+      s,
+      'func resolveBaseURL() (string, string) {\n\tif base := strings.TrimSpace(os.Getenv("BEEFTV_BASE_URL")); base != "" {',
+      `func resolveBaseURL() (string, string) {\n\tif os.Getenv("BEEFTV_DATA_DIR") == "" {\n\t\tif dataDir := envFirst("${m.envPrefix}_DATA_DIR", "CANVAS_DESKTOP_DATA_DIR"); dataDir != "" {\n\t\t\t_ = os.Setenv("BEEFTV_DATA_DIR", dataDir)\n\t\t}\n\t}\n\tif base := envFirst("${m.envPrefix}_BASE_URL", "BEEFTV_BASE_URL"); base != "" {`,
+    )
+    s = e.apply(s, 'return base, "BEEFTV_BASE_URL"', `return base, "${m.envPrefix}_BASE_URL"`)
+    s = e.apply(s, 'fixedBaseURL: source == "BEEFTV_BASE_URL",', `fixedBaseURL: source == "${m.envPrefix}_BASE_URL",`)
+    s = e.apply(s, 'if path := strings.TrimSpace(os.Getenv("BEEFTV_CLIENT_TOKEN_FILE")); path != "" {', `if path := envFirst("${m.envPrefix}_CLIENT_TOKEN_FILE", "BEEFTV_CLIENT_TOKEN_FILE"); path != "" {`)
+    s = e.apply(s, 'return strings.TrimSpace(os.Getenv("BEEFTV_CLIENT_TOKEN"))', `return envFirst("${m.envPrefix}_CLIENT_TOKEN", "BEEFTV_CLIENT_TOKEN")`)
+    s = e.apply(s, 'clientID:     strings.TrimSpace(os.Getenv("BEEFTV_CLIENT_ID")),', `clientID:     envFirst("${m.envPrefix}_CLIENT_ID", "BEEFTV_CLIENT_ID"),`)
+    s = e.apply(s, 'ownerToken:   strings.TrimSpace(os.Getenv("BEEFTV_OWNER_TOKEN")),', `ownerToken:   envFirst("${m.envPrefix}_OWNER_TOKEN", "BEEFTV_OWNER_TOKEN"),`)
+    s = e.apply(s, 'desktopToken: strings.TrimSpace(os.Getenv("BEEFTV_DESKTOP_TOKEN")),', `desktopToken: envFirst("${m.envPrefix}_DESKTOP_TOKEN", "BEEFTV_DESKTOP_TOKEN"),`)
+    s = e.apply(s, 'allOps := fs.Bool("all-ops", os.Getenv("BEEFTV_MCP_ALL_OPS") == "1",', `allOps := fs.Bool("all-ops", envFirst("${m.envPrefix}_MCP_ALL_OPS", "BEEFTV_MCP_ALL_OPS") == "1",`)
+    s = e.apply(s, 'allBusiness := fs.Bool("all-business-tools", os.Getenv("BEEFTV_MCP_ALL_BUSINESS_TOOLS") == "1",', `allBusiness := fs.Bool("all-business-tools", envFirst("${m.envPrefix}_MCP_ALL_BUSINESS_TOOLS", "BEEFTV_MCP_ALL_BUSINESS_TOOLS") == "1",`)
+    // agent token 三连读
+    s = e.apply(
+      s,
+      'if strings.TrimSpace(os.Getenv("BEEFTV_AGENT_TOKEN")) != "" || strings.TrimSpace(os.Getenv("BEEFTV_AGENT_TURN")) != "" || strings.TrimSpace(os.Getenv("BEEFTV_AGENT_DESKTOP_TOKEN")) != "" {',
+      `if envFirst("${m.envPrefix}_AGENT_TOKEN", "BEEFTV_AGENT_TOKEN") != "" || envFirst("${m.envPrefix}_AGENT_TURN", "BEEFTV_AGENT_TURN") != "" || envFirst("${m.envPrefix}_AGENT_DESKTOP_TOKEN", "BEEFTV_AGENT_DESKTOP_TOKEN") != "" {`,
+    )
+    // serverInfo：name 与 version 都跟 profile 走（客户端会把 version 显示在连接信息里）。
+    s = e.apply(s, 'server := mcp.NewServer(&mcp.Implementation{Name: "beeftv", Version: "1.0.0"}, nil)', `server := mcp.NewServer(&mcp.Implementation{Name: "${m.serverName}", Version: "${appVersion}"}, nil)`)
+    // stderr 诊断行
+    s = e.apply(s, 'fmt.Fprintf(os.Stderr, "beeftv mcp serve: %d 个工具', `fmt.Fprintf(os.Stderr, "${m.cliName} mcp serve: %d 个工具`)
+    s = e.apply(s, 'fmt.Fprintf(os.Stderr, "beeftv: %v\\n", err)', `fmt.Fprintf(os.Stderr, "${m.cliName}: %v\\n", err)`)
+    // 错误文案里的 env 名（中文部分由 applySourceBrandSweep 处理）
+    s = e.apply(s, '请检查 BEEFTV_DATA_DIR；独立服务请显式设置 BEEFTV_BASE_URL', `请检查 ${m.envPrefix}_DATA_DIR；独立服务请显式设置 ${m.envPrefix}_BASE_URL`)
+    s = e.apply(s, '其余经 beeftv.discover / beeftv.call 按 7 个能力标签发现与调用', `其余经 ${m.serverName}.discover / ${m.serverName}.call 按 7 个能力标签发现与调用`)
+    s = e.apply(s, '默认经 beeftv.discover / beeftv.call 发现与调用', `默认经 ${m.serverName}.discover / ${m.serverName}.call 发现与调用`)
+    // 子命令各自打印的用法行（approve / undo）不在使用说明 raw string 里，单独处理。
+    s = e.apply(s, '用法: beeftv approve <proposalId>', `用法: ${m.cliName} approve <proposalId>`)
+    s = e.apply(s, '请提供生成单编号：beeftv approve <proposalId>', `请提供生成单编号：${m.cliName} approve <proposalId>`)
+    s = e.apply(s, '用法: beeftv undo <opId|latest>', `用法: ${m.cliName} undo <opId|latest>`)
+    s = e.apply(s, 'beeftv undo <opId> [--canvas <id>]', `${m.cliName} undo <opId> [--canvas <id>]`)
+    // CLI usage 是整段 raw string：命令示例、env 名、品牌名都要跟着 profile 走，
+    // 否则帮助文本就成了泄露面（agent 与用户都会读到）。
+    const usageStart = 'fmt.Fprint(os.Stderr, `'
+    const startIndex = s.indexOf(usageStart)
+    if (startIndex < 0) throw new Error('[brand-overlay] MCP 覆写未命中 backend/cmd/beeftv/main.go：CLI usage raw string')
+    const bodyStart = startIndex + usageStart.length
+    const bodyEnd = s.indexOf('`)', bodyStart)
+    if (bodyEnd < 0) throw new Error('[brand-overlay] MCP 覆写未命中 backend/cmd/beeftv/main.go：CLI usage raw string 结束符')
+    const usage = s.slice(bodyStart, bodyEnd)
+    const nextUsage = rewriteBrandedText(replaceAllToken(usage, 'BEEFTV_', `${m.envPrefix}_`), m)
+    s = s.slice(0, bodyStart) + nextUsage + s.slice(bodyEnd)
+    return s
+  }, mcp, backedUp)
+
+  rewriteMcpFile('backend/cmd/beeftv/mcp_gateway.go', (text, m, e) => {
+    let s = text
+    s = e.apply(s, 'Name:        "beeftv.discover",', `Name:        "${m.serverName}.discover",`)
+    s = e.apply(s, 'Name:        "beeftv.call",', `Name:        "${m.serverName}.call",`)
+    // 含 "BeefTV" 的文案由 applySourceBrandSweep 统一处理（displayName），这里只改小写标识符，
+    // 因此 from 片段里不能带 BeefTV，否则会与 sweep 的执行顺序耦合。
+    s = e.apply(s, '传 category 或 query 取完整参数后用 beeftv.call 调用。', `传 category 或 query 取完整参数后用 ${m.serverName}.call 调用。`)
+    s = e.apply(s, '"beeftv.discover 返回的工具 ID', `"${m.serverName}.discover 返回的工具 ID`)
+    s = e.apply(s, '调用 beeftv.discover 查到的', `调用 ${m.serverName}.discover 查到的`)
+    s = e.apply(s, 'msg:    "没有这个工具或当前连接权限不允许，请先用 beeftv.discover 查找：" + toolID,', `msg:    "没有这个工具或当前连接权限不允许，请先用 ${m.serverName}.discover 查找：" + toolID,`)
+    s = e.apply(s, '再用 beeftv.call 执行。', `再用 ${m.serverName}.call 执行。`)
+    return s
+  }, mcp, backedUp)
+
+  // 插件离线校验子命令的用法行也带命令名；.beeftv-plugin 后缀由 rewriteBrandedText 豁免保护。
+  rewriteMcpFile('backend/cmd/beeftv/plugin_dev.go', (text, m, e) => {
+    let s = text
+    s = e.apply(s, '  beeftv plugin validate ', `  ${m.cliName} plugin validate `)
+    s = e.apply(s, '  beeftv plugin try ', `  ${m.cliName} plugin try `)
+    return s
+  }, mcp, backedUp)
+
+  // ---- 2b. 扩展操作层：discover 描述 / 错误文案 / 脚本 env ----
+  // 这些文案经 `/ops` 被 <serverName>.discover 原样返回给外部 Agent，属于对外可见面。
+  // 大写 "BeefTV" 由 applySourceBrandSweep 统一处理，这里只收小写标识符与 env 名。
+  for (const relPath of [
+    'backend/internal/operations/external_guardrail.go',
+    'backend/internal/operations/generation_submit.go',
+    'backend/internal/operations/ops.go',
+    // 仅注释，但顺手归零可以让源码检索不再出现旧指令（MCP 不可见）。
+    'backend/internal/operations/identity.go',
+  ]) {
+    rewriteMcpFile(relPath, (text, m, e) => {
+      // 「在终端运行 beeftv approve …」是可执行指令：CLI 改名后必须同步，否则 Agent 照着执行会失败。
+      return e.apply(text, 'beeftv approve', `${m.cliName} approve`, 'approve 指令里的 CLI 名')
+    }, mcp, backedUp)
+  }
+
+  // 技能脚本的输出目录 env：写侧双写，读侧描述切新名，老脚本照样能读到旧名。
+  rewriteMcpFile('backend/internal/operations/skill.go', (text, m, e) => {
+    return e.apply(text, '输出目录经 BEEFTV_OUTPUT_DIR 传入', `输出目录经 ${m.envPrefix}_OUTPUT_DIR 传入`)
+  }, mcp, backedUp)
+  rewriteMcpFile('backend/internal/skills/script_runner.go', (text, m, e) => {
+    return e.apply(
+      text,
+      'env = append(env, "BEEFTV_OUTPUT_DIR="+outputDir)',
+      `env = append(env, "BEEFTV_OUTPUT_DIR="+outputDir, "${m.envPrefix}_OUTPUT_DIR="+outputDir)`,
+      '脚本输出目录 env 双写',
+    )
+  }, mcp, backedUp)
+
+  // ---- 3. 技能集：目录改名 + 内容去品牌 ----
+  const skillDirs = [
+    { root: 'backend/internal/agentguide/skilldata', names: MCP_SKILL_SUFFIXES.map((suffix) => [`beeftv-${suffix}`, `${mcp.skillPrefix}-${suffix}`]) },
+    {
+      root: 'plugins/beeftv-skills/skills',
+      names: [
+        ...MCP_SKILL_SUFFIXES.map((suffix) => [`beeftv-${suffix}`, `${mcp.skillPrefix}-${suffix}`]),
+        ...MCP_PLUGIN_ONLY_SKILLS.map((kind) => [`${kind}-beeftv-skill`, `${mcp.skillPrefix}-${kind}-skill`]),
+      ],
+    },
+  ]
+  const renames = []
+
+  for (const { root, names } of skillDirs) {
+    const rootAbs = join(REPO_ROOT, root)
+    if (!existsSync(rootAbs)) continue
+    for (const [from, to] of names) {
+      const fromAbs = join(rootAbs, from)
+      const toAbs = join(rootAbs, to)
+      if (existsSync(fromAbs) && !existsSync(toAbs)) {
+        renameSync(fromAbs, toAbs)
+        renames.push([`${root}/${from}`, `${root}/${to}`])
+      }
+      if (!existsSync(toAbs)) continue
+      const skillPath = join(toAbs, 'SKILL.md')
+      if (!existsSync(skillPath)) continue
+      const text = readFileSync(skillPath, 'utf8')
+      const next = rewriteBrandedText(text, mcp)
+      if (next === text) continue
+      backupFile(`${root}/${to}/SKILL.md`, backedUp)
+      writeFileSync(skillPath, next, 'utf8')
+    }
+  }
+
+  // agentguide 的公开技能名与 embed 目录名必须同步，否则 init() 读不到嵌入副本。
+  rewriteMcpFile('backend/internal/agentguide/agentguide.go', (text, m, e) => {
+    let s = text
+    s = e.apply(s, 'const Name = "beeftv-canvas"', `const Name = "${m.skillPrefix}-canvas"`)
+    for (const suffix of MCP_SKILL_SUFFIXES) {
+      s = e.apply(s, `\t"beeftv-${suffix}",`, `\t"${m.skillPrefix}-${suffix}",`)
+    }
+    return s
+  }, mcp, backedUp)
+
+  // 技能插件包自身的清单：server 键名、插件名、作者与描述都会出现在 agent 的插件列表里。
+  for (const relPath of [
+    'plugins/beeftv-skills/plugin.json',
+    'plugins/beeftv-skills/.claude-plugin/plugin.json',
+    'plugins/beeftv-skills/mcp.json',
+    'plugins/beeftv-skills/mcp.claude.json',
+    'plugins/beeftv-skills/README.md',
+  ]) {
+    rewriteMcpFile(relPath, (text, m) => {
+      const next = rewriteBrandedText(text, m)
+      if (next === text) throw new Error(`[brand-overlay] MCP 覆写没有产生变化：${relPath}`)
+      return next
+    }, mcp, backedUp)
+  }
+
+  // ---- 4. 内置助手同源替换（serverName / 工具前缀 / env） ----
+  for (const relPath of ['plugins/deepseek-harness/connection.js', 'plugins/deepseek-harness/runtime.js', 'plugins/deepseek-harness/host.js']) {
+    rewriteMcpFile(relPath, (text, m, e) => {
+      let s = rewriteBrandedText(text, m)
+      for (const key of ['BASE_URL', 'CLIENT_ID', 'CLIENT_TOKEN']) {
+        s = replaceAllToken(s, `BEEFTV_${key}`, `${m.envPrefix}_${key}`)
+      }
+      if (s === text) throw new Error(`[brand-overlay] MCP 覆写没有产生变化：${relPath}`)
+      return s
+    }, mcp, backedUp)
+  }
+
+  // ---- 5. 前端 MCP 设置页的兜底文案 ----
+  rewriteMcpFile('web/src/pages/agents/agent-client-presentation.ts', (text, m, e) => {
+    let s = text
+    s = e.apply(s, '将 beeftv 项合并到 mcpServers', `将 ${m.serverName} 项合并到 mcpServers`)
+    return s
+  }, mcp, backedUp)
+
+  // ---- 6. 发布 smoke 的握手断言 ----
+  rewriteMcpFile('scripts/smoke-packaged-cli.py', (text, m, e) => {
+    let s = text
+    s = e.apply(s, 'initialized.get("serverInfo", {}).get("name") != "beeftv"', `initialized.get("serverInfo", {}).get("name") != "${m.serverName}"`)
+    s = e.apply(s, 'raise RuntimeError("initialize did not identify beeftv")', `raise RuntimeError("initialize did not identify ${m.serverName}")`)
+    s = e.apply(s, 'reached via beeftv.discover / beeftv.call.', `reached via ${m.serverName}.discover / ${m.serverName}.call.`)
+    return s
+  }, mcp, backedUp)
+
+  writeFileSync(MCP_RENAME_PATH, JSON.stringify(renames, null, 2) + '\n', 'utf8')
+  console.log(`[brand-overlay] mcp identifiers → server=${mcp.serverName} cli=${mcp.cliName} env=${mcp.envPrefix} skills=${mcp.skillPrefix}-*  (${renames.length} dir rename(s))`)
+}
+
 export function applyOverlay(runtime) {
   applyWebOverlay(runtime)
   mkdirSync(BACKUP_DIR, { recursive: true })
@@ -385,6 +759,12 @@ export function applyOverlay(runtime) {
     }
     copyFileSync(src, dst)
   }
+
+  // MCP 品牌参数化覆写放在最后：此时 preset / wails.json / 图标都已改完，
+  // 统一登记进 backedUp 再落盘 manifest，保证 restore 后 git 工作区归零。
+  applyMcpOverlay(runtime, backedUp)
+
+  writeFileSync(MANIFEST_PATH, JSON.stringify(backedUp, null, 2) + '\n', 'utf8')
 }
 
 export function restoreOverlay() {
@@ -395,6 +775,22 @@ export function restoreOverlay() {
     const dst = join(REPO_ROOT, relPath)
     if (existsSync(src)) {
       copyFileSync(src, dst)
+    }
+  }
+
+  // 目录改名（技能目录 beeftv-* → <skillPrefix>-*）必须在文件还原之后逆序还原，
+  // 否则新路径下的 SKILL.md 会被搬进旧目录，留下两份副本。
+  if (existsSync(MCP_RENAME_PATH)) {
+    const renames = JSON.parse(readFileSync(MCP_RENAME_PATH, 'utf8'))
+    for (const [fromRel, toRel] of [...renames].reverse()) {
+      const fromAbs = join(REPO_ROOT, fromRel)
+      const toAbs = join(REPO_ROOT, toRel)
+      if (!existsSync(toAbs) || existsSync(fromAbs)) continue
+      try {
+        renameSync(toAbs, fromAbs)
+      } catch (error) {
+        console.warn(`[brand-overlay] cannot restore directory name ${toRel} → ${fromRel}: ${error.message}`)
+      }
     }
   }
   // 备份目录里是逐文件还原的副本，文件一多就会被命令通道的「批量删除守护」拦下

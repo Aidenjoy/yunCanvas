@@ -77,5 +77,15 @@
 | `scripts/distribution-notices.mjs` | 用 `yuncanvas-shell/catalog/distribution-notices.mjs` 替换（品牌名/源码包前缀由占位符注入） | 「第三方许可与源码」页不再出现上游品牌名与上游仓库发行页链接；许可证清单与 FFmpeg 校验逻辑不变 |
 | `web/src/**/*.{ts,tsx}` 中的上游算力文案 | 短语级替换（`WEB_COPY_PHRASES`，仅匹配含中文的整句，不命中标识符） | 清理「BeefTV 官方算力」等仍硬编码在 UI 文案里的上游品牌名 |
 | `VERSION` | 写入 `runtime.appVersion`（唯一版本来源） | 让 `__APP_VERSION__`、`VITE_APP_VERSION` 与 `distributionNotices` 统一显示品牌版本（当前 1.0.3），而不是上游 2.6.2 |
+| `backend/internal/agentconnect/{launch,manager,skill}.go`、`backend/internal/handler/agent_clients.go` | `applyMcpOverlay` 按 `profile.mcp` 精确覆写 MCP server 键名、CLI 文件名、技能名与 `DATA_DIR/CLIENT_ID/CLIENT_TOKEN(_FILE)` 环境变量的**写侧**；同时注入旧 server 键与旧技能目录的清理逻辑，避免老机器双 server / 双技能 | restore 后源文件 100% 回到上游；profile 未声明 `mcp` 段时整段跳过，行为与上游完全一致 |
+| `backend/cmd/beeftv/{main,mcp_gateway,plugin_dev}.go` | `initialize.serverInfo.Name`、`<serverName>.discover` / `<serverName>.call`、工具 description、CLI usage/错误提示；新增 `envFirst()` 让所有 env **读侧**新前缀优先、旧 `BEEFTV_*` 兜底 | 同上；`beeftv.plugin/v2`、`.beeftv-plugin`、`.beeftv` 目录名、`beeftv.cn` 由豁免表保护，不改真实协议与域名 |
+| `backend/internal/agentguide/**`（含 `skilldata/*` 目录改名） | 技能公开名与 embed 目录名统一切成 `<skillPrefix>-*`，正文品牌与示例命令同步改写 | 目录改名记录在 `backup/renames.json`，`restoreOverlay()` 逆序还原 |
+| `plugins/beeftv-skills/**`（`skills/*` 目录改名 + `plugin.json` / `mcp*.json` / `README.md`） | 技能插件包 server 键、插件名、作者、描述与文档文案 | 同上；`https://beeftv.cn` 托管地址保持不变 |
+| `plugins/deepseek-harness/{connection,runtime,host}.js` | 内置助手的 `serverName`、`mcp__<serverName>__` 工具前缀与正则、三个连接 env | 同上；`/beeftv/app/` 内部路由与 `BEEFTV_PROVISION_CANCELLED` 错误码豁免 |
+| `web/src/pages/agents/agent-client-presentation.ts`、`scripts/smoke-packaged-cli.py` | 一键接入提示里的 server 名、发布 smoke 的 `initialize` 断言 | 同上 |
+| `backend/internal/operations/{external_guardrail,generation_submit,ops}.go` | 错误文案里的可执行指令 `beeftv approve` → `<cliName> approve`（大写品牌名由 source sweep 统一替换） | 这些文案经 `/ops` 被 `<serverName>.discover` 原样返回；CLI 改名后旧指令会让 Agent 执行失败 |
+| `backend/internal/operations/skill.go`、`backend/internal/skills/script_runner.go` | 技能脚本输出目录 env：写侧双写旧 `BEEFTV_OUTPUT_DIR` + `<envPrefix>_OUTPUT_DIR`，参数描述切新名 | 老脚本仍能读到旧名，MCP 参数 schema 不再泄露旧品牌 |
 
-门禁：`run.mjs` 在 `wails build` 之后执行 `verifyDistBranding()`，`web/dist` 里若仍有上游算力文案会直接失败，避免上游改措辞后短语替换静默失效。
+门禁：`run.mjs` 在 `wails build` 之后执行 `verifyDistBranding()`，`web/dist` 里若仍有上游算力文案会直接失败，避免上游改措辞后短语替换静默失效；紧接着执行 `mcp-brand-gate.mjs`，在 overlay 生效期间编译 `<cliName>`，用 stdio 实测 `mcp serve` 的 `serverInfo`（name + version）、`tools/list`、`resources/list`、`agent.guide`、`<serverName>.discover`（目录/分类/关键词三路，文案取自真实操作注册表）与 `canvas.digest`（真实 `creativebible.FormatDigest` 输出），以及 `<envPrefix>_*` / `BEEFTV_*` 双读（可用 `--skip-mcp-gate` 跳过）。
+
+MCP 覆写的每条替换都带「必须命中」校验：上游改了措辞会让构建直接失败，而不是静默留下旧品牌。旧的 MCP identifier 全部集中在 `profile.mcp`，白牌分支（如 `uyaogui`）只改 profile，不再改源码、也不占 Layer 2 配额。

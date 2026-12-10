@@ -212,6 +212,42 @@ if (!existsSync(capabilityOverrideSrc)) {
 cpSync(capabilityOverrideSrc, join(payloadDir, 'model-capabilities.json'))
 cpSync(join(REPO_ROOT, 'plugin-packages'), join(payloadDir, 'plugin-packages'), { recursive: true })
 
+// 随包 CLI：外部 Agent 一键接入执行的是 <exeDir>/cli/<cliName>[.exe]。
+// 必须在 overlay 生效期间编译——技能正文是 //go:embed、MCP 元信息是编译期常量，
+// 先 restore 再编译会把上游品牌重新打进安装包。
+if (runtime.mcp?.cliName) {
+  const cliDir = join(payloadDir, 'cli')
+  mkdirSync(cliDir, { recursive: true })
+  const cliOut = join(cliDir, `${runtime.mcp.cliName}.exe`)
+  const toolPaths = [
+    join(REPO_ROOT, '.local', 'bin'),
+    join(REPO_ROOT, '.local', 'tools', 'go', 'bin'),
+    join(REPO_ROOT, '.local', 'tools', 'mingw64', 'bin'),
+  ].filter(existsSync)
+  const cliEnv = { ...process.env }
+  if (toolPaths.length > 0) {
+    const pathKey = Object.keys(cliEnv).find(key => key.toLowerCase() === 'path') ?? 'PATH'
+    cliEnv[pathKey] = [...toolPaths, cliEnv[pathKey] ?? ''].join(delimiter)
+  }
+  const cliBuild = spawnSync('go', ['build', '-trimpath', '-o', cliOut, './cmd/beeftv'], {
+    cwd: join(REPO_ROOT, 'backend'),
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+    env: cliEnv,
+  })
+  if (cliBuild.status !== 0) {
+    console.error(`[package-win-installer] failed to build bundled CLI (exit ${cliBuild.status})`)
+    process.exit(1)
+  }
+  if (!existsSync(cliOut) || statSync(cliOut).size === 0) {
+    console.error(`[package-win-installer] bundled CLI missing or empty: ${cliOut}`)
+    process.exit(1)
+  }
+  console.log(`[package-win-installer] bundled CLI: cli/${runtime.mcp.cliName}.exe`)
+} else {
+  console.warn('[package-win-installer] profile has no mcp.cliName; skipping bundled CLI (one-click integration will be unavailable)')
+}
+
 const bunBin = findBun()
 const nodeRuntimeDir = ensureWindowsNodeRuntime()
 const agentHostDest = join(payloadDir, 'agent-host')

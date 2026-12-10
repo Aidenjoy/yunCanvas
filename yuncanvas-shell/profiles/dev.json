@@ -12,6 +12,13 @@
   "insecure": true,
   "utokenOnly": true,
   "hideUpstreamLinks": true,
+  "mcp": {
+    "serverName": "yuncanvas",
+    "cliName": "yuncanvas",
+    "skillPrefix": "yuncanvas",
+    "envPrefix": "YUNCANVAS",
+    "displayName": "云大师画布"
+  },
   "appVersion": "1.0.3",
   "updateFeedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
   "update": {

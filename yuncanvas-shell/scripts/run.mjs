@@ -382,6 +382,12 @@ try {
     // 品牌残留门禁：overlay 之后 dist 里不应再有上游算力文案，否则说明短语替换没命中。
     verifyDistBranding(runtime)
 
+    // MCP 零品牌门禁：编译 <cliName> 并实测 stdio 协议（serverInfo / tools / agent.guide / env 双读）。
+    // 必须在 overlay 仍生效时跑，所以放在 applyOverlay 之后、finally 的 restore 之前。
+    if (!args.includes('--skip-mcp-gate')) {
+      runSync('node', ['yuncanvas-shell/scripts/mcp-brand-gate.mjs', `--env=${runtime.env}`], REPO_ROOT)
+    }
+
     // `dist*` wraps the freshly built payload into the platform installer, so one command is enough.
     // `build*` stops at the bare executable.
     if (cmd.startsWith('dist')) {

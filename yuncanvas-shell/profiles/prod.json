@@ -12,6 +12,13 @@
   "insecure": false,
   "utokenOnly": true,
   "hideUpstreamLinks": true,
+  "mcp": {
+    "serverName": "yuncanvas",
+    "cliName": "yuncanvas",
+    "skillPrefix": "yuncanvas",
+    "envPrefix": "YUNCANVAS",
+    "displayName": "云大师画布"
+  },
   "appVersion": "1.0.3",
   "updateFeedUrl": "https://token.yundashi.com/api/v2/releases/latest",
   "update": {

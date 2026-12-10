@@ -257,6 +257,39 @@ if (!existsSync(appPath)) {
 
 assertBinaryArchitecture(appPath, runtime.artifactPrefix, arch)
 
+// 随包 CLI：外部 Agent 一键接入执行的是 Contents/MacOS/cli/<cliName>。
+// 必须在这里（overlay 生效、codesign 之前）编译：技能正文是 //go:embed、
+// MCP 元信息是编译期常量，先 restore 或先签名都会打出旧品牌 / 破坏签名。
+if (runtime.mcp?.cliName) {
+  const cliDir = join(appPath, 'Contents', 'MacOS', 'cli')
+  mkdirSync(cliDir, { recursive: true })
+  const cliOut = join(cliDir, runtime.mcp.cliName)
+  const cliEnv = {
+    ...process.env,
+    GOOS: 'darwin',
+    GOARCH: arch === 'arm64' ? 'arm64' : 'amd64',
+    // CLI 不依赖任何 cgo 包（go list -deps ./cmd/beeftv 为空），显式关闭才能
+    // 在 x64 ↔ arm64 之间交叉编译；开着会在缺少交叉 C 工具链时直接失败。
+    CGO_ENABLED: '0',
+  }
+  const cliBuild = spawnSync('go', ['build', '-trimpath', '-o', cliOut, './cmd/beeftv'], {
+    cwd: join(REPO_ROOT, 'backend'),
+    stdio: 'inherit',
+    env: cliEnv,
+  })
+  if (cliBuild.status !== 0) {
+    console.error(`[package-mac-app] failed to build bundled CLI (exit ${cliBuild.status})`)
+    process.exit(1)
+  }
+  if (!existsSync(cliOut) || statSync(cliOut).size === 0) {
+    console.error(`[package-mac-app] bundled CLI missing or empty: ${cliOut}`)
+    process.exit(1)
+  }
+  console.log(`[package-mac-app] bundled CLI: Contents/MacOS/cli/${runtime.mcp.cliName}`)
+} else {
+  console.warn('[package-mac-app] profile has no mcp.cliName; skipping bundled CLI (one-click integration will be unavailable)')
+}
+
 // 1. Bundle the runtime contract. contract.go probes <exeDir>/yuncanvas-runtime.json and
 // <exeDir>/../Resources/yuncanvas-runtime.json; inside an .app that second path is Contents/Resources.
 const resourcesDir = join(appPath, 'Contents', 'Resources')

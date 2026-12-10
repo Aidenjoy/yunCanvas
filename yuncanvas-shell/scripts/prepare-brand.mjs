@@ -22,6 +22,41 @@ const REQUIRED_STRINGS = [
   'utokenBaseUrl',
 ]
 
+// MCP 品牌标识：构建期由 brand-overlay 精确覆写源码里的上游标识符，因此必须是
+// 可安全嵌入命令行 / JSON 键 / 环境变量名的稳定 slug。白牌分支（如 uyaogui）只改
+// profile，不需要再动任何源码。
+const MCP_STRING_FIELDS = ['serverName', 'cliName', 'skillPrefix', 'envPrefix', 'displayName']
+const MCP_SLUG_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u
+const MCP_ENV_PATTERN = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/u
+
+function validateMcp(profileName, mcp) {
+  if (mcp === undefined) return
+  if (!mcp || typeof mcp !== 'object' || Array.isArray(mcp)) {
+    throw new Error(`Profile ${profileName} has invalid mcp section`)
+  }
+  for (const key of MCP_STRING_FIELDS) {
+    if (typeof mcp[key] !== 'string' || mcp[key].trim() === '') {
+      throw new Error(`Profile ${profileName} mcp missing required string field: ${key}`)
+    }
+  }
+  for (const key of ['serverName', 'cliName', 'skillPrefix']) {
+    if (!MCP_SLUG_PATTERN.test(mcp[key])) {
+      throw new Error(`Profile ${profileName} mcp.${key} must be a lowercase slug (a-z, 0-9, -): ${mcp[key]}`)
+    }
+  }
+  if (!MCP_ENV_PATTERN.test(mcp.envPrefix)) {
+    throw new Error(`Profile ${profileName} mcp.envPrefix must be UPPER_SNAKE: ${mcp.envPrefix}`)
+  }
+  // envPrefix 会拼成 YUNCANVAS_CLIENT_TOKEN 之类的变量名；下划线结尾会拼出双下划线。
+  if (mcp.envPrefix.endsWith('_')) {
+    throw new Error(`Profile ${profileName} mcp.envPrefix must not end with "_"`)
+  }
+  // serverName 直接进 MCP 键名与工具名前缀（<serverName>.discover），不能带点或斜杠。
+  if (mcp.serverName.includes('.') || mcp.serverName.includes('/')) {
+    throw new Error(`Profile ${profileName} mcp.serverName must not contain "." or "/"`)
+  }
+}
+
 export function prepareBrand(profileName = 'dev') {
   const profilePath = join(SHELL_ROOT, 'profiles', `${profileName}.json`)
   const raw = JSON.parse(readFileSync(profilePath, 'utf8'))
@@ -37,6 +72,7 @@ export function prepareBrand(profileName = 'dev') {
   if (typeof raw.insecure !== 'boolean' || typeof raw.utokenOnly !== 'boolean' || typeof raw.hideUpstreamLinks !== 'boolean') {
     throw new Error(`Profile ${profileName} has invalid boolean flags`)
   }
+  validateMcp(profileName, raw.mcp)
   if (raw.env === 'prod') {
     if (!raw.utokenBaseUrl.startsWith('https://')) {
       throw new Error(`prod profile requires https:// utokenBaseUrl, got: ${raw.utokenBaseUrl}`)
