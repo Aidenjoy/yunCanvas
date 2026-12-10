@@ -652,7 +652,13 @@ func TestBuildMediaUpstreamBodyNormalizesWan3PixelRatio(t *testing.T) {
 		{"1024x1024", "1:1"},
 		{"1792x1024", "16:9"},
 		{"1024x1792", "9:16"},
+		{"1360x1024", "4:3"},
+		{"1024x768", "4:3"},
+		{"1024x1360", "3:4"},
+		{"1344x576", "21:9"},
 		{"16:9", "16:9"},
+		{"4:3", "4:3"},
+		{"adaptive", "adaptive"},
 	}
 	for _, tc := range cases {
 		_, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
@@ -672,5 +678,59 @@ func TestBuildMediaUpstreamBodyNormalizesWan3PixelRatio(t *testing.T) {
 		if params == nil || params["ratio"] != tc.want {
 			t.Fatalf("%s: parameters.ratio = %v, want %s", tc.ratio, metadata["parameters"], tc.want)
 		}
+	}
+}
+
+// 旧节点可能只带 ratio 键（桥接层把它当 aspect_ratio 的兜底），像素写法也要归一。
+func TestBuildMediaUpstreamBodyNormalizesWan3LegacyRatioKey(t *testing.T) {
+	_, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+		MediaType: "video",
+		Model:     "wan3.0-video",
+		Options:   map[string]any{"ratio": "1024x1024"},
+		Input: struct {
+			Prompt     string                 `json:"prompt"`
+			References []mediaSubmitReference `json:"references"`
+		}{Prompt: "p"},
+	})
+	if body["ratio"] != "1:1" {
+		t.Fatalf("ratio = %v, want 1:1", body["ratio"])
+	}
+	if _, exists := body["aspect_ratio"]; exists {
+		t.Fatalf("未提供 aspect_ratio 时不应凭空补一个: %v", body["aspect_ratio"])
+	}
+	metadata, _ := body["metadata"].(map[string]any)
+	params, _ := metadata["parameters"].(map[string]any)
+	if params == nil || params["ratio"] != "1:1" {
+		t.Fatalf("parameters.ratio = %v, want 1:1", metadata["parameters"])
+	}
+}
+
+// 绑定必须存提交时实际使用的档位：wan3 的 4K 会被降到 1080P，查询不能再去选 4K Key。
+func TestMediaTaskBindingStoresNormalizedWan3Resolution(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"task-4k","status":"queued"}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	submit := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+		`{"task_ref":"ref-4k","media_type":"video","model":"wan3.0-video","options":{"resolution":"4k","aspect_ratio":"16:9"},"input":{"prompt":"p"}}`))
+	submit.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(rec, submit)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	binding, ok := b.lookupMediaTaskBinding("ref-4k")
+	if !ok {
+		t.Fatalf("未保存任务绑定")
+	}
+	if binding.Resolution != "1080P" {
+		t.Fatalf("binding.Resolution = %q, want 1080P（与提交时一致）", binding.Resolution)
+	}
+	if _, is4K := binding.queryKeySpec(); is4K {
+		t.Fatalf("查询不应再按 4K Key 规格选路")
 	}
 }

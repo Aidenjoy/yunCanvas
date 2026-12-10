@@ -329,12 +329,18 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 	}
 
 	if taskID != "" && taskID != req.TaskRef {
+		// wan3 提交时分辨率已被归一成 480P/720P/1080P，绑定必须存归一后的档位，
+		// 否则查询会按原始 "4k" 去选 4K Key，与提交时实际使用的 Key 不一致。
+		bindingResolution := mediaStringOption(req.Options, "resolution")
+		if isWan3VideoModel(req.Model) {
+			bindingResolution = normalizeWan3ResolutionTier(req.Options)
+		}
 		binding := mediaTaskBinding{
 			TaskRef:        req.TaskRef,
 			UpstreamTaskID: taskID,
 			MediaType:      req.MediaType,
 			Model:          req.Model,
-			Resolution:     mediaStringOption(req.Options, "resolution"),
+			Resolution:     bindingResolution,
 		}
 		_ = b.saveMediaTaskBinding(binding)
 	}

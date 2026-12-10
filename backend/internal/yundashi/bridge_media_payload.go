@@ -1,6 +1,7 @@
 package yundashi
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -95,8 +96,26 @@ func orderVideoFrameImages(refs []mediaSubmitReference) ([]string, string) {
 	return rest, ""
 }
 
+// wan3AspectRatios 是 wan3 支持的画幅，顺序与能力覆盖表（yuncanvas-catalog-v1）一致。
+var wan3AspectRatios = []struct {
+	label string
+	value float64
+}{
+	{"16:9", 16.0 / 9.0},
+	{"9:16", 9.0 / 16.0},
+	{"1:1", 1},
+	{"4:3", 4.0 / 3.0},
+	{"3:4", 3.0 / 4.0},
+	{"21:9", 21.0 / 9.0},
+}
+
+// wan3AspectTolerance 是相对误差上限：1792x1024（1.75）、1344x576（2.33）
+// 这类非精确像素预设要能归到最接近的支持画幅，而 3:2（1.5）不该被 16:9 抢走。
+const wan3AspectTolerance = 0.1
+
 // normalizeWan3AspectRatio 把旧画布节点里存成像素尺寸的画幅
-// （1024x1024 / 1792x1024 / 1024x1792）归一成 wan3 接受的 1:1 / 16:9 / 9:16。
+// （1024x1024 / 1792x1024 / 1024x1792 / 1360x1024 …）归一成 wan3 接受的
+// 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9。
 // 1.0.0 的图片尺寸字段与视频画幅字段共用同一个 config.size，
 // 升级后老节点会把 "1024x1024" 原样带进 aspect_ratio。
 func normalizeWan3AspectRatio(ratio string) string {
@@ -113,6 +132,19 @@ func normalizeWan3AspectRatio(ratio string) string {
 	if widthErr != nil || heightErr != nil || width <= 0 || height <= 0 {
 		return ""
 	}
+	aspect := float64(width) / float64(height)
+	best := ""
+	bestDiff := wan3AspectTolerance
+	for _, candidate := range wan3AspectRatios {
+		diff := math.Abs(aspect-candidate.value) / candidate.value
+		if diff <= bestDiff {
+			best, bestDiff = candidate.label, diff
+		}
+	}
+	if best != "" {
+		return best
+	}
+	// wan3 不支持的中间比例（如 3:2）退回按横竖取最接近的常用档位。
 	switch {
 	case width == height:
 		return "1:1"
@@ -294,15 +326,19 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 		resolution := normalizeVideoResolutionTier(mediaStringOption(options, "resolution"))
 		if wan3 {
 			// 旧画布节点把图片尺寸共用给视频画幅，升级后会带出 "1024x1024"；
-			// wan3 只认比例写法，这里先归一，避免把像素串当画幅透给上游。
-			if raw := mediaStringOption(options, "aspect_ratio"); raw != "" {
-				normalized := normalizeWan3AspectRatio(raw)
-				options["aspect_ratio"] = normalized
-				if normalized != "" {
-					body["aspect_ratio"] = normalized
-				} else {
-					delete(body, "aspect_ratio")
+			// wan3 只认比例写法，这里把两种画幅键都归一，避免像素串透给上游。
+			for _, key := range []string{"aspect_ratio", "ratio"} {
+				raw := mediaStringOption(options, key)
+				if raw == "" {
+					continue
 				}
+				normalized := normalizeWan3AspectRatio(raw)
+				options[key] = normalized
+				if normalized != "" {
+					body[key] = normalized
+					continue
+				}
+				delete(body, key)
 			}
 			// wan3 只认分辨率档：分辨率统一归一成大写 480P/720P/1080P，
 			// 空值、像素尺寸、4K 都在这里被收敛，不再透给上游触发 400。
