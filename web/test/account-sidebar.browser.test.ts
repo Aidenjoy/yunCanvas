@@ -439,7 +439,7 @@ test("opening sidebar account modal never auto-starts OAuth; explicit login, cha
     }
 }, 30000);
 
-test("catalog_failed keeps authenticated account identity/wallet and retries backend catalog finalize", async () => {
+test("catalog_failed keeps authenticated account identity and retries backend catalog finalize", async () => {
     connectionState = "catalog_failed";
     const page = await browser.newPage({ viewport: { width: 960, height: 760 } });
     try {
@@ -452,7 +452,6 @@ test("catalog_failed keeps authenticated account identity/wallet and retries bac
         const modal = page.locator(".account-settings-modal");
         await modal.waitFor();
         expect(startCalls).toBe(0);
-        expect(await modal.getByRole("button", { name: "余额与用量" }).isDisabled()).toBe(false);
         expect(await modal.innerText()).toContain("模型列表读取失败，请重试");
 
         await modal.getByRole("button", { name: "模型", exact: true }).click();

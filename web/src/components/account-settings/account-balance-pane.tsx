@@ -443,7 +443,6 @@ export function AccountBalancePane() {
             <div><span className="account-balance-label">可用余额</span><div className="account-balance-value">{formatBalanceDisplay(connected, connection?.balance, displayedBalanceCny)}</div>
                 {!connected ? <p>登录后查看账户余额</p> : balanceRefreshFailed && topUpState !== "ready" ? <p role="status">余额同步失败，当前展示上次记录</p> : connection?.balance === "zero" || displayedBalanceCny === "0.00" ? <p>充值后即可使用</p> : null}
             </div>
-            <Button disabled={!connected || busy} onClick={() => void account.openAccount()}>余额与用量</Button>
         </div>
         <section className="account-recharge" aria-labelledby="account-recharge-title">
             <div className="account-recharge-heading">

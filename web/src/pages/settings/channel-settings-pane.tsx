@@ -56,7 +56,7 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
     const [newChannelId, setNewChannelId] = useState<string | null>(null);
     const [serviceEditor, setServiceEditor] = useState<ModelChannel | null | undefined>(undefined);
     const [pluginServiceIds, setPluginServiceIds] = useState<ReadonlySet<string>>(() => new Set());
-    const { connection: beefConnection, busy: beefBusy, catalogSyncFailed, connect, cancel, disconnect, retryCatalog, openAccount, noteCatalogConfigRevision } = useBeefTVConnection();
+    const { connection: beefConnection, busy: beefBusy, catalogSyncFailed, connect, cancel, disconnect, retryCatalog, noteCatalogConfigRevision } = useBeefTVConnection();
     const requests = useRef(createChannelCatalogRequests());
     const deleting = useRef(new Set<string>());
     const [deleteFailures, setDeleteFailures] = useState<Record<string, string>>({});
@@ -365,7 +365,6 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
                                                 onCancel={() => void cancel()}
                                                 onRetry={() => void connect()}
                                                 onDisconnect={() => void disconnect()}
-                                                onWallet={() => void openAccount()}
                                             />
                                         ) : null}
                                         {!topazUpscale ? (

@@ -9,7 +9,6 @@ export function BeefTVConnectionActions({
     onCancel,
     onRetry,
     onDisconnect,
-    onWallet,
 }: {
     connection: BeefTVConnectionSummary | null;
     busy: boolean;
@@ -17,7 +16,6 @@ export function BeefTVConnectionActions({
     onCancel: () => void;
     onRetry: () => void;
     onDisconnect: () => void;
-    onWallet: () => void;
 }) {
     const brandName = useUserStore((state) => state.brand?.productName || "BeefTV");
     const state = connection?.state || "disconnected";
@@ -37,9 +35,6 @@ export function BeefTVConnectionActions({
     if (state === "connected") {
         return (
             <>
-                <Button className={buttonClass} size="small" onClick={onWallet}>
-                    打开 {brandName} 账户
-                </Button>
                 <Button className={buttonClass} size="small" loading={busy} onClick={onDisconnect}>
                     断开连接
                 </Button>

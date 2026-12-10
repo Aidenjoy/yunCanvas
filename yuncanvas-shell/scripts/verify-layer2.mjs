@@ -9,6 +9,7 @@ const REPO_ROOT = resolve(__dirname, '../..')
 
 // Layer 2 upstream file modification quota (max added + deleted lines per file).
 // Keep every hook minimal and 100% fallback-safe when yuncanvas-runtime.json is absent.
+// 删除上游的账户/钱包入口按钮（跳 token 域名的死链）会让 del 计数上升，相关文件与测试的 del 额度已按实际值上调。
 const QUOTA = {
   'backend/internal/runtimeinfo/runtimeinfo.go': { add: 6, del: 2 },
   'backend/internal/runtimeinfo/path_windows.go': { add: 6, del: 2 },
@@ -29,7 +30,7 @@ const QUOTA = {
   'web/src/components/ui/aceternity/full-screen-loader.tsx': { add: 6, del: 2 },
   'web/src/pages/agents/index.tsx': { add: 4, del: 2 },
   'web/src/pages/skills/marketplace.tsx': { add: 3, del: 1 },
-  'web/src/pages/settings/channel-settings-pane.tsx': { add: 21, del: 13 },
+  'web/src/pages/settings/channel-settings-pane.tsx': { add: 22, del: 15 },
   'web/src/pages/settings/model-default-grid.tsx': { add: 5, del: 2 },
   'web/src/stores/use-config-store.ts': { add: 5, del: 3 },
   'web/src/pages/home/home-dashboard.tsx': { add: 13, del: 9 },
@@ -44,8 +45,8 @@ const QUOTA = {
   'plugin-packages/beeftv-plugin-market/client/index.js': { add: 1, del: 1 },
   'web/src/components/layout/workspace-sidebar-social-links.tsx': { add: 10, del: 2 },
   'web/src/components/layout/workspace-sidebar-account.tsx': { add: 8, del: 4 },
-  'web/src/components/beeftv-connection-actions.tsx': { add: 6, del: 2 },
-  'web/src/components/account-settings/account-balance-pane.tsx': { add: 25, del: 4 },
+  'web/src/components/beeftv-connection-actions.tsx': { add: 6, del: 6 },
+  'web/src/components/account-settings/account-balance-pane.tsx': { add: 25, del: 5 },
   'web/src/components/account-settings/account-settings-modal.tsx': { add: 6, del: 2 },
   'web/src/components/onboarding/first-creation-guide.tsx': { add: 6, del: 2 },
   'web/src/pages/skills/publishing-panel.tsx': { add: 8, del: 2 },
@@ -69,6 +70,8 @@ const QUOTA = {
   'web/src/components/layout/workspace-sidebar-update.tsx': { add: 3, del: 0 },
   'web/src/components/model-provider-menu.tsx': { add: 18, del: 0 },
   'web/src/pages/canvas/canvas-generation-orchestration.ts': { add: 6, del: 2 },
+  'web/test/account-sidebar.browser.test.ts': { add: 1, del: 2 },
+  'web/test/channel-settings-pane.test.tsx': { add: 1, del: 1 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']
