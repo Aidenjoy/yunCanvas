@@ -76,6 +76,6 @@
 | `web/src/components/layout/app-changelog.zh.ts` | 用 `yuncanvas-shell/catalog/app-changelog.zh.ts` 整体替换 | 应用内「更新日志」只展示云大师画布 v1.0.0 的真实功能，去掉上游 v2.6.2 及历史条目 |
 | `scripts/distribution-notices.mjs` | 用 `yuncanvas-shell/catalog/distribution-notices.mjs` 替换（品牌名/源码包前缀由占位符注入） | 「第三方许可与源码」页不再出现上游品牌名与上游仓库发行页链接；许可证清单与 FFmpeg 校验逻辑不变 |
 | `web/src/**/*.{ts,tsx}` 中的上游算力文案 | 短语级替换（`WEB_COPY_PHRASES`，仅匹配含中文的整句，不命中标识符） | 清理「BeefTV 官方算力」等仍硬编码在 UI 文案里的上游品牌名 |
-| `VERSION` | 写入 `runtime.appVersion`（唯一版本来源） | 让 `__APP_VERSION__`、`VITE_APP_VERSION` 与 `distributionNotices` 统一显示品牌版本（当前 1.0.2），而不是上游 2.6.2 |
+| `VERSION` | 写入 `runtime.appVersion`（唯一版本来源） | 让 `__APP_VERSION__`、`VITE_APP_VERSION` 与 `distributionNotices` 统一显示品牌版本（当前 1.0.3），而不是上游 2.6.2 |
 
 门禁：`run.mjs` 在 `wails build` 之后执行 `verifyDistBranding()`，`web/dist` 里若仍有上游算力文案会直接失败，避免上游改措辞后短语替换静默失效。

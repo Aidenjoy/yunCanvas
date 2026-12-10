@@ -12,7 +12,7 @@
   "insecure": true,
   "utokenOnly": true,
   "hideUpstreamLinks": true,
-  "appVersion": "1.0.2",
+  "appVersion": "1.0.3",
   "updateFeedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
   "update": {
     "feedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
