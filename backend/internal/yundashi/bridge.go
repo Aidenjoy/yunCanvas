@@ -12,12 +12,16 @@ import (
 	"net/http/cookiejar"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const sessionFileName = "yundashi-session.json"
+const (
+	sessionFileName    = "yundashi-session.json"
+	bridgePortFileName = "bridge-port"
+)
 
 type Bridge struct {
 	contract     RuntimeContract
@@ -61,7 +65,32 @@ type persistedSession struct {
 	Group          string `json:"group"`
 }
 
-// StartBridge starts the in-process 127.0.0.1:0 utoken protocol bridge when yundashi.Active() is true.
+func listenBridgePort(dataDir string) (net.Listener, error) {
+	portPath := ""
+	if strings.TrimSpace(dataDir) != "" {
+		portPath = filepath.Join(dataDir, bridgePortFileName)
+		if raw, err := os.ReadFile(portPath); err == nil {
+			if port, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil && port > 0 && port <= 65535 {
+				if ln, listenErr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); listenErr == nil {
+					return ln, nil
+				}
+			}
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	if portPath != "" {
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+			_ = os.MkdirAll(filepath.Dir(portPath), 0o755)
+			_ = os.WriteFile(portPath, []byte(strconv.Itoa(tcpAddr.Port)), 0o600)
+		}
+	}
+	return ln, nil
+}
+
+// StartBridge starts the in-process 127.0.0.1:<port> utoken protocol bridge when yundashi.Active() is true.
 func StartBridge(dataDir string) (*Bridge, error) {
 	contract, ok := Contract()
 	if !ok {
@@ -71,9 +100,9 @@ func StartBridge(dataDir string) (*Bridge, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create cookie jar: %w", err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenBridgePort(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("listen 127.0.0.1:0: %w", err)
+		return nil, fmt.Errorf("listen 127.0.0.1: %w", err)
 	}
 	origin := "http://" + ln.Addr().String()
 	b := &Bridge{

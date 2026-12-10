@@ -309,13 +309,14 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 			return jsonMediaResult(http.StatusBadRequest, "empty_image_outputs", "upstream", "上游未返回有效的图片结果"), nil
 		}
 		out := map[string]any{
-			"task_ref":   req.TaskRef,
-			"task_id":    taskID,
-			"id":         taskID,
-			"media_type": req.MediaType,
-			"status":     "completed",
-			"outputs":    outputs,
-			"result":     parsed,
+			"task_ref":    req.TaskRef,
+			"task_id":     taskID,
+			"id":          taskID,
+			"media_type":  req.MediaType,
+			"status":      "completed",
+			"usage_state": "completed",
+			"outputs":     outputs,
+			"result":      parsed,
 		}
 		if usage, ok := parsed["usage"]; ok && usage != nil {
 			out["usage"] = usage
@@ -337,14 +338,20 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		}
 		_ = b.saveMediaTaskBinding(binding)
 	}
-	result := mediaOKResult(map[string]any{
+	submitPayload := map[string]any{
 		"task_ref":   req.TaskRef,
 		"task_id":    taskID,
 		"id":         taskID,
 		"media_type": req.MediaType,
 		"status":     status,
 		"result":     parsed,
-	})
+	}
+	if status == "completed" {
+		submitPayload["usage_state"] = "completed"
+	} else if status == "failed" {
+		submitPayload["usage_state"] = "failed"
+	}
+	result := mediaOKResult(submitPayload)
 	// 视频提交只做去重缓存，不能标记成可查询终态，否则轮询会一直读到 queued。
 	b.storeMediaResult(req.TaskRef, result, false)
 	return result, nil
@@ -470,6 +477,49 @@ func isUpstreamRequestValidationFailure(body []byte) bool {
 		}
 	}
 	return false
+}
+
+func friendlyMediaErrorMessage(code, message string) string {
+	combined := strings.ToLower(strings.TrimSpace(code) + " " + strings.TrimSpace(message))
+	switch {
+	case strings.Contains(combined, "datainspectionfailed") ||
+		strings.Contains(combined, "green net check rejected") ||
+		strings.Contains(combined, "content_policy") ||
+		strings.Contains(combined, "content_filter") ||
+		strings.Contains(combined, "safety") ||
+		strings.Contains(combined, "sensitive") ||
+		strings.Contains(combined, "moderation") ||
+		strings.Contains(combined, "审核") ||
+		strings.Contains(combined, "违规"):
+		return "生成结果未通过内容安全审核，请调整提示词或参考图后重试"
+	case strings.Contains(combined, "insufficient_quota") ||
+		strings.Contains(combined, "insufficient_balance") ||
+		strings.Contains(combined, "quota") ||
+		strings.Contains(combined, "余额不足") ||
+		strings.Contains(combined, "额度不足"):
+		return "账户余额不足，请充值后重试"
+	case strings.Contains(combined, "timeout") ||
+		strings.Contains(combined, "deadline exceeded") ||
+		strings.Contains(combined, "timed out"):
+		return "上游模型响应超时，请稍后重试"
+	case strings.Contains(combined, "cancelled") ||
+		strings.Contains(combined, "canceled") ||
+		strings.Contains(combined, "expired"):
+		return "任务已取消或已过期，请重新生成"
+	case strings.Contains(combined, "invalid_") ||
+		strings.Contains(combined, "duration must be") ||
+		strings.Contains(combined, "convert_to_") ||
+		strings.Contains(combined, "bad_request") ||
+		strings.Contains(combined, "unsupported"):
+		if strings.TrimSpace(message) != "" {
+			return strings.TrimSpace(message)
+		}
+		return "请求参数不符合当前模型要求，请调整参数后重试"
+	}
+	if strings.TrimSpace(message) != "" {
+		return strings.TrimSpace(message)
+	}
+	return "视频生成失败，请稍后重试"
 }
 
 func extractUpstreamErrorFields(body []byte) (string, string) {
@@ -688,12 +738,15 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 		out["metadata"] = meta
 	}
 	if videoURL := extractVideoURL(parsed); videoURL != "" && status == "completed" {
+		out["usage_state"] = "completed"
 		out["outputs"] = []map[string]any{
 			{
 				"kind": mediaType,
 				"url":  videoURL,
 			},
 		}
+	} else if status == "completed" {
+		out["usage_state"] = "completed"
 	}
 	if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
 		code, _ := errObj["code"].(string)
@@ -704,18 +757,23 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(msg) == "" {
 			msg = "视频生成失败"
 		}
+		out["status"] = "failed"
+		out["usage_state"] = "failed"
 		out["error"] = map[string]any{
-			"code":     code,
-			"category": "upstream",
-			"message":  msg,
-			"task_id":  binding.UpstreamTaskID,
+			"code":         code,
+			"category":     "upstream",
+			"message":      msg,
+			"user_message": friendlyMediaErrorMessage(code, msg),
+			"task_id":      binding.UpstreamTaskID,
 		}
 	} else if status == "failed" {
+		out["usage_state"] = "failed"
 		out["error"] = map[string]any{
-			"code":     "media_task_failed",
-			"category": "upstream",
-			"message":  "视频生成失败",
-			"task_id":  binding.UpstreamTaskID,
+			"code":         "media_task_failed",
+			"category":     "upstream",
+			"message":      "视频生成失败",
+			"user_message": friendlyMediaErrorMessage(rawStatus, ""),
+			"task_id":      binding.UpstreamTaskID,
 		}
 	}
 	result := mediaOKResult(out)
@@ -728,16 +786,18 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 // finishMediaTask 输出一个确定的 failed 终态，并缓存下来避免重复判定。
 func (b *Bridge) finishMediaTask(w http.ResponseWriter, taskRef string, binding mediaTaskBinding, mediaType, code, category, message string) {
 	b.clearMediaQueryFaults(taskRef)
+	userMsg := friendlyMediaErrorMessage(code, message)
 	out := map[string]any{
-		"task_ref":   taskRef,
-		"task_id":    binding.UpstreamTaskID,
-		"media_type": mediaType,
-		"status":     "failed",
+		"task_ref":    taskRef,
+		"task_id":     binding.UpstreamTaskID,
+		"media_type":  mediaType,
+		"status":      "failed",
+		"usage_state": "failed",
 		"error": map[string]any{
 			"code":         code,
 			"category":     category,
 			"message":      message,
-			"user_message": message,
+			"user_message": userMsg,
 			"task_id":      binding.UpstreamTaskID,
 		},
 	}
