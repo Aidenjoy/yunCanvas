@@ -18,9 +18,9 @@ func (b *Bridge) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, err := url.Parse(b.contract.UtokenBaseURL)
+	target, err := url.Parse(b.contract.APIBaseURL())
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "invalid utokenBaseUrl"})
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "invalid apiBaseUrl"})
 		return
 	}
 

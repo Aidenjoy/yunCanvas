@@ -255,7 +255,7 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 	if err != nil {
 		return mediaResult{}, err
 	}
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL(targetPath), bytes.NewReader(encoded))
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL(targetPath), bytes.NewReader(encoded))
 	if err != nil {
 		return mediaResult{}, err
 	}
@@ -593,7 +593,7 @@ func extractVideoStatus(parsed map[string]any) string {
 
 func (b *Bridge) doVideoQuery(r *http.Request, prefix, upstreamTaskID, model string, is4K bool) (int, http.Header, []byte, error) {
 	targetPath := prefix + url.PathEscape(upstreamTaskID)
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, b.utokenURL(targetPath), nil)
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, b.apiURL(targetPath), nil)
 	if err != nil {
 		return 0, nil, nil, err
 	}

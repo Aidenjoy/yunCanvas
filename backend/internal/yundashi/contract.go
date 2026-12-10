@@ -31,6 +31,11 @@ type RuntimeContract struct {
 	DataDirName       string          `json:"dataDirName"`
 	RuntimeDirName    string          `json:"runtimeDirName"`
 	UtokenBaseURL     string          `json:"utokenBaseUrl"`
+	// AuthBase 只承载登录链路（浏览器授权页、换票、撤销）。登录域名与业务域名可能不同，
+	// 例如登录走 canvas.uyaogui.com、业务接口走 token.uyaogui.com。
+	AuthBase string `json:"authBaseUrl,omitempty"`
+	// APIBase 承载除登录外的全部业务接口（模型目录、媒体、额度、代理、充值）。
+	APIBase           string          `json:"apiBaseUrl,omitempty"`
 	Insecure          bool            `json:"insecure"`
 	UtokenOnly        bool            `json:"utokenOnly"`
 	HideUpstreamLinks bool            `json:"hideUpstreamLinks"`
@@ -69,7 +74,7 @@ func loadContract(candidates []string) (RuntimeContract, bool) {
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			continue
 		}
-		if parsed.Version != 1 || strings.TrimSpace(parsed.UtokenBaseURL) == "" {
+		if parsed.Version != 1 || parsed.APIBaseURL() == "" {
 			continue
 		}
 		return parsed, true
@@ -194,8 +199,49 @@ func RuntimeDirName() string {
 	return strings.TrimSpace(loadedContract.RuntimeDirName)
 }
 
-// ManagedOrigin returns the active managed origin (loopback bridge if set, else UtokenBaseURL),
-// or "" when inactive.
+// normalizeBaseURL 去掉首尾空白与结尾斜杠，保证拼接路径时不出现双斜杠。
+func normalizeBaseURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+// APIBaseURL 返回业务接口域名：优先 apiBaseUrl，旧契约缺省时回退 utokenBaseUrl。
+// 登录域名（authBaseUrl）永远不会被当作业务域名返回。
+func (c RuntimeContract) APIBaseURL() string {
+	if base := normalizeBaseURL(c.APIBase); base != "" {
+		return base
+	}
+	return normalizeBaseURL(c.UtokenBaseURL)
+}
+
+// AuthBaseURL 返回登录链路域名：优先 authBaseUrl，缺省时回退 APIBaseURL，
+// 保证只有 utokenBaseUrl 的旧契约行为完全不变。
+func (c RuntimeContract) AuthBaseURL() string {
+	if base := normalizeBaseURL(c.AuthBase); base != "" {
+		return base
+	}
+	return c.APIBaseURL()
+}
+
+// APIBaseURL 返回当前契约的业务接口域名，未激活时返回空串。
+func APIBaseURL() string {
+	load()
+	if !loaded {
+		return ""
+	}
+	return loadedContract.APIBaseURL()
+}
+
+// AuthBaseURL 返回当前契约的登录链路域名，未激活时返回空串。
+func AuthBaseURL() string {
+	load()
+	if !loaded {
+		return ""
+	}
+	return loadedContract.AuthBaseURL()
+}
+
+// ManagedOrigin 返回受管业务源（本地桥接优先，否则 API 域名），未激活时返回空串。
+// 上游 BeefTV 兼容层用它定位模型/媒体/额度接口，因此这里只能是业务域名。
 func ManagedOrigin() string {
 	load()
 	if !loaded {
@@ -207,7 +253,7 @@ func ManagedOrigin() string {
 	if override != "" {
 		return override
 	}
-	return strings.TrimRight(strings.TrimSpace(loadedContract.UtokenBaseURL), "/")
+	return loadedContract.APIBaseURL()
 }
 
 // SetLoopbackOrigin sets the in-process local bridge origin (e.g. http://127.0.0.1:12345).
@@ -217,14 +263,14 @@ func SetLoopbackOrigin(origin string) {
 	originMu.Unlock()
 }
 
-// WalletURL returns the direct wallet URL (<utokenBaseUrl>/wallet) when active,
-// or "" when inactive.
+// WalletURL returns the direct wallet URL (<apiBaseUrl>/wallet) when active,
+// or "" when inactive. 钱包页属于业务站点，跟着业务域名走。
 func WalletURL() string {
 	load()
 	if !loaded {
 		return ""
 	}
-	base := strings.TrimRight(strings.TrimSpace(loadedContract.UtokenBaseURL), "/")
+	base := loadedContract.APIBaseURL()
 	if base == "" {
 		return ""
 	}

@@ -332,8 +332,15 @@ func (b *Bridge) clearSession() {
 	}
 }
 
-func (b *Bridge) utokenURL(path string) string {
-	return strings.TrimRight(b.contract.UtokenBaseURL, "/") + path
+// authURL 拼接登录链路地址（浏览器授权页、换票、撤销）。登录域名与业务域名可能不同。
+func (b *Bridge) authURL(path string) string {
+	return b.contract.AuthBaseURL() + path
+}
+
+// apiURL 拼接业务接口地址（模型目录、媒体、额度、代理、充值）。登录回包里的
+// base_url 不参与这里的选择，业务目标始终由契约的 apiBaseUrl 决定。
+func (b *Bridge) apiURL(path string) string {
+	return b.contract.APIBaseURL() + path
 }
 
 func randomHex(nBytes int) string {

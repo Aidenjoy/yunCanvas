@@ -29,10 +29,9 @@ function cleanDesktopSyso() {
 // 这时必须停下来人工确认，而不是把上游品牌名打进安装包。
 //
 // 白牌分支（uyaogui）额外要求：既要拦上游 BeefTV，也要拦「云大师 / Yundashi / yuncanvas」，
-// 避免白牌包把另一套品牌名带出去。共用 utoken 的合法后端域名与内部全局变量必须先豁免，
-// 否则会误拦（token.yundashi.com 是同一套后端；__YUNCANVAS_BRAND__ 是内部注入变量名）。
+// 避免白牌包把另一套品牌名带出去。内部注入变量名先豁免，否则会误拦；
+// 登录/业务域名拆分后，旧 utoken 域名 token.yundashi.com 不再豁免，出现即判残留。
 const BRAND_GATE_EXEMPT = [
-  'token.yundashi.com',
   '__YUNCANVAS_BRAND__',
   'yuncanvas-runtime.json',
   'yuncanvas-shell',
@@ -63,6 +62,8 @@ function verifyDistBranding(runtime) {
     'YundashiCanvas',
     'yundashi-canvas',
     'com.yundashi.canvas',
+    // 登录域名与业务域名已拆分为 uyaogui 双域名；旧 utoken 域名不得再出现在产物里。
+    'token.yundashi.com',
   ]
   const hits = []
   // 静态资源回归：这两张上游二维码图已无引用，但会被 vite 的 publicDir 原样拷进 dist，
@@ -239,7 +240,7 @@ async function runDev(runtime) {
     mkdirSync(d, { recursive: true })
   }
 
-  console.log(`[yuncanvas:dev] env=${runtime.env} utoken=${runtime.utokenBaseUrl}`)
+  console.log(`[yuncanvas:dev] env=${runtime.env} auth=${runtime.authBaseUrl} api=${runtime.apiBaseUrl}`)
   console.log(`[yuncanvas:dev] backend: http://127.0.0.1:8080 | frontend: http://localhost:3000`)
 
   const children = []

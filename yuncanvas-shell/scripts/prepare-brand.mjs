@@ -20,6 +20,11 @@ const REQUIRED_STRINGS = [
   'dataDirName',
   'runtimeDirName',
   'utokenBaseUrl',
+  // 登录域名与业务域名分开声明：登录链路（浏览器授权页/换票）走 authBaseUrl，
+  // 模型目录、媒体、额度、代理等业务接口走 apiBaseUrl。utokenBaseUrl 作为旧字段
+  // 保留，语义等同 apiBaseUrl，供旧契约与 Layer 2 回退使用。
+  'authBaseUrl',
+  'apiBaseUrl',
 ]
 
 // MCP 品牌标识：构建期由 brand-overlay 精确覆写源码里的上游标识符，因此必须是
@@ -73,9 +78,18 @@ export function prepareBrand(profileName = 'dev') {
     throw new Error(`Profile ${profileName} has invalid boolean flags`)
   }
   validateMcp(profileName, raw.mcp)
+  // 双域名一致性：旧字段 utokenBaseUrl 与 apiBaseUrl 必须指向同一个业务站点，
+  // 否则「回退路径」和「显式路径」会打到不同后端，排查时极难发现。
+  if (raw.utokenBaseUrl.replace(/\/+$/u, '') !== raw.apiBaseUrl.replace(/\/+$/u, '')) {
+    throw new Error(
+      `Profile ${profileName} utokenBaseUrl must equal apiBaseUrl (legacy alias), got: ${raw.utokenBaseUrl} vs ${raw.apiBaseUrl}`,
+    )
+  }
   if (raw.env === 'prod') {
-    if (!raw.utokenBaseUrl.startsWith('https://')) {
-      throw new Error(`prod profile requires https:// utokenBaseUrl, got: ${raw.utokenBaseUrl}`)
+    for (const key of ['utokenBaseUrl', 'authBaseUrl', 'apiBaseUrl']) {
+      if (!raw[key].startsWith('https://')) {
+        throw new Error(`prod profile requires https:// ${key}, got: ${raw[key]}`)
+      }
     }
     if (raw.insecure !== false) {
       throw new Error('prod profile requires insecure === false')
@@ -99,5 +113,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const idx = process.argv.indexOf('--profile')
   const profile = idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1] : 'dev'
   const runtime = prepareBrand(profile)
-  console.log(`[prepare-brand] wrote ${RUNTIME_PATH} (env=${runtime.env}, utokenBaseUrl=${runtime.utokenBaseUrl})`)
+  console.log(`[prepare-brand] wrote ${RUNTIME_PATH} (env=${runtime.env}, authBaseUrl=${runtime.authBaseUrl}, apiBaseUrl=${runtime.apiBaseUrl})`)
 }

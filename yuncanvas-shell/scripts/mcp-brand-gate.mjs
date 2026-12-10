@@ -54,8 +54,8 @@ const GATE_EXEMPT = [
   'X-BeefTV',
   'X-Beeftv',
   // ---- 白牌分支（uyaogui）额外豁免 ----
-  // 共用同一套 utoken 后端：这是合法服务域名，不是品牌泄露。
-  'token.yundashi.com',
+  // 登录/业务域名已拆分为 canvas.uyaogui.com 与 token.uyaogui.com，
+  // 旧 utoken 域名 token.yundashi.com 不再豁免：它一旦出现在 CLI 产物里就是残留。
   // Go 包路径（-trimpath 后仍是 module 路径）：内部实现名，不对用户可见。
   'infinite-canvas/backend/internal/yundashi',
   // 运行时管线变量名与契约文件名：内部标识，改掉会破坏读写。

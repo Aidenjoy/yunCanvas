@@ -70,7 +70,7 @@ func (b *Bridge) ProxyArkAction(ctx context.Context, action string, body []byte)
 	var resp *http.Response
 	var err error
 	if token := b.desktopToken(); token != "" {
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL(reqPath), bytes.NewReader(body))
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL(reqPath), bytes.NewReader(body))
 		if reqErr != nil {
 			return 0, "", nil, reqErr
 		}

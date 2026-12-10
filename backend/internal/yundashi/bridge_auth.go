@@ -86,7 +86,7 @@ func (b *Bridge) handleDesktopAuth(w http.ResponseWriter, r *http.Request) {
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
 
-	http.Redirect(w, r, b.utokenURL("/api/desktop-auth/authorize?"+q.Encode()), http.StatusFound)
+	http.Redirect(w, r, b.authURL("/api/desktop-auth/authorize?"+q.Encode()), http.StatusFound)
 }
 
 func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +123,7 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	form.Set("redirect_uri", b.origin+"/desktop-auth/callback")
 	form.Set("code_verifier", verifier)
 
-	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL("/api/desktop-auth/token"), strings.NewReader(form.Encode()))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.authURL("/api/desktop-auth/token"), strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := b.tokenHTTPClient().Do(req)
 	if err != nil {
@@ -136,6 +136,8 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 只取凭证与用户快照：登录服务即使回包带 base_url（例如登录域名或局域网地址），
+	// 也一律忽略。后续业务请求固定走契约的 apiBaseUrl（见 b.apiURL）。
 	var tokenResp struct {
 		AccessToken    string `json:"access_token"`
 		LanguageAPIKey string `json:"language_api_key"`
@@ -245,7 +247,7 @@ func (b *Bridge) handleDeleteConnection(w http.ResponseWriter, r *http.Request) 
 	sess := b.session
 	b.mu.RUnlock()
 	if sess != nil && sess.DesktopToken != "" {
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL("/api/desktop-auth/revoke"), nil)
+		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.authURL("/api/desktop-auth/revoke"), nil)
 		req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
 		if resp, err := b.tokenHTTPClient().Do(req); err == nil {
 			_ = resp.Body.Close()
@@ -263,7 +265,9 @@ func (b *Bridge) refreshSessionCookie(ctx context.Context) error {
 		if sess == nil || sess.DesktopToken == "" {
 			return nil, errors.New("no desktop session")
 		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL("/api/desktop-auth/session"), nil)
+		// 换网页会话必须打到业务域名：返回的 Cookie 要用于后续 UserAuth 业务请求，
+		// 打到登录域名会因 Cookie 作用域不一致而全部 401。
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL("/api/desktop-auth/session"), nil)
 		req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
 		resp, err := b.sessionHTTPClient().Do(req)
 		if err != nil {
@@ -297,7 +301,7 @@ func (b *Bridge) doUserAuthRequestWithClient(ctx context.Context, client *http.C
 		client = b.sessionHTTPClient()
 	}
 
-	u, _ := url.Parse(b.utokenURL(path))
+	u, _ := url.Parse(b.apiURL(path))
 	if len(b.jar.Cookies(u)) == 0 {
 		if err := b.refreshSessionCookie(ctx); err != nil {
 			return nil, err
@@ -309,7 +313,7 @@ func (b *Bridge) doUserAuthRequestWithClient(ctx context.Context, client *http.C
 		if body != nil {
 			reader = bytes.NewReader(body)
 		}
-		req, err := http.NewRequestWithContext(ctx, method, b.utokenURL(path), reader)
+		req, err := http.NewRequestWithContext(ctx, method, b.apiURL(path), reader)
 		if err != nil {
 			return nil, err
 		}

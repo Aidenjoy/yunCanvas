@@ -58,7 +58,7 @@ func (b *Bridge) fetchBalance(ctx context.Context) (string, int64) {
 	if sess == nil || sess.DesktopToken == "" {
 		return "0.00", 0
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, b.utokenURL("/api/desktop-auth/balance"), nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, b.apiURL("/api/desktop-auth/balance"), nil)
 	req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
 	resp, err := b.tokenHTTPClient().Do(req)
 	if err != nil {
@@ -120,7 +120,7 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Bridge) handleRedirectWallet(w http.ResponseWriter, r *http.Request) {
-	target := b.utokenURL("/wallet")
+	target := b.apiURL("/wallet")
 	if amount := strings.TrimSpace(r.URL.Query().Get("amount")); amount != "" {
 		target += "?amount=" + amount
 	}
@@ -128,7 +128,7 @@ func (b *Bridge) handleRedirectWallet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Bridge) handleRedirectUsage(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, b.utokenURL("/usage-logs"), http.StatusFound)
+	http.Redirect(w, r, b.apiURL("/usage-logs"), http.StatusFound)
 }
 
 func (b *Bridge) desktopToken() string {
@@ -149,7 +149,7 @@ func (b *Bridge) handleTopupInfo(w http.ResponseWriter, r *http.Request) {
 	minTopup := 20
 
 	if token := b.desktopToken(); token != "" {
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.utokenURL("/api/desktop-auth/topup/info"), nil)
+		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.apiURL("/api/desktop-auth/topup/info"), nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		if resp, err := b.tokenHTTPClient().Do(req); err == nil {
 			defer resp.Body.Close()
@@ -286,7 +286,7 @@ func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
 		"amount":         int64(math.Round(amount)),
 		"payment_method": paymentMethod,
 	})
-	payReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.utokenURL("/api/desktop-auth/pay"), bytes.NewReader(payReqBody))
+	payReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.apiURL("/api/desktop-auth/pay"), bytes.NewReader(payReqBody))
 	payReq.Header.Set("Authorization", "Bearer "+token)
 	payReq.Header.Set("Content-Type", "application/json")
 
@@ -468,7 +468,7 @@ func (b *Bridge) handleTopupReconcile(w http.ResponseWriter, r *http.Request) {
 
 	if tradeNo != "" {
 		if token := b.desktopToken(); token != "" {
-			statusReq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.utokenURL("/api/desktop-auth/topup/"+url.PathEscape(tradeNo)), nil)
+			statusReq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.apiURL("/api/desktop-auth/topup/"+url.PathEscape(tradeNo)), nil)
 			statusReq.Header.Set("Authorization", "Bearer "+token)
 			if resp, err := b.tokenHTTPClient().Do(statusReq); err == nil {
 				defer resp.Body.Close()
@@ -630,7 +630,7 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 		raw  []byte
 		etag string
 	}
-	mReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.utokenURL("/v1/modelsinfo?type=all"), nil)
+	mReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.apiURL("/v1/modelsinfo?type=all"), nil)
 	c.bridge.mu.RLock()
 	sess := c.bridge.session
 	c.bridge.mu.RUnlock()
@@ -643,7 +643,7 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 	}
 	if mResp.StatusCode != http.StatusOK {
 		_ = mResp.Body.Close()
-		fallbackReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.utokenURL("/v1/models"), nil)
+		fallbackReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.apiURL("/v1/models"), nil)
 		if sess != nil && sess.LanguageAPIKey != "" {
 			fallbackReq.Header.Set("Authorization", "Bearer "+sess.LanguageAPIKey)
 		}
@@ -672,7 +672,7 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 
 	pricingMap := make(map[string]pricingEntry)
 	groupRate := 1.0
-	pReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.utokenURL("/api/pricing"), nil)
+	pReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.apiURL("/api/pricing"), nil)
 	if pResp, err := c.bridge.tokenHTTPClient().Do(pReq); err == nil {
 		defer pResp.Body.Close()
 		if pResp.StatusCode == http.StatusOK {
