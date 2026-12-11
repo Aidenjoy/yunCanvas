@@ -31,6 +31,10 @@ interface ApiEnvelope<T> {
     msg?: string;
 }
 
+// 后端在 400/500 时也会带上最新 snapshot（例如安装包失效后已回退到 available），
+// 这里把它挂到 Error 上，调用方可以直接用快照刷新界面，而不是继续显示过期状态。
+export type UpdateRequestError<T> = Error & { snapshot?: T };
+
 async function requestUpdate<T>(url: string, method: "GET" | "POST"): Promise<{ data: T; msg?: string }> {
     const resp = await fetch(url, {
         method,
@@ -38,7 +42,9 @@ async function requestUpdate<T>(url: string, method: "GET" | "POST"): Promise<{ 
     });
     const json = (await resp.json()) as ApiEnvelope<T>;
     if (!resp.ok) {
-        throw new Error(json?.msg || `HTTP ${resp.status}`);
+        const err: UpdateRequestError<T> = new Error(json?.msg || `HTTP ${resp.status}`);
+        err.snapshot = json?.data;
+        throw err;
     }
     return { data: json.data, msg: json.msg };
 }

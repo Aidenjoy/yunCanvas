@@ -177,11 +177,26 @@ func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 	defer m.opMu.Unlock()
 
 	m.mu.Lock()
-	if m.state.Phase == UpdatePhaseReady || m.state.Phase == UpdatePhaseInstalling {
+	if m.state.Phase == UpdatePhaseInstalling {
 		snap := m.state
 		snap.InstallSupported = HasDesktopQuitHook()
 		m.mu.Unlock()
 		return snap, nil
+	}
+	if m.state.Phase == UpdatePhaseReady {
+		// 已下载的包可能被移动/删除，或仍是旧版缺后缀的脏缓存：先校验，
+		// 不合格就回退到可下载态，再走一次检查更新。
+		if err := m.validateUpdatePackage(m.state.DownloadedPath); err == nil {
+			snap := m.state
+			snap.InstallSupported = HasDesktopQuitHook()
+			m.mu.Unlock()
+			return snap, nil
+		}
+		m.state.DownloadedPath = ""
+		m.state.ReceivedBytes = 0
+		m.state.TotalBytes = 0
+		m.state.Error = ""
+		m.state.Phase = UpdatePhaseAvailable
 	}
 	currentVer := m.state.CurrentVersion
 	m.state.Phase = UpdatePhaseChecking
@@ -214,7 +229,7 @@ func (m *UpdateManager) Check(ctx context.Context) (UpdateSnapshot, error) {
 	m.state.Notes = res.Notes
 	m.state.PublishedAt = res.PublishedAt
 	m.state.DownloadURL = res.DownloadURL
-	m.state.FileName = res.FileName
+	m.state.FileName = NormalizeUpdateFileName(res.FileName, m.goos)
 	m.expectedSHA = res.SHA256
 	if res.Status == "update-available" {
 		m.state.Phase = UpdatePhaseAvailable
@@ -253,10 +268,22 @@ func (m *UpdateManager) Download(ctx context.Context) (UpdateSnapshot, error) {
 	m.mu.RUnlock()
 
 	if snap.Phase == UpdatePhaseReady && snap.DownloadedPath != "" {
-		if _, err := os.Stat(snap.DownloadedPath); err == nil {
+		if err := m.validateUpdatePackage(snap.DownloadedPath); err == nil {
 			snap.InstallSupported = HasDesktopQuitHook()
 			return snap, nil
 		}
+		// 旧缓存（缺平台后缀 / 文件已删除）不能复用，清掉后重新下载。
+		m.mu.Lock()
+		m.state.DownloadedPath = ""
+		m.state.ReceivedBytes = 0
+		m.state.TotalBytes = 0
+		m.state.Error = ""
+		if strings.TrimSpace(m.state.DownloadURL) != "" {
+			m.state.Phase = UpdatePhaseAvailable
+		}
+		m.mu.Unlock()
+		snap = m.Snapshot()
+		snap.InstallSupported = HasDesktopQuitHook()
 	}
 	if snap.DownloadURL == "" {
 		if _, err := m.checkLocked(ctx); err != nil {
@@ -277,13 +304,11 @@ func (m *UpdateManager) Download(ctx context.Context) (UpdateSnapshot, error) {
 		return m.Snapshot(), errors.New("当前没有可下载的新版本")
 	}
 
-	fileName := strings.TrimSpace(snap.FileName)
+	fileName := NormalizeUpdateFileName(snap.FileName, m.goos)
 	if fileName == "" {
-		ext := ".bin"
-		if m.goos == "windows" {
-			ext = ".exe"
-		} else if m.goos == "darwin" {
-			ext = ".dmg"
+		ext := platformPackageExt(m.goos)
+		if ext == "" {
+			ext = ".bin"
 		}
 		fileName = fmt.Sprintf("yuncanvas-%s%s", NormalizeVersion(snap.LatestVersion), ext)
 	}
@@ -291,6 +316,7 @@ func (m *UpdateManager) Download(ctx context.Context) (UpdateSnapshot, error) {
 
 	m.mu.Lock()
 	m.state.Phase = UpdatePhaseDownloading
+	m.state.DownloadedPath = ""
 	m.state.ReceivedBytes = 0
 	m.state.TotalBytes = 0
 	m.state.Error = ""
@@ -317,6 +343,7 @@ func (m *UpdateManager) Download(ctx context.Context) (UpdateSnapshot, error) {
 	}
 	m.state.Phase = UpdatePhaseReady
 	m.state.DownloadedPath = path
+	m.state.FileName = filepath.Base(path)
 	out := m.state
 	out.InstallSupported = HasDesktopQuitHook()
 	return out, nil
@@ -339,7 +366,7 @@ func (m *UpdateManager) checkLocked(ctx context.Context) (UpdateSnapshot, error)
 	m.state.Notes = res.Notes
 	m.state.PublishedAt = res.PublishedAt
 	m.state.DownloadURL = res.DownloadURL
-	m.state.FileName = res.FileName
+	m.state.FileName = NormalizeUpdateFileName(res.FileName, m.goos)
 	m.expectedSHA = res.SHA256
 	if res.Status == "update-available" {
 		m.state.Phase = UpdatePhaseAvailable
@@ -347,6 +374,50 @@ func (m *UpdateManager) checkLocked(ctx context.Context) (UpdateSnapshot, error)
 		m.state.Phase = UpdatePhaseCurrent
 	}
 	return m.state, nil
+}
+
+// validateUpdatePackage 校验「已下载安装包」是否还能直接打开：
+// 存在、非空、后缀符合当前平台，且文件头/尾是真实的安装包（macOS 的 DMG 用 koly 尾标，
+// Windows 用 PE 头），避免把 404 页面或登录页当成安装包。
+func (m *UpdateManager) validateUpdatePackage(filePath string) error {
+	path := strings.TrimSpace(filePath)
+	if path == "" {
+		return errors.New("未记录已下载的安装包路径")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("安装包不存在或不可访问：%w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("安装包路径不是普通文件")
+	}
+	if info.Size() == 0 {
+		return errors.New("安装包为空")
+	}
+	if ext := platformPackageExt(m.goos); ext != "" && !strings.HasSuffix(strings.ToLower(path), ext) {
+		return fmt.Errorf("安装包后缀不符合当前平台（需要 %s）：%s", ext, filepath.Base(path))
+	}
+	if err := AssertBinaryMagic(path, m.goos); err != nil {
+		return err
+	}
+	return nil
+}
+
+// resetToAvailableLocked 清掉不可用的已下载包并回退到可下载态，让界面按钮立刻从
+// 「打开安装包并退出」恢复成「下载更新」。调用方必须持有 m.mu 写锁。
+func (m *UpdateManager) resetToAvailableLocked(reason string) UpdateSnapshot {
+	m.state.DownloadedPath = ""
+	m.state.ReceivedBytes = 0
+	m.state.TotalBytes = 0
+	m.state.Error = reason
+	if strings.TrimSpace(m.state.DownloadURL) != "" {
+		m.state.Phase = UpdatePhaseAvailable
+	} else {
+		m.state.Phase = UpdatePhaseError
+	}
+	out := m.state
+	out.InstallSupported = HasDesktopQuitHook()
+	return out
 }
 
 func (m *UpdateManager) Install(_ context.Context) (UpdateSnapshot, string, error) {
@@ -358,7 +429,21 @@ func (m *UpdateManager) Install(_ context.Context) (UpdateSnapshot, string, erro
 	m.mu.RUnlock()
 
 	if snap.Phase != UpdatePhaseReady || strings.TrimSpace(snap.DownloadedPath) == "" {
-		return m.Snapshot(), "", errors.New("安装包尚未就绪，请先下载")
+		reason := "安装包尚未就绪，请先下载"
+		m.mu.Lock()
+		out := m.resetToAvailableLocked(reason)
+		m.mu.Unlock()
+		return out, "", errors.New(reason)
+	}
+
+	// 打开前先验证：缺后缀的旧缓存、被移动/删除的文件、以及 HTML 错误页都在这里拦下，
+	// 并同步回退到可下载态，避免界面停在不可重下的「打开安装包并退出」。
+	if err := m.validateUpdatePackage(snap.DownloadedPath); err != nil {
+		reason := "安装包不可用，请重新下载：" + err.Error()
+		m.mu.Lock()
+		out := m.resetToAvailableLocked(reason)
+		m.mu.Unlock()
+		return out, "", errors.New(reason)
 	}
 
 	if !HasDesktopQuitHook() {
@@ -373,10 +458,7 @@ func (m *UpdateManager) Install(_ context.Context) (UpdateSnapshot, string, erro
 
 	if err := LaunchInstaller(snap.DownloadedPath, m.goos); err != nil {
 		m.mu.Lock()
-		m.state.Phase = UpdatePhaseError
-		m.state.Error = err.Error()
-		out := m.state
-		out.InstallSupported = true
+		out := m.resetToAvailableLocked("启动安装包失败，请重新下载：" + err.Error())
 		m.mu.Unlock()
 		return out, "", err
 	}

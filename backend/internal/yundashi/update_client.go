@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -348,6 +349,132 @@ func randomUpdateToken() string {
 	return hex.EncodeToString(b[:])
 }
 
+// platformPackageExt 是各平台更新包必须带的后缀；空串表示不做后缀约束。
+func platformPackageExt(goos string) string {
+	switch goos {
+	case "windows":
+		return ".exe"
+	case "darwin":
+		return ".dmg"
+	default:
+		return ""
+	}
+}
+
+// knownPackageExts 是更新包常见的后缀。解析出的文件名带着别的包后缀时直接替换，
+// 避免拼出 `setup.zip.dmg` 这种看着像被篡改过的名字。
+var knownPackageExts = []string{".dmg", ".exe", ".pkg", ".msi", ".zip", ".tar", ".gz", ".bin", ".app"}
+
+// sanitizeUpdateFileName 把外部来源（feed / Content-Disposition / URL）给出的名字收敛成
+// 安全的单层文件名：去引号、去目录、去控制字符，拒绝空名与 `..`。
+func sanitizeUpdateFileName(raw string) string {
+	name := strings.TrimSpace(raw)
+	name = strings.Trim(name, "\"'")
+	if idx := strings.IndexAny(name, "\r\n"); idx >= 0 {
+		name = name[:idx]
+	}
+	// 同时处理 Windows 与 POSIX 分隔符：外部字段不应该能把文件写到别的目录。
+	name = strings.ReplaceAll(name, "\\", "/")
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return ""
+	}
+	return name
+}
+
+// NormalizeUpdateFileName 按平台补齐更新包后缀。
+//
+// 线上真实故障：feed 的 fileName 是 `yundashi-canvas-1.0.3-arm64`（没有扩展名），
+// 落盘后 macOS 的打开校验按 `.dmg` 拒绝，用户直接卡死在「安装包未就绪」。
+func NormalizeUpdateFileName(raw, goos string) string {
+	name := sanitizeUpdateFileName(raw)
+	if name == "" {
+		return ""
+	}
+	ext := platformPackageExt(goos)
+	if ext == "" {
+		return name
+	}
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ext) {
+		return name
+	}
+	for _, other := range knownPackageExts {
+		if other == ext || !strings.HasSuffix(lower, other) {
+			continue
+		}
+		return name[:len(name)-len(other)] + ext
+	}
+	return name + ext
+}
+
+// fileNameFromContentDisposition 只取 filename 参数（含 RFC 5987 的 filename*）。
+func fileNameFromContentDisposition(header string) string {
+	if strings.TrimSpace(header) == "" {
+		return ""
+	}
+	if _, params, err := mime.ParseMediaType(header); err == nil {
+		if name := strings.TrimSpace(params["filename"]); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+func fileNameFromURL(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	segment := parsed.Path
+	if idx := strings.LastIndex(segment, "/"); idx >= 0 {
+		segment = segment[idx+1:]
+	}
+	return segment
+}
+
+// resolveDownloadFileName 决定最终落盘文件名：Content-Disposition 最权威，
+// 其次是既有文件名（feed 的 fileName），最后是下载 URL 的末段。
+func resolveDownloadFileName(current, contentDisposition, downloadURL, goos string) string {
+	if name := NormalizeUpdateFileName(fileNameFromContentDisposition(contentDisposition), goos); name != "" {
+		return name
+	}
+	if name := NormalizeUpdateFileName(current, goos); name != "" {
+		return name
+	}
+	if name := NormalizeUpdateFileName(fileNameFromURL(downloadURL), goos); name != "" {
+		return name
+	}
+	return NormalizeUpdateFileName(current, goos)
+}
+
+// removeLegacySuffixlessUpdate 清掉历史脏缓存：旧版本会把 feed 里缺后缀的 fileName
+// 原样落盘（...-1.0.3-arm64），新版本补了后缀后两者会并存，留着只会占空间。
+func removeLegacySuffixlessUpdate(destPath, goos string) {
+	ext := platformPackageExt(goos)
+	if ext == "" {
+		return
+	}
+	base := filepath.Base(destPath)
+	if !strings.HasSuffix(strings.ToLower(base), ext) {
+		return
+	}
+	legacy := strings.TrimSuffix(base, base[len(base)-len(ext):])
+	if legacy == "" || legacy == base {
+		return
+	}
+	_ = os.Remove(filepath.Join(filepath.Dir(destPath), legacy))
+}
+
 func DownloadUpdate(
 	ctx context.Context,
 	baseClient *http.Client,
@@ -396,6 +523,13 @@ func DownloadUpdate(
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("update download failed with HTTP %d", resp.StatusCode)
 	}
+
+	// 响应头到手后再定最终文件名：CD > feed fileName > URL 末段，并统一补平台后缀。
+	if resolved := resolveDownloadFileName(filepath.Base(destPath), resp.Header.Get("Content-Disposition"), downloadURL, goos); resolved != "" {
+		destPath = filepath.Join(filepath.Dir(destPath), resolved)
+	}
+	removeLegacySuffixlessUpdate(destPath, goos)
+
 	total := resp.ContentLength
 	if total > maxUpdateDownloadBytes {
 		return "", errors.New("update installer exceeds maximum size")
