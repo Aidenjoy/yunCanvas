@@ -20,7 +20,7 @@
     "envPrefix": "YUNCANVAS",
     "displayName": "云大师画布"
   },
-  "appVersion": "1.0.3",
+  "appVersion": "1.0.4",
   "updateFeedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
   "update": {
     "feedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",

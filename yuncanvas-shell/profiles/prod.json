@@ -20,7 +20,7 @@
     "envPrefix": "YUNCANVAS",
     "displayName": "云大师画布"
   },
-  "appVersion": "1.0.3",
+  "appVersion": "1.0.4",
   "updateFeedUrl": "https://token.yundashi.com/api/v2/releases/latest",
   "update": {
     "feedUrl": "https://token.yundashi.com/api/v2/releases/latest",
