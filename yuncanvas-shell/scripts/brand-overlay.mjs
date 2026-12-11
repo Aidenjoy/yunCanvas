@@ -157,6 +157,14 @@ export function applyWebOverlay(runtime) {
   applyExtraHooks(runtime, backedUp)
   applyPluginDocCopy(runtime, backedUp)
 
+  // 7.7 内置插件署名：设置页「插件信息 → 作者」直接读 manifest.author，
+  // dev 态加载的是仓库目录，必须在这里覆写；打包产物由 sanitize 脚本清洗。
+  applyPluginManifestAuthorSweep(runtime, backedUp)
+
+  // 7.8 渲染层兜底：本机热更新副本（市场 0.1.9 / LL2 1.2.0）会优先于随包清单，
+  // 设置页与市场详情仍可能直接渲染旧的 manifest.author。
+  applyPluginAuthorRenderHook(runtime, backedUp)
+
   writeFileSync(MANIFEST_PATH, JSON.stringify(backedUp, null, 2) + '\n', 'utf8')
 }
 
@@ -479,6 +487,108 @@ function applySourceBrandSweep(runtime, backedUp) {
     if (existsSync(dir)) walk(dir, pattern)
   }
   if (changed > 0) console.log(`[brand-overlay] rewrote user-visible brand copy in ${changed} source file(s)`)
+}
+
+// 内置插件清单的 author 会原样渲染在「设置 → 内置插件 → 插件信息」里。
+// dev 直接加载仓库里的 plugin-packages，打包产物由 sanitize-payload-branding.mjs 清洗，
+// 两边必须用同一套映射：
+//   * 上游贡献者署名 → 社区贡献者（完整归属仍在各包 README / LICENSE）；
+//   * 独立 "BeefTV" → 当前 profile 的产品名。
+// 只改写 author 的字符串值，包名 / license / documentation / 协议字段保持原样；
+// 命中文件逐个备份，restore 时原样还原，不占用 Layer 2 名额。
+const PLUGIN_AUTHOR_MANIFESTS = ['package.json', 'manifest.json', 'registry.json']
+const PLUGIN_CONTRIBUTOR_PATTERNS = [
+  [/影策\s*\/\s*Open AI Canvas contributors/gu, '社区贡献者'],
+  [/影策\s*\/\s*Open AI Canvas/gu, '社区贡献者'],
+  [/BeefTV\s+Contributors/gu, '社区贡献者'],
+  [/BeefTV\s+contributors/gu, '社区贡献者'],
+]
+
+function brandPluginAuthor(value, runtime) {
+  let next = value
+  for (const [pattern, replacement] of PLUGIN_CONTRIBUTOR_PATTERNS) next = next.replace(pattern, replacement)
+  return next.replace(/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/gu, runtime.productName)
+}
+
+export function applyPluginManifestAuthorSweep(runtime, backedUp) {
+  if (!runtime.productName) return
+  const root = join(REPO_ROOT, 'plugin-packages')
+  if (!existsSync(root)) return
+
+  // "author": "BeefTV" 与 "author": { "name": "BeefTV" } 两种写法都覆盖。
+  const authorPatterns = [
+    /("author"\s*:\s*")((?:[^"\\]|\\.)*)(")/gu,
+    /("author"\s*:\s*\{[^{}]*?"name"\s*:\s*")((?:[^"\\]|\\.)*)(")/gu,
+  ]
+  let changed = 0
+  let seen = 0
+  const rewrite = (full) => {
+    const text = readFileSync(full, 'utf8')
+    if (!text.includes('"author"')) return
+    let next = text
+    for (const pattern of authorPatterns) {
+      next = next.replace(pattern, (whole, head, value, tail) => {
+        seen++
+        const brand = brandPluginAuthor(value, runtime)
+        return brand === value ? whole : head + brand + tail
+      })
+    }
+    if (next === text) return
+    const relPath = relative(REPO_ROOT, full).split(sep).join('/')
+    backupFile(relPath, backedUp)
+    writeFileSync(full, next, 'utf8')
+    changed++
+  }
+
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    for (const name of PLUGIN_AUTHOR_MANIFESTS) {
+      const full = join(root, entry.name, name)
+      if (existsSync(full)) rewrite(full)
+    }
+  }
+  // 上游改字段名时宁可构建失败，也不要把上游作者名漏给用户。
+  if (seen === 0) {
+    throw new Error('[brand-overlay] plugin-packages 里找不到任何 "author" 字段，内置插件署名覆写规则需要更新')
+  }
+  if (changed > 0) console.log(`[brand-overlay] rewrote builtin plugin author in ${changed} manifest(s)`)
+}
+
+// 清单已经归一化，但用户本机可能还留着旧的热更新副本（例如插件市场 0.1.9、
+// LL2 1.2.0），启动时它会优先于随包版本，设置页与市场详情仍会直接渲染上游作者。
+// 因此在渲染层再兜底一次，锚点唯一、未命中即构建失败：
+//   * 设置 → 内置插件 → 插件信息 → 作者（account-builtin-plugins.tsx）
+//   * 插件市场详情弹窗 → 作者（market client/index.js）
+// 改动纳入备份清单，restore 原样还原，不占 Layer 2 名额。
+const BUILTIN_AUTHOR_PANEL = 'web/src/components/account-settings/account-builtin-plugins.tsx'
+const BUILTIN_AUTHOR_PANEL_ANCHOR = '<dd>{manifest.author}</dd>'
+const BUILTIN_AUTHOR_PANEL_REPLACEMENT = String.raw`<dd>{manifest.author.replace(/影策\s*\/\s*Open AI Canvas contributors/g, "社区贡献者").replace(/BeefTV\s+[Cc]ontributors/g, "社区贡献者").replace(/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/g, brandProductName || "社区贡献者")}</dd>`
+
+const MARKET_DETAIL_CLIENT = 'plugin-packages/beeftv-plugin-market/client/index.js'
+const MARKET_AUTHOR_ANCHOR = 'metadata("作者", selectedPlugin.author || "未提供")'
+const MARKET_AUTHOR_REPLACEMENT = String.raw`metadata("作者", (selectedPlugin.author || "未提供").replace(/影策\s*\/\s*Open AI Canvas contributors/g, "社区贡献者").replace(/BeefTV\s+[Cc]ontributors/g, "社区贡献者").replace(/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/g, globalThis.__YUNCANVAS_BRAND__?.productName || "社区贡献者"))`
+
+function rewriteSingleAnchor(relPath, anchor, replacement, backedUp) {
+  const full = join(REPO_ROOT, relPath)
+  if (!existsSync(full)) {
+    throw new Error(`[brand-overlay] 找不到插件作者渲染文件：${relPath}`)
+  }
+  const text = readFileSync(full, 'utf8')
+  // 上一次 overlay 未还原时直接跳过，避免把已替换的文本当成「锚点丢失」。
+  if (text.includes(replacement)) return
+  const hits = text.split(anchor).length - 1
+  if (hits !== 1) {
+    throw new Error(`[brand-overlay] 插件作者渲染锚点命中 ${hits} 处（期望 1）：${relPath} → ${anchor}`)
+  }
+  backupFile(relPath, backedUp)
+  writeFileSync(full, text.split(anchor).join(replacement), 'utf8')
+  console.log(`[brand-overlay] patched plugin author rendering in ${relPath}`)
+}
+
+function applyPluginAuthorRenderHook(runtime, backedUp) {
+  if (!runtime.productName) return
+  rewriteSingleAnchor(BUILTIN_AUTHOR_PANEL, BUILTIN_AUTHOR_PANEL_ANCHOR, BUILTIN_AUTHOR_PANEL_REPLACEMENT, backedUp)
+  rewriteSingleAnchor(MARKET_DETAIL_CLIENT, MARKET_AUTHOR_ANCHOR, MARKET_AUTHOR_REPLACEMENT, backedUp)
 }
 
 // ============================================================================

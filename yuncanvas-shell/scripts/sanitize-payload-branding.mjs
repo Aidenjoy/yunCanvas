@@ -160,6 +160,41 @@ const SKIP_DIRS = new Set(['node_modules', 'runtime', 'media-runtime', 'licenses
 // 许可证文本保留上游归属，不属于 UI 泄露。
 const SKIP_FILES = /^(?:readme\.md|license.*|changelog\.md)$/iu
 
+// 内置插件清单的 author 会直接显示在「设置 → 内置插件 → 插件信息 → 作者」。
+// 泛化反扫已经能命中 BeefTV/影策，这里再按清单字段单独断言一次：
+// 清洗后只要还有 author 带上游品牌，就失败并指出具体清单，避免又出现
+// 「描述已替换、作者还是 BeefTV」这种只改了一半的情况。
+const PLUGIN_MANIFEST_FILE = /^(?:package\.json|manifest\.json|registry\.json)$/u
+const PLUGIN_AUTHOR_VALUE_PATTERNS = [
+  /"author"\s*:\s*"((?:[^"\\]|\\.)*)"/gu,
+  /"author"\s*:\s*\{[^{}]*?"name"\s*:\s*"((?:[^"\\]|\\.)*)"/gu,
+]
+const UPSTREAM_AUTHOR_BRAND = /(?<![A-Za-z0-9_])(?:BeefTV|影策|Open AI Canvas)(?![A-Za-z0-9_])/u
+
+function checkPluginManifestAuthors(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules') continue
+      checkPluginManifestAuthors(full)
+      continue
+    }
+    if (!PLUGIN_MANIFEST_FILE.test(entry.name)) continue
+    const text = readFileSync(full, 'utf8')
+    const values = []
+    for (const pattern of PLUGIN_AUTHOR_VALUE_PATTERNS) {
+      pattern.lastIndex = 0
+      let match
+      while ((match = pattern.exec(text)) !== null) values.push(match[1])
+    }
+    for (const value of values) {
+      if (!UPSTREAM_AUTHOR_BRAND.test(value)) continue
+      problems.push(`${relative(payloadDir, full).split(sep).join('/')}: 内置插件 author 仍含上游品牌「${value}」`)
+      break
+    }
+  }
+}
+
 const touched = []
 const problems = []
 let scanned = 0
@@ -196,7 +231,10 @@ function walk(dir, { clean }) {
 
 // 1. 插件包：manifest / package.json / registry.json / client 代码 / docs
 const pluginRoot = join(payloadDir, 'plugin-packages')
-if (existsSync(pluginRoot)) walk(pluginRoot, { clean: true })
+if (existsSync(pluginRoot)) {
+  walk(pluginRoot, { clean: true })
+  checkPluginManifestAuthors(pluginRoot)
+}
 
 // 2. 内置助手宿主：package.json、顶层脚本、extensions、media-runtime 说明。
 //    media-runtime 是 Windows 专属目录，macOS 包里不存在——必须存在才处理。
