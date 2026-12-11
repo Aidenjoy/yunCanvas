@@ -303,9 +303,14 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 	switch strings.ToLower(strings.TrimSpace(req.MediaType)) {
 	case "image":
 		if len(images) > 0 {
-			body["image"] = images[0]
-			if len(images) > 1 {
-				body["images"] = images
+			if len(images) == 1 {
+				body["image"] = images[0]
+			} else {
+				// Ark 的 image 字段本身就是数组（多图融合），参考实现见 utoken
+				// service/director/image_gen.go 的 body["image"] = ReferenceImages。
+				// 多图时再单独发一个 images 是无效字段：上游只读 image 的第一张，
+				// 其余参考图会被静默丢掉，画面上永远只有第一张的要素。
+				body["image"] = images
 			}
 		}
 		if len(masks) > 0 {
@@ -313,6 +318,12 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 			// 混进参考图会被上游当成第二张参考图。
 			body["mask"] = masks[0]
 			return "/v1/images/edits", body, false
+		}
+		// 出图形态显式收敛成 URL：不指定时上游可能回数 MB 的 base64，桥要把整段
+		// 结果读进内存再转 data URL，慢链路上既拖时间又容易触发断连。
+		// 只对确认支持该字段的模型注入，避免 gpt-image-* 之类把未知参数判成 400。
+		if _, exists := body["response_format"]; !exists && arkImageModelAcceptsResponseFormat(req.Model) {
+			body["response_format"] = "url"
 		}
 		return "/v1/images/generations", body, false
 
@@ -385,4 +396,21 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 	default:
 		return "", nil, false
 	}
+}
+
+// arkImageModelAcceptsResponseFormat 判断模型是否属于确认支持 response_format 的
+// 火山 Ark 图片家族。其它渠道不能跟着注入：gpt-image-* 在 /v1/images/generations
+// 上会把未知参数判成 400；gemini/vertex/ali/xai 的适配器会自己重建请求，多余字段
+// 根本到不了上游，但也没有收益。
+func arkImageModelAcceptsResponseFormat(model string) bool {
+	id := strings.ToLower(strings.TrimSpace(model))
+	if id == "" {
+		return false
+	}
+	for _, family := range []string{"seedream", "seededit"} {
+		if strings.Contains(id, family) {
+			return true
+		}
+	}
+	return false
 }

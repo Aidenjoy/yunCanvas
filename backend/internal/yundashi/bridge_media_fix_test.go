@@ -229,3 +229,250 @@ func TestUploadDataExhaustedRetriesSurfaceStoragePutFailed(t *testing.T) {
 		t.Fatal("直传未成功时票据必须保留，否则补传无法完成")
 	}
 }
+
+// 提交 504 之后按同一个 task_ref 二次 POST：必须命中「未确认」短路，回
+// 200 + failed + media_result_unknown，且绝不能再打一次上游（否则就是重复生成）。
+func TestMediaSubmitReplaysUnconfirmedWithoutSecondUpstreamCall(t *testing.T) {
+	var calls atomic.Int32
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/images/generations" {
+			t.Fatalf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+		}
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_, _ = w.Write([]byte("<html><body>504 Gateway Timeout</body></html>"))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	const body = `{"task_ref":"img-unconfirmed-1","media_type":"image","model":"doubao-seedream-5-0","input":{"prompt":"p"}}`
+
+	first := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	b.handleMediaTaskSubmit(first, req)
+	if first.Code != http.StatusGatewayTimeout {
+		t.Fatalf("first submit status = %d, want 504, body = %s", first.Code, first.Body.String())
+	}
+
+	second := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(body))
+	req2.Header.Set("Content-Type", "application/json")
+	b.handleMediaTaskSubmit(second, req2)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second submit status = %d, want 200, body = %s", second.Code, second.Body.String())
+	}
+	var resp struct {
+		TaskRef    string `json:"task_ref"`
+		Status     string `json:"status"`
+		UsageState string `json:"usage_state"`
+		Error      struct {
+			Code     string `json:"code"`
+			Category string `json:"category"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal second submit: %v", err)
+	}
+	if resp.TaskRef != "img-unconfirmed-1" || resp.Status != "failed" {
+		t.Fatalf("unexpected terminal payload: %+v", resp)
+	}
+	if resp.Error.Code != "media_result_unknown" || resp.Error.Category != "upstream" {
+		t.Fatalf("unexpected error object: %+v", resp.Error)
+	}
+	if resp.UsageState != "" {
+		t.Fatalf("未确认终态不能写 usage_state，got %q", resp.UsageState)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream calls = %d, want 1（二次提交必须被未确认记录短路）", got)
+	}
+}
+
+// 未确认记录必须落盘：桥重启后同一个 task_ref 的 GET/POST 仍收敛，且不重投上游。
+func TestMediaUnconfirmedSurvivesBridgeRestart(t *testing.T) {
+	var calls atomic.Int32
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/images/generations" {
+			t.Fatalf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_, _ = w.Write([]byte("<html>504</html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"url":"https://cdn/out.png"}]}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	const oldRef = "img-restart-1"
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+		`{"task_ref":"`+oldRef+`","media_type":"image","model":"doubao-seedream-5-0","input":{"prompt":"p"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(rec, req)
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("submit status = %d, want 504, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 模拟重启：同一 dataDir 上的新 Bridge 只做启动加载。
+	restarted := &Bridge{
+		contract: b.contract,
+		dataDir:  b.dataDir,
+		jar:      b.jar,
+		session:  b.session,
+		pending:  make(map[string]*pendingAuth),
+		uploads:  make(map[string]*uploadTicket),
+	}
+	if err := restarted.loadMediaSubmitUnconfirmed(); err != nil {
+		t.Fatalf("loadMediaSubmitUnconfirmed: %v", err)
+	}
+
+	qReq := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/"+oldRef+"?media_type=image", nil)
+	qReq.SetPathValue("task_ref", oldRef)
+	qRec := httptest.NewRecorder()
+	restarted.handleMediaTaskQuery(qRec, qReq)
+	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), "media_result_unknown") {
+		t.Fatalf("restart query = %d %s, want 200 + media_result_unknown", qRec.Code, qRec.Body.String())
+	}
+
+	again := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+		`{"task_ref":"`+oldRef+`","media_type":"image","model":"doubao-seedream-5-0","input":{"prompt":"p"}}`))
+	req2.Header.Set("Content-Type", "application/json")
+	restarted.handleMediaTaskSubmit(again, req2)
+	if again.Code != http.StatusOK || !strings.Contains(again.Body.String(), "media_result_unknown") {
+		t.Fatalf("restart submit = %d %s, want 200 + media_result_unknown", again.Code, again.Body.String())
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream calls = %d, want 1（重启后不得重投）", got)
+	}
+
+	// 新的 task_ref 不受影响，正常提交。
+	fresh := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+		`{"task_ref":"img-restart-2","media_type":"image","model":"doubao-seedream-5-0","input":{"prompt":"p"}}`))
+	req3.Header.Set("Content-Type", "application/json")
+	restarted.handleMediaTaskSubmit(fresh, req3)
+	if fresh.Code != http.StatusOK {
+		t.Fatalf("fresh submit status = %d, body = %s", fresh.Code, fresh.Body.String())
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2（新编号必须真正提交）", got)
+	}
+}
+
+// 三类上传失败必须能从文案区分：连接层断连、上游非 200、200 但缺素材地址。
+func TestUploadFailureMessagesDistinguishCause(t *testing.T) {
+	newTicket := func(b *Bridge, id string) {
+		b.mu.Lock()
+		b.uploads[id] = &uploadTicket{ID: id, Token: "tok-" + id, Kind: "image", Mime: "image/png", Bytes: 8}
+		b.mu.Unlock()
+	}
+	errorOf := func(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
+		t.Helper()
+		var parsed struct {
+			Error struct {
+				Code        string `json:"code"`
+				UserMessage string `json:"user_message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+			t.Fatalf("unmarshal upload error: %v (body=%s)", err, rec.Body.String())
+		}
+		return parsed.Error.Code, parsed.Error.UserMessage
+	}
+
+	t.Run("connection_dropped", func(t *testing.T) {
+		var calls atomic.Int32
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatalf("hijack unsupported")
+			}
+			conn, _, err := hijacker.Hijack()
+			if err != nil {
+				t.Fatalf("hijack: %v", err)
+			}
+			_ = conn.Close()
+		}))
+		defer utoken.Close()
+
+		b := newUploadTestBridge(t, utoken.URL)
+		newTicket(b, "tk-conn")
+		rec := putUploadData(b, "tk-conn", "tok-tk-conn")
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502, body = %s", rec.Code, rec.Body.String())
+		}
+		code, message := errorOf(t, rec)
+		if code != "storage_put_failed" || !strings.Contains(message, "连接上游超时或中断") {
+			t.Fatalf("unexpected error: %s %s", code, message)
+		}
+		if got := calls.Load(); got != uploadForwardAttempts {
+			t.Fatalf("attempts = %d, want %d", got, uploadForwardAttempts)
+		}
+	})
+
+	t.Run("upstream_status", func(t *testing.T) {
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"bad gateway"}`))
+		}))
+		defer utoken.Close()
+
+		b := newUploadTestBridge(t, utoken.URL)
+		newTicket(b, "tk-status")
+		rec := putUploadData(b, "tk-status", "tok-tk-status")
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502, body = %s", rec.Code, rec.Body.String())
+		}
+		_, message := errorOf(t, rec)
+		if !strings.Contains(message, "HTTP 502") || !strings.Contains(message, "已尝试") {
+			t.Fatalf("状态码类失败文案不可区分: %s", message)
+		}
+	})
+
+	t.Run("missing_content_url", func(t *testing.T) {
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"file-1"}`))
+		}))
+		defer utoken.Close()
+
+		b := newUploadTestBridge(t, utoken.URL)
+		newTicket(b, "tk-nourl")
+		rec := putUploadData(b, "tk-nourl", "tok-tk-nourl")
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502, body = %s", rec.Code, rec.Body.String())
+		}
+		_, message := errorOf(t, rec)
+		if !strings.Contains(message, "未返回素材地址") {
+			t.Fatalf("缺地址类失败文案不可区分: %s", message)
+		}
+	})
+
+	// 4xx 是确定性拒绝：只发一次，不再用重试把等待拖长。
+	t.Run("4xx_not_retried", func(t *testing.T) {
+		var calls atomic.Int32
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid file"}}`))
+		}))
+		defer utoken.Close()
+
+		b := newUploadTestBridge(t, utoken.URL)
+		newTicket(b, "tk-4xx")
+		rec := putUploadData(b, "tk-4xx", "tok-tk-4xx")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("attempts = %d, want 1（4xx 不重试）", got)
+		}
+	})
+}
