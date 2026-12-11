@@ -434,10 +434,25 @@ async function main() {
     runs.push(await runCase('旧前缀 DATA_DIR（回退）', { ...baseEnv, BEEFTV_DATA_DIR: scene.dataDir }))
 
     const binaryHint = readFileSync(cliPath).toString('latin1')
+    const binaryUtf8 = readFileSync(cliPath).toString('utf8')
+    const binaryUtf16 = readFileSync(cliPath).toString('utf16le')
+    // -trimpath 生效后，CLI 里不应再出现本机仓库目录名（该目录名会泄露开发机路径）。
+    // PE 与 Mach-O 的字符串都是 ASCII/UTF-16，双读对两个平台（含交叉构建）都成立。
+    const repoDirName = REPO_ROOT.split(/[\\/]/u).filter(Boolean).pop() ?? ''
+    const parentDirName = REPO_ROOT.split(/[\\/]/u).filter(Boolean).slice(-2, -1)[0] ?? ''
     const binaryChecks = [
       { ok: !binaryHint.includes('beeftv.discover'), label: '二进制不含 beeftv.discover' },
       { ok: !binaryHint.includes('beeftv.call'), label: '二进制不含 beeftv.call' },
       { ok: !binaryHint.includes('BeefTV 画布工作方法'), label: '二进制不含上游技能正文' },
+      // 路径泄露：-trimpath 后仍带本机源码目录说明编译参数丢了。
+      {
+        ok: !(repoDirName && (binaryUtf8.includes(repoDirName) || binaryUtf16.includes(repoDirName))),
+        label: `二进制不含本机源码路径（${repoDirName || 'n/a'}）`,
+      },
+      {
+        ok: !(parentDirName && (binaryUtf8.includes(parentDirName) || binaryUtf16.includes(parentDirName))),
+        label: `二进制不含上级目录名（${parentDirName || 'n/a'}）`,
+      },
     ]
 
     const ok = runs.every((run) => run.ok) && binaryChecks.every((check) => check.ok)

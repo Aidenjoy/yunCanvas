@@ -368,6 +368,20 @@ try {
 }
 
 const rootFilesPath = join(BUILD_DIR, 'win-root-files.txt')
+
+// 产物品牌清洗 + 反扫：插件 manifest 的说明/作者、内置助手宿主的元数据与提示词
+// 都会原样进安装目录，这里在 payload 副本上清洗并立即断言零上游品牌。
+// 必须放在「payload 装配完成之后、写 rootfiles 之前」——rootfiles 决定安装包收哪些文件。
+const sanitize = spawnSync('node', [join(SHELL_ROOT, 'scripts', 'sanitize-payload-branding.mjs'), payloadDir], {
+  cwd: REPO_ROOT,
+  stdio: 'inherit',
+  shell: false,
+})
+if (sanitize.status !== 0) {
+  console.error('[package-win-installer] payload branding sanitization failed')
+  process.exit(sanitize.status ?? 1)
+}
+
 writeFileSync(rootFilesPath, readdirSync(payloadDir).sort().join('\n') + '\n', 'utf8')
 console.log(`[package-win-installer] assembled payload at ${payloadDir}`)
 

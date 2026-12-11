@@ -27,6 +27,16 @@ function cleanDesktopSyso() {
 
 // 构建产物品牌门禁：dist 里出现上游算力文案就说明 overlay 的短语替换没命中（上游改了措辞），
 // 这时必须停下来人工确认，而不是把上游品牌名打进安装包。
+//
+// 禁词表只收上游品牌（BeefTV / 影策 / Open AI Canvas）与本机源码路径。
+// 本分支自己的品牌（云大师 / Yundashi / yuncanvas / token.yundashi.com）是合法内容，
+// 绝不能加进 needles，否则会误拦自家产物。内部注入变量名先豁免，避免误判。
+const BRAND_GATE_EXEMPT = [
+  '__YUNCANVAS_BRAND__',
+  'yuncanvas-runtime.json',
+  'yuncanvas-shell',
+]
+
 function verifyDistBranding(runtime) {
   const distDir = join(REPO_ROOT, 'web', 'dist')
   if (!existsSync(distDir)) {
@@ -47,6 +57,11 @@ function verifyDistBranding(runtime) {
     'BeefTV 图片任务',
   ]
   const hits = []
+  // 静态资源回归：这两张上游二维码图已无引用，但会被 vite 的 publicDir 原样拷进 dist，
+  // 而 dist 会被 embed 进 exe。构建期必须删掉（见 web-build-desktop.mjs）。
+  for (const stale of ['beeftv-wechat-qr.png', 'beeftv-donation-qr.png']) {
+    if (existsSync(join(distDir, stale))) hits.push(`web/dist/${stale}: 未清洗的上游静态资源`)
+  }
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name)
@@ -55,7 +70,10 @@ function verifyDistBranding(runtime) {
         continue
       }
       if (!/\.(?:js|mjs|css|html|json)$/u.test(entry.name)) continue
-      const text = readFileSync(full, 'utf8')
+      const raw = readFileSync(full, 'utf8')
+      // 合法域名/内部变量名先挖空，避免误拦
+      let text = raw
+      for (const allowed of BRAND_GATE_EXEMPT) text = text.split(allowed).join('\u0000')
       for (const needle of needles) {
         if (text.includes(needle)) hits.push(`${full.slice(REPO_ROOT.length + 1)}: ${needle}`)
       }
@@ -65,9 +83,46 @@ function verifyDistBranding(runtime) {
   if (hits.length > 0) {
     console.error('[yuncanvas:build] 构建产物仍含上游品牌文案：')
     for (const hit of hits.slice(0, 10)) console.error('  -', hit)
-    throw new Error(`branding leftovers in web/dist (${hits.length} hit(s)); update WEB_COPY_PHRASES in yuncanvas-shell/scripts/brand-overlay.mjs`)
+    throw new Error(`branding leftovers in web/dist (${hits.length} hit(s)); update WEB_COPY_PHRASES / catalog assets in yuncanvas-shell`)
   }
   console.log(`[yuncanvas:build] dist branding clean (product=${runtime.productName})`)
+}
+
+// 二进制路径泄露门禁：wails/Go 默认把源码绝对路径写进调试信息，`strings` 就能读出
+// 开发机的仓库路径（含父目录名，白牌场景等于把「云大师」这类目录名带出去）。
+// 构建必须带 -trimpath，这里再实测一遍产物，避免哪天参数被改回去。
+// 兼容说明：PE 与 Mach-O 里的字符串都是 ASCII/UTF-16，utf8 + utf16le 双读对
+// windows/amd64、darwin/arm64、darwin/amd64（含交叉构建）都成立，不按平台分支。
+function verifyBinaryPaths(binaries) {
+  // 仓库自身与父目录名：任一出现在二进制里都说明没有 trimpath。
+  const repoName = REPO_ROOT.split(/[\\/]/u).filter(Boolean).pop()
+  const parentName = REPO_ROOT.split(/[\\/]/u).filter(Boolean).slice(-2, -1)[0]
+  const needles = [repoName, parentName].filter((name) => name && name.length >= 3)
+  const hits = []
+  let checked = 0
+  for (const binary of binaries) {
+    if (!binary || !existsSync(binary)) continue
+    checked++
+    const bytes = readFileSync(binary)
+    const utf8 = bytes.toString('utf8')
+    const utf16 = bytes.toString('utf16le')
+    for (const needle of needles) {
+      if (utf8.includes(needle) || utf16.includes(needle)) {
+        hits.push(`${binary.slice(REPO_ROOT.length + 1)}: ${needle}`)
+      }
+    }
+  }
+  if (hits.length > 0) {
+    console.error('[yuncanvas:build] 产物里仍含本机源码路径（缺少 -trimpath）：')
+    for (const hit of hits.slice(0, 10)) console.error('  -', hit)
+    throw new Error(`source path leaked into binaries (${hits.length} hit(s)); ensure every Go build uses -trimpath`)
+  }
+  if (checked === 0) {
+    // macOS 上产物可能是 .app 目录，或本次只跑了 build 没有 dist：跳过而不是报错。
+    console.warn('[yuncanvas:build] binary path check skipped: no built binary found')
+    return
+  }
+  console.log(`[yuncanvas:build] binary path check clean (${checked} target(s), trimmed=${needles.join('/')})`)
 }
 
 function resolveEnv(defaultEnv) {
@@ -371,13 +426,19 @@ try {
     cleanDesktopSyso()
     const appVer = runtime.appVersion
     const ldflags = `"-X infinite-canvas/backend/internal/buildinfo.Version=${appVer}"`
-    runSync('wails', ['build', '-platform', platformFlag, '-clean', '-ldflags', ldflags], join(REPO_ROOT, 'backend/cmd/desktop'))
+    runSync('wails', ['build', '-platform', platformFlag, '-clean', '-trimpath', '-ldflags', ldflags], join(REPO_ROOT, 'backend/cmd/desktop'))
 
     // 直接校验 wails 产物里的图标资源：尺寸帧、32bpp、图标组 bytesInRes 与真实资源长度、
     // 以及与 assets/icon.ico 的像素一致性。坏图标不进安装包。
     if (platformFlag.startsWith('windows')) {
       runSync('node', ['yuncanvas-shell/scripts/app-icon.mjs', 'verify-exe', `backend/cmd/desktop/build/bin/${runtime.artifactPrefix}.exe`], REPO_ROOT)
     }
+
+    // 路径泄露门禁：产物里不得出现本机源码路径（见 verifyBinaryPaths）。
+    verifyBinaryPaths([
+      join(REPO_ROOT, 'backend/cmd/desktop/build/bin', platformFlag.startsWith('windows') ? `${runtime.artifactPrefix}.exe` : `${runtime.artifactPrefix}.app/Contents/MacOS/${runtime.artifactPrefix}`),
+      join(REPO_ROOT, 'backend/cmd/desktop/build/bin', platformFlag.startsWith('windows') ? `${runtime.artifactPrefix}.exe` : runtime.artifactPrefix),
+    ])
 
     // 品牌残留门禁：overlay 之后 dist 里不应再有上游算力文案，否则说明短语替换没命中。
     verifyDistBranding(runtime)

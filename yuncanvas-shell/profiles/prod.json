@@ -9,6 +9,7 @@
   "dataDirName": "YundashiCanvas",
   "runtimeDirName": ".yundashi-canvas",
   "utokenBaseUrl": "https://token.yundashi.com",
+  "officialSiteUrl": "https://www.yundashi.com",
   "insecure": false,
   "utokenOnly": true,
   "hideUpstreamLinks": true,
