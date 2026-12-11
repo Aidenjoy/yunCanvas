@@ -63,6 +63,12 @@ const BRAND_TOKEN = /(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/gu
 // 功能性代码/协议常量：清洗时必须原样保留，反扫时按同一口径豁免。
 const PROTECTED_LITERALS = [
   'replace(/BeefTV/g',
+  // 渲染层作者兜底（brand-overlay.mjs 注入到内置插件面板与市场详情弹窗）。
+  // 这三条 replace 的匹配串里必然写着上游品牌，属于功能性代码：
+  // 不清洗它们会把注入代码改坏，不豁免又会被下面的反扫判成「我们自己写的规则」是残留。
+  'replace(/影策\\s*\\/\\s*Open AI Canvas contributors/g',
+  'replace(/BeefTV\\s+[Cc]ontributors/g',
+  'replace(/\\bBeefTV\\b/g',
   'beeftv.plugin/v2',
   'beeftv.plugin/v3',
   '.beeftv-plugin',

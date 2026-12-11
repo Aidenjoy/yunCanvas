@@ -560,13 +560,15 @@ export function applyPluginManifestAuthorSweep(runtime, backedUp) {
 //   * 设置 → 内置插件 → 插件信息 → 作者（account-builtin-plugins.tsx）
 //   * 插件市场详情弹窗 → 作者（market client/index.js）
 // 改动纳入备份清单，restore 原样还原，不占 Layer 2 名额。
+// 注意：WebView（Safari 15.4 内核）不支持正则后行断言，构建期 beeftv-webview-syntax-compat
+// 会直接拦截，所以这里只用 \b 词边界（与 (?<![A-Za-z0-9_]) 等价）。
 const BUILTIN_AUTHOR_PANEL = 'web/src/components/account-settings/account-builtin-plugins.tsx'
 const BUILTIN_AUTHOR_PANEL_ANCHOR = '<dd>{manifest.author}</dd>'
-const BUILTIN_AUTHOR_PANEL_REPLACEMENT = String.raw`<dd>{manifest.author.replace(/影策\s*\/\s*Open AI Canvas contributors/g, "社区贡献者").replace(/BeefTV\s+[Cc]ontributors/g, "社区贡献者").replace(/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/g, brandProductName || "社区贡献者")}</dd>`
+const BUILTIN_AUTHOR_PANEL_REPLACEMENT = String.raw`<dd>{manifest.author.replace(/影策\s*\/\s*Open AI Canvas contributors/g, "社区贡献者").replace(/BeefTV\s+[Cc]ontributors/g, "社区贡献者").replace(/\bBeefTV\b/g, brandProductName || "社区贡献者")}</dd>`
 
 const MARKET_DETAIL_CLIENT = 'plugin-packages/beeftv-plugin-market/client/index.js'
 const MARKET_AUTHOR_ANCHOR = 'metadata("作者", selectedPlugin.author || "未提供")'
-const MARKET_AUTHOR_REPLACEMENT = String.raw`metadata("作者", (selectedPlugin.author || "未提供").replace(/影策\s*\/\s*Open AI Canvas contributors/g, "社区贡献者").replace(/BeefTV\s+[Cc]ontributors/g, "社区贡献者").replace(/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/g, globalThis.__YUNCANVAS_BRAND__?.productName || "社区贡献者"))`
+const MARKET_AUTHOR_REPLACEMENT = String.raw`metadata("作者", (selectedPlugin.author || "未提供").replace(/影策\s*\/\s*Open AI Canvas contributors/g, "社区贡献者").replace(/BeefTV\s+[Cc]ontributors/g, "社区贡献者").replace(/\bBeefTV\b/g, globalThis.__YUNCANVAS_BRAND__?.productName || "社区贡献者"))`
 
 function rewriteSingleAnchor(relPath, anchor, replacement, backedUp) {
   const full = join(REPO_ROOT, relPath)
