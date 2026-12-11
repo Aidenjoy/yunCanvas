@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,12 +29,21 @@ const (
 	// mediaResultTTL 是 task_ref → 提交/终态结果的短时缓存寿命。
 	mediaResultTTL  = 30 * time.Minute
 	maxMediaResults = 256
+	// mediaSubmitUnconfirmedTTL 是「提交未确认」记录的寿命：24 小时内后台恢复
+	// 按同一 task_ref 追问都应拿到同一句结论，而不是过一会儿又变成 404。
+	mediaSubmitUnconfirmedTTL = 24 * time.Hour
+	maxMediaSubmitUnconfirmed = 256
 	// mediaQueryFaultThreshold 是轮询阶段连续可重试异常的容忍次数：
 	// 偶发 5xx/429 不能单次误杀，连续超过阈值才收敛为失败，避免无限 2.5s 轮询。
 	mediaQueryFaultThreshold = 8
 )
 
 var errUnsupportedMediaType = errors.New("当前托管模式暂不支持该媒体类型")
+
+// errLocalKeyUnavailable 表示本地没能拿到可用的上游 Key。此时绝不能发出无
+// Authorization 的请求：上游会回 401，而 401 在查询阶段（以及提交缓存里）会被
+// 当成确定性失败，把一次瞬时鉴权抖动烧成永久的任务失败。
+var errLocalKeyUnavailable = errors.New("local upstream key unavailable")
 
 type mediaTaskBinding struct {
 	TaskRef        string `json:"task_ref"`
@@ -202,21 +212,21 @@ func (binding mediaTaskBinding) queryKeySpec() (string, bool) {
 func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
+		writeRawJSON(w, http.StatusBadRequest, mediaRetryableResult(http.StatusBadRequest,
+			"invalid_request_body", "client", "invalid request body", "提交请求体读取失败").Body)
 		return
 	}
 	var req mediaSubmitRequest
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		writeRawJSON(w, http.StatusBadRequest, mediaRetryableResult(http.StatusBadRequest,
+			"invalid_json", "client", "invalid json", "提交请求格式无效").Body)
 		return
 	}
 	req.TaskRef = strings.TrimSpace(req.TaskRef)
 	if req.TaskRef == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
-			"code":     "missing_task_ref",
-			"category": "client",
-			"message":  "缺少 task_ref，无法保证同一次提交只扣费一次",
-		}})
+		writeRawJSON(w, http.StatusBadRequest, mediaRetryableResult(http.StatusBadRequest,
+			"missing_task_ref", "client", "缺少 task_ref，无法保证同一次提交只扣费一次",
+			"缺少任务编号，本次提交已取消").Body)
 		return
 	}
 
@@ -233,15 +243,34 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 		return b.submitMediaTask(r.Context(), req)
 	})
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeRawJSON(w, http.StatusServiceUnavailable, mediaSubmitBridgeFailureResult(req, err).Body)
 		return
 	}
 	result, _ := value.(mediaResult)
 	if result.StatusCode == 0 {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "媒体提交未返回结果"})
+		writeRawJSON(w, http.StatusServiceUnavailable, mediaRetryableResult(http.StatusServiceUnavailable,
+			"media_submit_unavailable", "upstream", "媒体提交未返回结果", "").Body)
 		return
 	}
 	writeRawJSON(w, result.StatusCode, result.Body)
+}
+
+// mediaSubmitBridgeFailureResult 把提交阶段的桥内失败（不支持的类型、本地 Key 不可用、
+// 连接中断）映射成带统一信封的确定性结论。401/402/403 之外只有 4xx 会被桌面端当成
+// 终态，因此「媒体类型不支持」必须是 400；其余可重试故障用 503。
+func mediaSubmitBridgeFailureResult(req mediaSubmitRequest, err error) mediaResult {
+	switch {
+	case errors.Is(err, errUnsupportedMediaType):
+		return mediaRetryableResult(http.StatusBadRequest, "capability_not_available", "client",
+			errUnsupportedMediaType.Error(), errUnsupportedMediaType.Error())
+	case errors.Is(err, errLocalKeyUnavailable):
+		return mediaRetryableResult(http.StatusServiceUnavailable, "local_key_unavailable", "auth",
+			"托管服务密钥暂时不可用，未能向上游提交", "托管服务登录状态暂时不可用，请稍后重试")
+	default:
+		// 连接中断/超时：请求可能已到达上游，必须按「未确认」处理，不能写成确定失败。
+		return mediaRetryableResult(http.StatusServiceUnavailable, "media_submit_unconfirmed", "upstream",
+			"提交请求超时或连接中断，结果尚未确认", "提交结果尚未确认，请稍后按同一任务编号查询，避免重复生成")
+	}
 }
 
 func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (mediaResult, error) {
@@ -261,16 +290,23 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 	}
 	upReq.Header.Set("Content-Type", "application/json")
 	if b.keys != nil {
-		if key, keyErr := b.keys.ResolveKeyForRequest(ctx, targetPath, req.Model, is4K); keyErr == nil && key != "" {
-			upReq.Header.Set("Authorization", "Bearer "+key)
+		key, keyErr := b.keys.ResolveKeyForRequest(ctx, targetPath, req.Model, is4K)
+		if keyErr != nil {
+			return mediaResult{}, fmt.Errorf("%w: %v", errLocalKeyUnavailable, keyErr)
 		}
+		if strings.TrimSpace(key) == "" {
+			return mediaResult{}, errLocalKeyUnavailable
+		}
+		upReq.Header.Set("Authorization", "Bearer "+key)
 	}
-	httpClient := b.tokenHTTPClient()
-	if req.MediaType != "video" {
-		httpClient = b.mediaHTTPClient()
-	}
+	// 视频提交也走 240s 的媒体客户端：异步受理本身很快，但上游排队/网关抖动时
+	// 30s 的会话超时会在上游已经建单后掐断连接，留下一个永远查不到的编号。
+	httpClient := b.mediaHTTPClient()
 	resp, err := httpClient.Do(upReq)
 	if err != nil {
+		// 超时/连接中断时请求可能已经到达上游，只是响应丢了；没有 binding 就
+		// 必须留下「提交未确认」记录，否则后续查询只能一直 404。
+		b.rememberMediaSubmitUnconfirmed(req.TaskRef, req.MediaType, 0)
 		return mediaResult{}, err
 	}
 	defer resp.Body.Close()
@@ -287,11 +323,17 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 			return jsonMediaResult(http.StatusBadRequest, "invalid_upstream_response", "upstream", "上游返回了无效的生图响应"), nil
 		}
 	}
-	taskID := req.TaskRef
+	// upstreamID 只取上游真正给出的任务号；缺省填 task_ref 只是为了让响应里始终有
+	// 一个编号，不能当成可用 binding（按它查询只会 404）。
+	upstreamID := ""
 	if id, _ := parsed["id"].(string); strings.TrimSpace(id) != "" {
-		taskID = strings.TrimSpace(id)
+		upstreamID = strings.TrimSpace(id)
 	} else if id, _ := parsed["task_id"].(string); strings.TrimSpace(id) != "" {
-		taskID = strings.TrimSpace(id)
+		upstreamID = strings.TrimSpace(id)
+	}
+	taskID := upstreamID
+	if taskID == "" {
+		taskID = req.TaskRef
 	}
 	rawStatus, _ := parsed["status"].(string)
 	status := normalizeMediaTaskStatus(rawStatus, req.MediaType)
@@ -328,7 +370,7 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		return result, nil
 	}
 
-	if taskID != "" && taskID != req.TaskRef {
+	if upstreamID != "" {
 		// wan3 提交时分辨率已被归一成 480P/720P/1080P，绑定必须存归一后的档位，
 		// 否则查询会按原始 "4k" 去选 4K Key，与提交时实际使用的 Key 不一致。
 		bindingResolution := mediaStringOption(req.Options, "resolution")
@@ -337,12 +379,18 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		}
 		binding := mediaTaskBinding{
 			TaskRef:        req.TaskRef,
-			UpstreamTaskID: taskID,
+			UpstreamTaskID: upstreamID,
 			MediaType:      req.MediaType,
 			Model:          req.Model,
 			Resolution:     bindingResolution,
 		}
 		_ = b.saveMediaTaskBinding(binding)
+		b.clearMediaSubmitUnconfirmed(req.TaskRef)
+	} else {
+		// 上游回了 2xx 却没给任务号（或回包根本不是 JSON）：受理结论不可知，
+		// 按原编号追问只能 404，必须记成「未确认」让查询立刻收敛。
+		b.rememberMediaSubmitUnconfirmedDetail(req.TaskRef, req.MediaType,
+			"上游已返回受理响应但未提供任务编号，结果尚未确认")
 	}
 	submitPayload := map[string]any{
 		"task_ref":   req.TaskRef,
@@ -376,21 +424,36 @@ func (b *Bridge) mediaSubmitFailure(req mediaSubmitRequest, resp *http.Response,
 		if code == "" {
 			code, _ = mediaStatusMessage(resp.StatusCode)
 		}
+		// 这是一条确定的结论，之前留下的「未确认」标记必须让位，否则用户充值或
+		// 重新登录后按原编号查询还会读到旧的未知结论。
+		b.clearMediaSubmitUnconfirmed(req.TaskRef)
 		return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message))
 	case http.StatusTooManyRequests:
 		if explicit {
 			if code == "" {
 				code = "rate_limit_rejected"
 			}
+			b.clearMediaSubmitUnconfirmed(req.TaskRef)
 			return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(http.StatusBadRequest, code, mediaErrorCategory(resp.StatusCode), message))
 		}
+		// 没有 JSON 信封的 429（网关限流页）无法判断请求是否被受理，按未确认处理：
+		// 原样回 429 会让桌面端继续轮询，而查询侧没有 binding 只能一路 404。
+		b.rememberMediaSubmitUnconfirmed(req.TaskRef, req.MediaType, resp.StatusCode)
+		return mediaRetryableResult(http.StatusTooManyRequests, "rate_limited", "quota",
+			"上游限流，提交结果尚未确认", "上游限流，提交结果尚未确认，请勿立即重试以免重复生成")
 	}
 	if resp.StatusCode >= 500 && isUpstreamRequestValidationFailure(body) {
 		upstreamCode, upstreamMessage := extractUpstreamErrorFields(body)
 		if upstreamCode == "" {
 			upstreamCode = "upstream_invalid_request"
 		}
+		b.clearMediaSubmitUnconfirmed(req.TaskRef)
 		return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(http.StatusBadRequest, upstreamCode, "upstream", upstreamMessage))
+	}
+	// 504/502 这类网关错误不是「拒单」：上游可能已经受理，只是响应没回来。
+	// 单独记未确认，查询时收敛为 submission_unknown，绝不写进 4xx 拒单缓存。
+	if resp.StatusCode >= 500 {
+		b.rememberMediaSubmitUnconfirmed(req.TaskRef, req.MediaType, resp.StatusCode)
 	}
 	if len(body) == 0 {
 		code, message = mediaStatusMessage(resp.StatusCode)
@@ -414,12 +477,14 @@ func (b *Bridge) rememberMediaSubmitRejection(taskRef string, result mediaResult
 	return result
 }
 
+// isCacheableMediaSubmitRejection 只缓存「请求内容本身不成立」的确定性拒单。
+//
+// 401/402/403 被刻意排除：它们描述的是提交那一刻的鉴权与余额状态（会话过期、
+// 没有模型权限、余额暂时不足），用户充值或重新登录后同一个 task_ref 应当能
+// 真正重发；缓存 30 分钟会让补交一直回放旧 401/402，被 Layer 2 判成「无法取回」。
 func isCacheableMediaSubmitRejection(status int) bool {
 	switch status {
 	case http.StatusBadRequest,
-		http.StatusUnauthorized,
-		http.StatusPaymentRequired,
-		http.StatusForbidden,
 		http.StatusNotFound,
 		http.StatusMethodNotAllowed,
 		http.StatusUnprocessableEntity:
@@ -467,7 +532,14 @@ func extractImageOutputs(parsed map[string]any) []map[string]any {
 	return outputs
 }
 
+// isUpstreamRequestValidationFailure 判断 5xx 是不是其实由请求参数引起的。
+// 只对合法的 JSON 错误信封做识别：ALB/nginx 的 HTML 错误页里常常带 invalid_
+// 之类的词，按子串命中会把 504 误降级成 400（确定性拒绝），让桌面端直接放弃
+// 一个可能仍在生成的任务。
 func isUpstreamRequestValidationFailure(body []byte) bool {
+	if _, _, ok := parseUpstreamErrorEnvelope(body); !ok {
+		return false
+	}
 	lower := strings.ToLower(string(body))
 	for _, marker := range []string{
 		"convert_to_",
@@ -599,9 +671,15 @@ func (b *Bridge) doVideoQuery(r *http.Request, prefix, upstreamTaskID, model str
 	}
 	if b.keys != nil {
 		// 查询沿用提交时的视频 Key 规格（模型 + 4K），不要落回通用 Key。
-		if key, keyErr := b.keys.ResolveKeyForRequest(r.Context(), prefix, model, is4K); keyErr == nil && key != "" {
-			upReq.Header.Set("Authorization", "Bearer "+key)
+		key, keyErr := b.keys.ResolveKeyForRequest(r.Context(), prefix, model, is4K)
+		if keyErr != nil {
+			// 拿不到 Key 时绝不发无鉴权请求：上游的 401 会被误判成任务结论。
+			return 0, nil, nil, fmt.Errorf("查询密钥不可用: %w", keyErr)
 		}
+		if strings.TrimSpace(key) == "" {
+			return 0, nil, nil, errors.New("查询密钥为空")
+		}
+		upReq.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := b.tokenHTTPClient().Do(upReq)
 	if err != nil {
@@ -625,14 +703,40 @@ func (b *Bridge) handleUnsupportedTool(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// mediaQueryFaultResult 处理查询阶段的可重试异常（传输错误、200 非 JSON、
+// completed 却没有结果地址）。连续达到阈值后收敛为「结论未知」：用
+// 200 + failed + media_result_unknown 让桌面端立刻结束 2.5s 轮询，同时保留
+// 「可能仍在生成」的语义，不诱导用户重新提交。
+func (b *Bridge) mediaQueryFaultResult(taskRef, mediaType, code, message string) mediaResult {
+	if b.bumpMediaQueryFaults(taskRef) >= mediaQueryFaultThreshold {
+		b.clearMediaQueryFaults(taskRef)
+		return mediaQueryUnknownResult(taskRef, mediaType,
+			fmt.Sprintf("连续 %d 次未能取得上游任务状态：%s", mediaQueryFaultThreshold, message))
+	}
+	return mediaRetryableResult(http.StatusServiceUnavailable, code, "upstream", message, "")
+}
+
+// mediaQueryAuthFaultResult 把查询阶段的 401/403 当可重试鉴权故障：桥的会话或
+// 上游 Key 可能只是短暂失效，直接判 failed 会把已付费的在途任务永久烧掉。
+func (b *Bridge) mediaQueryAuthFaultResult(taskRef, mediaType string, status int, body []byte) mediaResult {
+	_, message := mediaStatusMessage(status)
+	if _, upstreamMessage, ok := parseUpstreamErrorEnvelope(body); ok && strings.TrimSpace(upstreamMessage) != "" {
+		message = upstreamMessage
+	}
+	if b.bumpMediaQueryFaults(taskRef) >= mediaQueryFaultThreshold {
+		b.clearMediaQueryFaults(taskRef)
+		return mediaQueryUnknownResult(taskRef, mediaType,
+			fmt.Sprintf("连续 %d 次鉴权失败，无法确认任务状态：%s", mediaQueryFaultThreshold, message))
+	}
+	return mediaRetryableResult(http.StatusServiceUnavailable, "upstream_auth_unavailable", "auth",
+		message, "托管服务鉴权暂时不可用，任务仍在处理中，请稍后重试或重新登录")
+}
+
 func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	taskRef := strings.TrimSpace(r.PathValue("task_ref"))
 	if taskRef == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
-			"code":     "missing_task_ref",
-			"category": "client",
-			"message":  "missing task_ref",
-		}})
+		writeRawJSON(w, http.StatusBadRequest, mediaRetryableResult(http.StatusBadRequest,
+			"missing_task_ref", "client", "missing task_ref", "缺少任务编号").Body)
 		return
 	}
 	// 终态结果（同步生图 / 已完成的视频）直接复用，避免重复查询与重复计异常。
@@ -642,11 +746,15 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	binding, ok := b.lookupMediaTaskBinding(taskRef)
 	if !ok || strings.TrimSpace(binding.UpstreamTaskID) == "" {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{
-			"code":     "media_task_not_found",
-			"category": "upstream",
-			"message":  "未找到对应的上游媒体任务",
-		}})
+		// 提交阶段 5xx/超时且没拿到任务号：这里必须收敛，不能回 404。
+		// 桌面端只会把 200 + status=failed 当成终态，404 会让它每 2.5s 无限轮询。
+		if unconfirmed, found := b.lookupMediaSubmitUnconfirmed(taskRef); found {
+			writeRawJSON(w, unconfirmed.StatusCode, unconfirmed.Body)
+			return
+		}
+		writeRawJSON(w, http.StatusNotFound, mediaRetryableResult(http.StatusNotFound,
+			"media_task_not_found", "upstream", "未找到对应的上游媒体任务",
+			"查不到这个编号的提交记录").Body)
 		return
 	}
 	mediaType := strings.TrimSpace(binding.MediaType)
@@ -668,13 +776,15 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	model, is4K := binding.queryKeySpec()
 	statusCode, respHeader, respBytes, err := b.doVideoQuery(r, prefix, binding.UpstreamTaskID, model, is4K)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		res := b.mediaQueryFaultResult(taskRef, mediaType, "upstream_query_unavailable", "查询上游任务状态失败：连接超时或中断")
+		writeRawJSON(w, res.StatusCode, res.Body)
 		return
 	}
 	if prefix == "/v1/videos/" && statusCode == http.StatusNotImplemented {
 		fbStatus, fbHeader, fbBytes, fbErr := b.doVideoQuery(r, "/v1/video/generations/", binding.UpstreamTaskID, model, is4K)
 		if fbErr != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fbErr.Error()})
+			res := b.mediaQueryFaultResult(taskRef, mediaType, "upstream_query_unavailable", "查询上游任务状态失败：连接超时或中断")
+			writeRawJSON(w, res.StatusCode, res.Body)
 			return
 		}
 		statusCode, respHeader, respBytes = fbStatus, fbHeader, fbBytes
@@ -685,16 +795,27 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 
 	if statusCode == http.StatusNotImplemented || (statusCode >= 400 && strings.Contains(strings.ToLower(string(respBytes)), "not_implemented")) {
 		_, msg := extractUpstreamErrorFields(respBytes)
-		if strings.TrimSpace(msg) == "" {
-			msg = "当前模型或接口暂不支持查询任务状态 (not_implemented)"
+		if strings.TrimSpace(msg) == "" || strings.EqualFold(strings.TrimSpace(msg), "not_implemented") {
+			msg = "当前模型或接口暂不支持查询任务状态（not_implemented）"
 		}
-		b.finishMediaTask(w, taskRef, binding, mediaType, "not_implemented", "upstream", msg)
+		// 501 只说明「查不到状态」，不代表任务失败：写成 failed 会让用户重新生成，
+		// 而原任务可能仍在跑并照常扣费。这里收敛为「结论未知」，由人工核对。
+		b.clearMediaQueryFaults(taskRef)
+		res := mediaQueryUnknownResult(taskRef, mediaType, msg)
+		writeRawJSON(w, res.StatusCode, res.Body)
 		return
 	}
 
 	if statusCode >= 400 {
-		// 401/402/403 是确定性失败：继续轮询只会让桌面端一直转。
-		if statusCode == http.StatusUnauthorized || statusCode == http.StatusPaymentRequired || statusCode == http.StatusForbidden {
+		// 401/403 可能只是桥的会话或上游 Key 短暂失效：直接收敛成 failed 会把
+		// 已付费的在途任务永久判死，所以按可重试鉴权故障计数。
+		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+			res := b.mediaQueryAuthFaultResult(taskRef, mediaType, statusCode, respBytes)
+			writeRawJSON(w, res.StatusCode, res.Body)
+			return
+		}
+		// 402 是明确结论（余额不足），原样收敛成 failed 并带上可操作文案。
+		if statusCode == http.StatusPaymentRequired {
 			code, msg := mediaStatusMessage(statusCode)
 			if _, upstreamMessage, ok := parseUpstreamErrorEnvelope(respBytes); ok && strings.TrimSpace(upstreamMessage) != "" {
 				msg = upstreamMessage
@@ -720,17 +841,24 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 
 	var parsed map[string]any
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": map[string]any{
-			"code":     "invalid_upstream_response",
-			"category": "upstream",
-			"message":  "上游返回了无效的 JSON 响应",
-		}})
+		// 200 却不是 JSON（WAF 拦截页、登录页）：以前这里每次回 502 且不计数，
+		// 桌面端会以 2.5s 间隔永远轮询下去。纳入故障阈值后才会真正收敛。
+		res := b.mediaQueryFaultResult(taskRef, mediaType, "invalid_upstream_response", "上游返回了无效的 JSON 响应")
+		writeRawJSON(w, res.StatusCode, res.Body)
+		return
+	}
+	rawStatus := extractVideoStatus(parsed)
+	status := normalizeMediaTaskStatus(rawStatus, mediaType)
+	if status == "completed" && extractVideoURL(parsed) == "" {
+		// 「已完成但没有结果地址」不能当终态：既不能写 usage_state=completed，
+		// 也不能缓存 30 分钟，否则桌面端会在同一个空结果上打转到缓存过期。
+		res := b.mediaQueryFaultResult(taskRef, mediaType, "media_result_incomplete", "上游已标记完成但尚未返回结果地址")
+		writeRawJSON(w, res.StatusCode, res.Body)
 		return
 	}
 	b.clearMediaQueryFaults(taskRef)
+	b.clearMediaSubmitUnconfirmed(taskRef)
 
-	rawStatus := extractVideoStatus(parsed)
-	status := normalizeMediaTaskStatus(rawStatus, mediaType)
 	out := map[string]any{
 		"task_ref":   taskRef,
 		"task_id":    binding.UpstreamTaskID,
@@ -751,8 +879,6 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 				"url":  videoURL,
 			},
 		}
-	} else if status == "completed" {
-		out["usage_state"] = "completed"
 	}
 	if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
 		code, _ := errObj["code"].(string)

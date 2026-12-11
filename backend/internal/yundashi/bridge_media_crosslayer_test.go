@@ -23,6 +23,17 @@ func TestBridgeFailedVideoUserMessageAndRecoveryStopCrossLayer(t *testing.T) {
 	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		// 桥现在要求先拿到真实的上游 Key 才会提交（拿不到时回 503 而不是发空
+		// Authorization），所以这里必须提供最小的换票/建 Key 链路。
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/session":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/token/":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/token/":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"id":7}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/token/7/key":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"key":"sk-test"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
 			_, _ = w.Write([]byte(`{"id":"cgt-audit-fail-1","status":"queued"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/cgt-audit-fail-1":

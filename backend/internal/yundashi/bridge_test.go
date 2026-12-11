@@ -201,7 +201,7 @@ func TestBridgeEndToEnd(t *testing.T) {
 
 	// 4. Upload with 401 CookieJar auto-refresh
 	require401.Store(true)
-	upReq, _ := http.NewRequest(http.MethodPost, b.Origin()+"/v1/media/uploads", strings.NewReader(`{"kind":"image","mime":"image/png","bytes":3,"sha256":"abc"}`))
+	upReq, _ := http.NewRequest(http.MethodPost, b.Origin()+"/v1/media/uploads", strings.NewReader(`{"kind":"image","mime":"image/png","bytes":3,"sha256":"8f8cbb7dcf46e0bc7d53265749a6c17d116093a6ba95e442764060c76fd4a86c"}`))
 	upReq.Header.Set("Authorization", "Bearer "+dt.APIKey)
 	upResp, _ := http.DefaultClient.Do(upReq)
 	var upCreate struct {

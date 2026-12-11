@@ -48,6 +48,10 @@ type Bridge struct {
 	mediaStateMu sync.Mutex
 	mediaResults map[string]mediaResultEntry
 	mediaFaults  map[string]int
+	// mediaUnconfirmed 记录「提交返回 5xx/超时、尚未拿到上游任务号」的 task_ref。
+	// 它与 4xx 拒单缓存是两回事：拒单是确定结论，未确认只是不知道上游有没有受理，
+	// 查询时必须收敛成 submission_unknown 终态，而不是继续 404 轮询。
+	mediaUnconfirmed map[string]mediaResultEntry
 
 	keys    *keyPool
 	catalog *catalogCache

@@ -1,7 +1,9 @@
 package yundashi
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -130,6 +132,174 @@ func (b *Bridge) lookupMediaResult(taskRef string, queryOnly bool) (mediaResult,
 	return entry.result, true
 }
 
+// rememberMediaSubmitUnconfirmed 记录「提交返回 5xx/超时、且没拿到上游任务号」的 task_ref。
+// 这里存的是查询接口要回放的 200 终态：提交响应本身仍原样透出 5xx，桌面端按同一
+// task_ref 查询时才收敛成「结果未确认」，避免 404 无限轮询与自动重新提交。
+func (b *Bridge) rememberMediaSubmitUnconfirmed(taskRef, mediaType string, status int) {
+	b.storeMediaSubmitUnconfirmed(taskRef, mediaSubmitUnconfirmedResult(taskRef, mediaType, status))
+}
+
+// rememberMediaSubmitUnconfirmedDetail 记录一类更具体的「未确认」原因（例如上游 2xx
+// 但没给任务号），查询时原样回放给桌面端，避免只剩一句通用文案。
+func (b *Bridge) rememberMediaSubmitUnconfirmedDetail(taskRef, mediaType, detail string) {
+	b.storeMediaSubmitUnconfirmed(taskRef, mediaSubmitUnconfirmedDetailResult(taskRef, mediaType, detail))
+}
+
+func (b *Bridge) storeMediaSubmitUnconfirmed(taskRef string, result mediaResult) {
+	taskRef = strings.TrimSpace(taskRef)
+	if taskRef == "" {
+		return
+	}
+	entry := mediaResultEntry{
+		result:    result,
+		createdAt: time.Now(),
+		queryable: true,
+	}
+	b.mediaStateMu.Lock()
+	defer b.mediaStateMu.Unlock()
+	if b.mediaUnconfirmed == nil {
+		b.mediaUnconfirmed = make(map[string]mediaResultEntry)
+	}
+	b.mediaUnconfirmed[taskRef] = entry
+	if len(b.mediaUnconfirmed) <= maxMediaSubmitUnconfirmed {
+		return
+	}
+	for key, item := range b.mediaUnconfirmed {
+		if time.Since(item.createdAt) > mediaSubmitUnconfirmedTTL {
+			delete(b.mediaUnconfirmed, key)
+		}
+	}
+	if len(b.mediaUnconfirmed) <= maxMediaSubmitUnconfirmed {
+		return
+	}
+	oldestKey := ""
+	var oldest time.Time
+	for key, item := range b.mediaUnconfirmed {
+		if oldestKey == "" || item.createdAt.Before(oldest) {
+			oldestKey, oldest = key, item.createdAt
+		}
+	}
+	if oldestKey != "" {
+		delete(b.mediaUnconfirmed, oldestKey)
+	}
+}
+
+func (b *Bridge) lookupMediaSubmitUnconfirmed(taskRef string) (mediaResult, bool) {
+	taskRef = strings.TrimSpace(taskRef)
+	if taskRef == "" {
+		return mediaResult{}, false
+	}
+	b.mediaStateMu.Lock()
+	defer b.mediaStateMu.Unlock()
+	entry, ok := b.mediaUnconfirmed[taskRef]
+	if !ok {
+		return mediaResult{}, false
+	}
+	if time.Since(entry.createdAt) > mediaSubmitUnconfirmedTTL {
+		delete(b.mediaUnconfirmed, taskRef)
+		return mediaResult{}, false
+	}
+	return entry.result, true
+}
+
+// clearMediaSubmitUnconfirmed 在拿到上游任务号（binding 建立）或已经给出确定结论后丢弃
+// 未确认标记，避免迟到的标记盖住后续真实的查询结果。
+func (b *Bridge) clearMediaSubmitUnconfirmed(taskRef string) {
+	taskRef = strings.TrimSpace(taskRef)
+	if taskRef == "" {
+		return
+	}
+	b.mediaStateMu.Lock()
+	defer b.mediaStateMu.Unlock()
+	delete(b.mediaUnconfirmed, taskRef)
+}
+
+// mediaSubmitUnconfirmedResult 组装查询侧的终态：status=failed + 未确认错误码。
+// 错误码用 media_result_unknown（beeftv.MediaTaskError.Pending 认可），桌面端会把它
+// 落成 submission_unknown：既不自动重提，也不把「可能仍在处理」写成确定失败。
+func mediaSubmitUnconfirmedResult(taskRef, mediaType string, status int) mediaResult {
+	detail := "提交请求超时或连接中断"
+	switch {
+	case status == http.StatusGatewayTimeout:
+		detail = "提交请求超时（HTTP 504）"
+	case status > 0:
+		detail = fmt.Sprintf("提交请求未获上游确认（HTTP %d）", status)
+	}
+	userMessage := detail + "，上游可能仍在处理。请先核对任务记录，确认未生成后再重试，避免重复扣费"
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = "video"
+	}
+	return mediaUnknownResult(taskRef, mediaType, detail, userMessage)
+}
+
+func mediaSubmitUnconfirmedDetailResult(taskRef, mediaType, detail string) mediaResult {
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		detail = "提交结果尚未确认"
+	}
+	userMessage := detail + "。请先核对任务记录，确认未生成后再重试，避免重复扣费"
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = "video"
+	}
+	return mediaUnknownResult(taskRef, mediaType, detail, userMessage)
+}
+
+// mediaQueryUnknownResult 组装「查询阶段结论未知」的终态。用于上游 501（不支持状态查询）、
+// 连续传输故障等场景：任务可能仍在生成，不能写 failed 诱导用户重新生成。
+func mediaQueryUnknownResult(taskRef, mediaType, detail string) mediaResult {
+	userMessage := detail + "。请先核对上游任务记录，确认已结束或未生成后再决定是否重新生成，避免重复扣费"
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = "video"
+	}
+	return mediaUnknownResult(taskRef, mediaType, detail, userMessage)
+}
+
+// mediaUnknownResult 是 Layer 2 唯一能立刻结束 2.5s 轮询、又不会把在途任务判死的形态：
+// HTTP 200 + status=failed + code=media_result_unknown。beeftv 的 wait 只在 200 的
+// completed/failed 上退出（media.go:580-586），504 会继续轮询；而 Pending()
+// （media.go:107-109）只认 media_result_unknown / media_delivery_pending，
+// 上层据此落到 submission_unknown，而不是「确定失败、可以重新生成」。
+func mediaUnknownResult(taskRef, mediaType, detail, userMessage string) mediaResult {
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = "video"
+	}
+	payload := map[string]any{
+		"task_ref":   taskRef,
+		"media_type": mediaType,
+		"status":     "failed",
+		"error": map[string]any{
+			"code":         "media_result_unknown",
+			"category":     "upstream",
+			"message":      detail,
+			"user_message": userMessage,
+		},
+	}
+	return mediaOKResult(payload)
+}
+
+// mediaRetryableResult 生成桥接层自己的可重试错误：统一 {error:{code,category,message,user_message}}
+// 信封，避免桌面端解析失败后退化成「媒体服务请求未能确认（HTTP xxx）」。
+func mediaRetryableResult(status int, code, category, message, userMessage string) mediaResult {
+	if status < 400 {
+		status = http.StatusServiceUnavailable
+	}
+	if code == "" {
+		code = "upstream_unavailable"
+	}
+	if category == "" {
+		category = "upstream"
+	}
+	if strings.TrimSpace(userMessage) == "" {
+		userMessage = message
+	}
+	return mediaResult{StatusCode: status, Body: mediaErrorBody(map[string]any{
+		"code":         code,
+		"category":     category,
+		"message":      message,
+		"user_message": userMessage,
+	})}
+}
+
 func (b *Bridge) bumpMediaQueryFaults(taskRef string) int {
 	b.mediaStateMu.Lock()
 	defer b.mediaStateMu.Unlock()
@@ -179,9 +349,20 @@ func writeRawJSON(w http.ResponseWriter, status int, body []byte) {
 	if status == 0 {
 		status = http.StatusBadGateway
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Type", rawBodyContentType(body))
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// rawBodyContentType 只在响应体确实是 JSON 时才声明 application/json。网关
+// （ALB / nginx）的 502/504 是 HTML 错误页，原样透传时如果贴成 JSON，桌面端会
+// 按媒体协议去解析，错误信息退化成「媒体服务请求未能确认」甚至解析报错。
+func rawBodyContentType(body []byte) string {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || json.Valid(trimmed) {
+		return "application/json; charset=utf-8"
+	}
+	return http.DetectContentType(body)
 }
 
 func mediaErrorCategory(status int) string {

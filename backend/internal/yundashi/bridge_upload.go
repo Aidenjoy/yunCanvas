@@ -2,12 +2,31 @@ package yundashi
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"time"
+)
+
+const (
+	// uploadForwardAttempts 是参考素材直传转发的总尝试次数（首次 + 2 次短退避重试）。
+	uploadForwardAttempts = 3
+	uploadForwardBackoff  = 150 * time.Millisecond
+
+	// maxUploadTicketBytes 与 handleUploadData 的读取上限保持一致：超限必须显式
+	// 拒绝，而不是 LimitReader 静默截断后把半张图当成完整素材传给上游。
+	maxUploadTicketBytes = 100 << 20
+	// uploadTicketTTL 是票据寿命：直传（百 MB 级）通常在分钟级完成，30 分钟足够，
+	// 过期即清理，避免 uploads map 只增不减。
+	uploadTicketTTL = 30 * time.Minute
+	// maxUploadTickets 限制内存里同时存在的票据数量。
+	maxUploadTickets = 64
 )
 
 type uploadTicket struct {
@@ -19,6 +38,7 @@ type uploadTicket struct {
 	SHA256     string
 	Mime       string
 	ContentURL string
+	CreatedAt  time.Time
 }
 
 func (b *Bridge) handleUploadCreate(w http.ResponseWriter, r *http.Request) {
@@ -37,15 +57,20 @@ func (b *Bridge) handleUploadCreate(w http.ResponseWriter, r *http.Request) {
 	id := randomHex(12)
 	token := randomHex(16)
 	t := &uploadTicket{
-		ID:      id,
-		Token:   token,
-		Kind:    req.Kind,
-		Purpose: req.Purpose,
-		Bytes:   req.Bytes,
-		SHA256:  req.SHA256,
-		Mime:    req.Mime,
+		ID:        id,
+		Token:     token,
+		Kind:      req.Kind,
+		Purpose:   req.Purpose,
+		Bytes:     req.Bytes,
+		SHA256:    strings.ToLower(strings.TrimSpace(req.SHA256)),
+		Mime:      req.Mime,
+		CreatedAt: time.Now(),
 	}
 	b.mu.Lock()
+	if b.uploads == nil {
+		b.uploads = make(map[string]*uploadTicket)
+	}
+	b.pruneUploadTicketsLocked(time.Now())
 	b.uploads[id] = t
 	b.mu.Unlock()
 
@@ -61,49 +86,72 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 
-	b.mu.RLock()
-	t := b.uploads[id]
-	b.mu.RUnlock()
-	if t == nil || token == "" || t.Token != token {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid upload ticket"})
+	ticket, ok := b.lookupUploadTicket(id, token)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, uploadIncompleteFailure("上传票据无效或已过期，请重新创建上传"))
 		return
 	}
 
-	data, err := io.ReadAll(io.LimitReader(r.Body, 100<<20))
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxUploadTicketBytes+1))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read body failed"})
+		writeJSON(w, http.StatusBadRequest, uploadStorageFailure("读取上传数据失败，请重试"))
 		return
+	}
+	if len(data) > maxUploadTicketBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, uploadIncompleteFailure(
+			fmt.Sprintf("参考素材超过 %d MB 上限，已拒绝上传", maxUploadTicketBytes>>20)))
+		return
+	}
+	if len(data) == 0 {
+		writeJSON(w, http.StatusBadRequest, uploadIncompleteFailure("上传内容为空，请重新上传参考素材"))
+		return
+	}
+	if ticket.Bytes > 0 && int64(len(data)) != ticket.Bytes {
+		writeJSON(w, http.StatusBadRequest, uploadIncompleteFailure(fmt.Sprintf(
+			"上传字节数与声明不一致（声明 %d，实际 %d），已拒绝上传", ticket.Bytes, len(data))))
+		return
+	}
+	if ticket.SHA256 != "" {
+		sum := sha256.Sum256(data)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), ticket.SHA256) {
+			writeJSON(w, http.StatusBadRequest, uploadIncompleteFailure("上传内容摘要与声明不一致，已拒绝上传"))
+			return
+		}
 	}
 
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	ext := ".bin"
-	if strings.Contains(t.Mime, "png") {
+	if strings.Contains(ticket.Mime, "png") {
 		ext = ".png"
-	} else if strings.Contains(t.Mime, "jpeg") || strings.Contains(t.Mime, "jpg") {
+	} else if strings.Contains(ticket.Mime, "jpeg") || strings.Contains(ticket.Mime, "jpg") {
 		ext = ".jpg"
-	} else if strings.Contains(t.Mime, "mp4") {
+	} else if strings.Contains(ticket.Mime, "mp4") {
 		ext = ".mp4"
 	}
 	part, err := mw.CreateFormFile("file", id+ext)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, uploadStorageFailure("组装上传请求失败"))
 		return
 	}
 	if _, err := part.Write(data); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, uploadStorageFailure("组装上传请求失败"))
 		return
 	}
 	_ = mw.Close()
 
-	resp, err := b.doUserAuthRequestWithClient(r.Context(), b.uploadHTTPClient(), http.MethodPost, "/pg/files/upload", mw.FormDataContentType(), buf.Bytes())
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+	status, respBody, err := b.forwardUploadToUserAuth(r.Context(), mw.FormDataContentType(), buf.Bytes())
+	if err != nil && status == 0 {
+		// 连接层失败（超时/重置）不等于参数错误：保留「存储直传失败」语义，
+		// 让桌面端按临时失败处理，而不是把 complete 的 400 当成 invalid_params。
+		writeJSON(w, http.StatusBadGateway, uploadStorageFailure("存储直传失败：连接上游超时或中断，请稍后重试"))
 		return
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("utoken upload returned %d", resp.StatusCode)})
+	if status != http.StatusOK {
+		if status == 0 {
+			status = http.StatusBadGateway
+		}
+		writeJSON(w, status, uploadStorageFailure(fmt.Sprintf("存储直传失败（HTTP %d）", status)))
 		return
 	}
 
@@ -111,16 +159,20 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 		ID         string `json:"id"`
 		ContentURL string `json:"content_url"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&upResp); err != nil || upResp.ContentURL == "" {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "utoken upload missing content_url"})
+	if err := json.Unmarshal(respBody, &upResp); err != nil || upResp.ContentURL == "" {
+		writeJSON(w, http.StatusBadGateway, uploadStorageFailure("存储直传失败：上游未返回素材地址"))
 		return
 	}
 
 	b.mu.Lock()
-	t.ContentURL = upResp.ContentURL
+	if live := b.uploads[id]; live != nil && live.Token == ticket.Token {
+		live.ContentURL = upResp.ContentURL
+	}
 	b.mu.Unlock()
 
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"success":true}`))
 }
 
 func (b *Bridge) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
@@ -130,26 +182,35 @@ func (b *Bridge) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	id, token, _ := strings.Cut(req.Ticket, ".")
 
+	ticket, ok := b.lookupUploadTicket(id, token)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, uploadIncompleteFailure("上传票据无效或已失效，请重新上传参考素材"))
+		return
+	}
+
 	b.mu.Lock()
-	t := b.uploads[id]
-	if t != nil && t.Token == token {
-		delete(b.uploads, id)
-	} else {
-		t = nil
+	contentURL := ""
+	if live := b.uploads[id]; live != nil && live.Token == token {
+		contentURL = live.ContentURL
+		if contentURL != "" {
+			// 只有真正拿到素材地址才消耗票据；直传失败时保留票据，
+			// 桌面端补传成功后还能再次 complete，而不是被一次失败彻底锁死。
+			delete(b.uploads, id)
+		}
 	}
 	b.mu.Unlock()
 
-	if t == nil || t.ContentURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid or incomplete upload ticket"})
+	if contentURL == "" {
+		writeJSON(w, http.StatusBadRequest, uploadIncompleteFailure("参考素材尚未完成直传，请重试"))
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"url":    t.ContentURL,
-		"kind":   t.Kind,
-		"mime":   t.Mime,
-		"bytes":  t.Bytes,
-		"sha256": t.SHA256,
+		"url":    contentURL,
+		"kind":   ticket.Kind,
+		"mime":   ticket.Mime,
+		"bytes":  ticket.Bytes,
+		"sha256": ticket.SHA256,
 	})
 }
 
@@ -160,11 +221,8 @@ func (b *Bridge) handleUploadResume(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	id, token, _ := strings.Cut(req.Ticket, ".")
 
-	b.mu.RLock()
-	t := b.uploads[id]
-	b.mu.RUnlock()
-	if t == nil || t.Token != token {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "ticket not found"})
+	if _, ok := b.lookupUploadTicket(id, token); !ok {
+		writeJSON(w, http.StatusNotFound, uploadIncompleteFailure("上传票据无效或已过期，请重新创建上传"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -180,9 +238,124 @@ func (b *Bridge) handleUploadAbort(w http.ResponseWriter, r *http.Request) {
 		Ticket string `json:"ticket"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	id, _, _ := strings.Cut(req.Ticket, ".")
+	id, token, _ := strings.Cut(req.Ticket, ".")
+	if _, ok := b.lookupUploadTicket(id, token); !ok {
+		// 没有合法 token 就不能删别人的票据。
+		writeJSON(w, http.StatusNotFound, uploadIncompleteFailure("上传票据无效或已过期"))
+		return
+	}
 	b.mu.Lock()
-	delete(b.uploads, id)
+	if live := b.uploads[id]; live != nil && live.Token == token {
+		delete(b.uploads, id)
+	}
 	b.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+// lookupUploadTicket 校验票据编号、token 与寿命。过期票据顺手清理，
+// 避免 uploads 只增不减。
+func (b *Bridge) lookupUploadTicket(id, token string) (*uploadTicket, bool) {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(token) == "" {
+		return nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t := b.uploads[id]
+	if t == nil || t.Token != token {
+		return nil, false
+	}
+	if !t.CreatedAt.IsZero() && time.Since(t.CreatedAt) > uploadTicketTTL {
+		delete(b.uploads, id)
+		return nil, false
+	}
+	return t, true
+}
+
+// pruneUploadTicketsLocked 先清过期票据，再按最旧优先压到上限以内。
+// 调用方必须持有 b.mu。
+func (b *Bridge) pruneUploadTicketsLocked(now time.Time) {
+	for id, t := range b.uploads {
+		if t == nil || (!t.CreatedAt.IsZero() && now.Sub(t.CreatedAt) > uploadTicketTTL) {
+			delete(b.uploads, id)
+		}
+	}
+	for len(b.uploads) >= maxUploadTickets {
+		oldestID := ""
+		var oldest time.Time
+		for id, t := range b.uploads {
+			if oldestID == "" || t.CreatedAt.Before(oldest) {
+				oldestID, oldest = id, t.CreatedAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(b.uploads, oldestID)
+	}
+}
+
+// forwardUploadToUserAuth 把参考素材转发到 utoken 的对象存储。网关 502/503/504、
+// 429、408 与连接超时/重置属于临时失败：短退避重试 2 次；4xx 说明素材本身或
+// 会话有问题，不重试，直接透传真实状态，避免把存储失败伪装成参数错误。
+func (b *Bridge) forwardUploadToUserAuth(ctx context.Context, contentType string, payload []byte) (int, []byte, error) {
+	var lastErr error
+	lastStatus := 0
+	var lastBody []byte
+	for attempt := 0; attempt < uploadForwardAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(uploadForwardBackoff * time.Duration(1<<(attempt-1)))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0, nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		resp, err := b.doUserAuthRequestWithClient(ctx, b.uploadHTTPClient(), http.MethodPost, "/pg/files/upload", contentType, payload)
+		if err != nil {
+			lastErr, lastStatus, lastBody = err, 0, nil
+			if ctx.Err() != nil {
+				return 0, nil, err
+			}
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr, lastStatus, lastBody = readErr, resp.StatusCode, nil
+			continue
+		}
+		if !isRetryableUploadForwardStatus(resp.StatusCode) {
+			return resp.StatusCode, data, nil
+		}
+		lastStatus, lastBody = resp.StatusCode, data
+		lastErr = fmt.Errorf("utoken upload returned %d", resp.StatusCode)
+	}
+	return lastStatus, lastBody, lastErr
+}
+
+func isRetryableUploadForwardStatus(status int) bool {
+	return status == http.StatusRequestTimeout ||
+		status == http.StatusTooManyRequests ||
+		status >= 500
+}
+
+func uploadStorageFailure(message string) map[string]any {
+	return map[string]any{"error": map[string]any{
+		"code":         "storage_put_failed",
+		"category":     "upstream",
+		"message":      message,
+		"user_message": message,
+	}}
+}
+
+// uploadIncompleteFailure 必须带 media_upload_incomplete：桌面端只对这个错误码
+// 放行「补传后重试」，否则会把一次存储失败覆盖成 400 invalid_params。
+func uploadIncompleteFailure(message string) map[string]any {
+	return map[string]any{"error": map[string]any{
+		"code":         "media_upload_incomplete",
+		"category":     "upstream",
+		"message":      message,
+		"user_message": message,
+	}}
 }
