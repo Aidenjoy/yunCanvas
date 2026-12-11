@@ -321,8 +321,10 @@ func TestMediaSubmitAuthFailureKeepsStatusWithEnvelope(t *testing.T) {
 	}
 }
 
-func TestMediaTaskQueryAuthErrorsBecomeTerminalFailure(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden} {
+// 查询时上游 401/403 只代表鉴权链路暂时失效，不能把已付费的在途任务判死；
+// 402（余额不足）仍是可操作的确定结论。
+func TestMediaTaskQueryAuthErrorsAreRetryableNotPermanentFailure(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
@@ -331,14 +333,39 @@ func TestMediaTaskQueryAuthErrorsBecomeTerminalFailure(t *testing.T) {
 		b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
 		_ = b.saveMediaTaskBinding(mediaTaskBinding{TaskRef: "ref", UpstreamTaskID: "vid", MediaType: "video"})
 
+		// 阈值以内：可重试错误，不缓存终态。
 		qReq := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref?media_type=video", nil)
 		qReq.SetPathValue("task_ref", "ref")
 		qRec := httptest.NewRecorder()
 		b.handleMediaTaskQuery(qRec, qReq)
-		utoken.Close()
+		if qRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%d: 首次查询 status = %d, want 503（可重试）", status, qRec.Code)
+		}
+		var retry struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(qRec.Body.Bytes(), &retry); err != nil {
+			t.Fatalf("%d: unmarshal retry: %v", status, err)
+		}
+		if retry.Error.Code != "upstream_auth_unavailable" {
+			t.Fatalf("%d: error.code = %q, want upstream_auth_unavailable", status, retry.Error.Code)
+		}
+		if _, found := b.lookupMediaResult("ref", true); found {
+			t.Fatalf("%d: 可重试鉴权失败不得写入终态缓存", status)
+		}
 
+		// 连续超过阈值：收敛成「结论未知」，而不是「确定失败」。
+		for i := 1; i < mediaQueryFaultThreshold; i++ {
+			qRec = httptest.NewRecorder()
+			qReq = httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref?media_type=video", nil)
+			qReq.SetPathValue("task_ref", "ref")
+			b.handleMediaTaskQuery(qRec, qReq)
+		}
+		utoken.Close()
 		if qRec.Code != http.StatusOK {
-			t.Fatalf("%d: status = %d, want 200", status, qRec.Code)
+			t.Fatalf("%d: 阈值查询 status = %d, want 200", status, qRec.Code)
 		}
 		var resp map[string]any
 		if err := json.Unmarshal(qRec.Body.Bytes(), &resp); err != nil {
@@ -348,9 +375,35 @@ func TestMediaTaskQueryAuthErrorsBecomeTerminalFailure(t *testing.T) {
 			t.Fatalf("%d: status = %v, want failed", status, resp["status"])
 		}
 		errObj, _ := resp["error"].(map[string]any)
-		if errObj == nil || errObj["message"] != "no" {
-			t.Fatalf("%d: 上游原因未透传: %+v", status, resp["error"])
+		if errObj == nil || errObj["code"] != "media_result_unknown" {
+			t.Fatalf("%d: 收敛码必须是 media_result_unknown: %+v", status, resp["error"])
 		}
+		if _, exists := resp["usage_state"]; exists {
+			t.Fatalf("%d: 结论未知不得写 usage_state: %+v", status, resp)
+		}
+	}
+
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error":{"code":"insufficient_quota","message":"no"}}`))
+	}))
+	defer utoken.Close()
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	_ = b.saveMediaTaskBinding(mediaTaskBinding{TaskRef: "ref-402", UpstreamTaskID: "vid", MediaType: "video"})
+	qReq := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-402?media_type=video", nil)
+	qReq.SetPathValue("task_ref", "ref-402")
+	qRec := httptest.NewRecorder()
+	b.handleMediaTaskQuery(qRec, qReq)
+	if qRec.Code != http.StatusOK {
+		t.Fatalf("402 status = %d, want 200（余额不足是确定结论）", qRec.Code)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(qRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal 402: %v", err)
+	}
+	if resp["status"] != "failed" || resp["usage_state"] != "failed" {
+		t.Fatalf("402 resp = %+v, want failed/failed", resp)
 	}
 }
 
