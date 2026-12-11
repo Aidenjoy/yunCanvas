@@ -5,10 +5,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// mediaSubmitUnconfirmedFileName 是「提交未确认」记录的落盘文件名。它与
+// media-task-bindings.json 同级、同一个 dataDir，重启后必须还能按同一个
+// task_ref 回放同一句结论，否则记录退回 404 会让桌面端重新提交并重复扣费。
+const mediaSubmitUnconfirmedFileName = "media-submit-unconfirmed.json"
+
+// mediaUnconfirmedRecord 是落盘形态：只存回放所需的最小字段，body 直接保存原始
+// JSON，重启后无需重新推导。
+type mediaUnconfirmedRecord struct {
+	TaskRef    string          `json:"task_ref"`
+	StatusCode int             `json:"status_code"`
+	Body       json.RawMessage `json:"body"`
+	CreatedAt  int64           `json:"created_at"`
+}
 
 type mediaResult struct {
 	StatusCode int
@@ -161,12 +177,18 @@ func (b *Bridge) storeMediaSubmitUnconfirmed(taskRef string, result mediaResult)
 		b.mediaUnconfirmed = make(map[string]mediaResultEntry)
 	}
 	b.mediaUnconfirmed[taskRef] = entry
-	if len(b.mediaUnconfirmed) <= maxMediaSubmitUnconfirmed {
-		return
-	}
-	for key, item := range b.mediaUnconfirmed {
-		if time.Since(item.createdAt) > mediaSubmitUnconfirmedTTL {
-			delete(b.mediaUnconfirmed, key)
+	b.pruneMediaSubmitUnconfirmedLocked(time.Now())
+	_ = b.writeMediaSubmitUnconfirmedLocked()
+}
+
+// pruneMediaSubmitUnconfirmedLocked 先清过期记录，再按最旧优先压到上限以内。
+// 调用方必须持有 mediaStateMu。
+func (b *Bridge) pruneMediaSubmitUnconfirmedLocked(now time.Time) {
+	if len(b.mediaUnconfirmed) > maxMediaSubmitUnconfirmed {
+		for key, item := range b.mediaUnconfirmed {
+			if now.Sub(item.createdAt) > mediaSubmitUnconfirmedTTL {
+				delete(b.mediaUnconfirmed, key)
+			}
 		}
 	}
 	if len(b.mediaUnconfirmed) <= maxMediaSubmitUnconfirmed {
@@ -211,7 +233,104 @@ func (b *Bridge) clearMediaSubmitUnconfirmed(taskRef string) {
 	}
 	b.mediaStateMu.Lock()
 	defer b.mediaStateMu.Unlock()
+	if _, ok := b.mediaUnconfirmed[taskRef]; !ok {
+		return
+	}
 	delete(b.mediaUnconfirmed, taskRef)
+	_ = b.writeMediaSubmitUnconfirmedLocked()
+}
+
+func (b *Bridge) mediaSubmitUnconfirmedPath() string {
+	if strings.TrimSpace(b.dataDir) == "" {
+		return ""
+	}
+	return filepath.Join(b.dataDir, mediaSubmitUnconfirmedFileName)
+}
+
+// loadMediaSubmitUnconfirmed 在启动时把落盘的未确认记录读回内存，并丢弃已过 TTL
+// 的条目（Layer 2 的冻结窗口是 24h，与 mediaSubmitUnconfirmedTTL 一致）。
+func (b *Bridge) loadMediaSubmitUnconfirmed() error {
+	path := b.mediaSubmitUnconfirmedPath()
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var list []mediaUnconfirmedRecord
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return err
+	}
+	now := time.Now()
+	b.mediaStateMu.Lock()
+	defer b.mediaStateMu.Unlock()
+	if b.mediaUnconfirmed == nil {
+		b.mediaUnconfirmed = make(map[string]mediaResultEntry, len(list))
+	}
+	for _, item := range list {
+		ref := strings.TrimSpace(item.TaskRef)
+		if ref == "" || item.StatusCode == 0 || len(item.Body) == 0 || item.CreatedAt <= 0 {
+			continue
+		}
+		created := time.Unix(0, item.CreatedAt)
+		if now.Sub(created) > mediaSubmitUnconfirmedTTL {
+			continue
+		}
+		b.mediaUnconfirmed[ref] = mediaResultEntry{
+			result:    mediaResult{StatusCode: item.StatusCode, Body: item.Body},
+			createdAt: created,
+			queryable: true,
+		}
+	}
+	return nil
+}
+
+// writeMediaSubmitUnconfirmedLocked 原子落盘（临时文件 + rename）。调用方必须持有
+// mediaStateMu；dataDir 为空（例如未启用运行目录）时静默跳过。
+func (b *Bridge) writeMediaSubmitUnconfirmedLocked() error {
+	path := b.mediaSubmitUnconfirmedPath()
+	if path == "" {
+		return nil
+	}
+	list := make([]mediaUnconfirmedRecord, 0, len(b.mediaUnconfirmed))
+	for key, item := range b.mediaUnconfirmed {
+		if len(item.result.Body) == 0 || item.result.StatusCode == 0 {
+			continue
+		}
+		list = append(list, mediaUnconfirmedRecord{
+			TaskRef:    key,
+			StatusCode: item.result.StatusCode,
+			Body:       json.RawMessage(item.result.Body),
+			CreatedAt:  item.createdAt.UnixNano(),
+		})
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, "media-submit-unconfirmed-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 // mediaSubmitUnconfirmedResult 组装查询侧的终态：status=failed + 未确认错误码。

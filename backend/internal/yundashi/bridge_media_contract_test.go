@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -785,5 +786,123 @@ func TestMediaTaskBindingStoresNormalizedWan3Resolution(t *testing.T) {
 	}
 	if _, is4K := binding.queryKeySpec(); is4K {
 		t.Fatalf("查询不应再按 4K Key 规格选路")
+	}
+}
+
+// Ark 的图片参考图契约是 image 数组：单图保留字符串形态（向后兼容），多图必须整体
+// 放进 image；另发一个 images 是无效字段，上游只读第一张。
+func TestBuildMediaUpstreamBodySendsImageReferencesAsArkArray(t *testing.T) {
+	input := func(refs []mediaSubmitReference) struct {
+		Prompt     string                 `json:"prompt"`
+		References []mediaSubmitReference `json:"references"`
+	} {
+		return struct {
+			Prompt     string                 `json:"prompt"`
+			References []mediaSubmitReference `json:"references"`
+		}{Prompt: "p", References: refs}
+	}
+
+	path, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+		TaskRef:   "img-one",
+		MediaType: "image",
+		Model:     "doubao-seedream-5-0",
+		Input:     input([]mediaSubmitReference{mediaRef("image", "reference", "https://cdn/a.png")}),
+	})
+	if path != "/v1/images/generations" {
+		t.Fatalf("path = %q", path)
+	}
+	if body["image"] != "https://cdn/a.png" {
+		t.Fatalf("单图必须保持字符串形态，got %#v", body["image"])
+	}
+	if _, exists := body["images"]; exists {
+		t.Fatalf("单图不应额外写 images: %#v", body["images"])
+	}
+	if body["response_format"] != "url" {
+		t.Fatalf("Ark 图片模型应显式要求 url 出图，got %#v", body["response_format"])
+	}
+
+	refs := make([]mediaSubmitReference, 0, 5)
+	for _, u := range []string{"1", "2", "3", "4", "5"} {
+		refs = append(refs, mediaRef("image", "reference", "https://cdn/"+u+".png"))
+	}
+	_, multi, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+		TaskRef:   "img-five",
+		MediaType: "image",
+		Model:     "doubao-seedream-5-0",
+		Input:     input(refs),
+	})
+	arr, ok := multi["image"].([]string)
+	if !ok {
+		t.Fatalf("多图时 image 必须是数组，got %#v", multi["image"])
+	}
+	if len(arr) != 5 {
+		t.Fatalf("image 数组长度 = %d, want 5", len(arr))
+	}
+	if _, exists := multi["images"]; exists {
+		t.Fatalf("多图不应再写无效的 images 字段: %#v", multi["images"])
+	}
+}
+
+// response_format 只对确认支持它的火山 Ark 图片家族注入；gpt-image-* 走 OpenAI
+// generations 端点，未知参数会被判成 400，edits 链路也不能带。
+func TestBuildMediaUpstreamBodyScopesResponseFormatToArkImageModels(t *testing.T) {
+	input := struct {
+		Prompt     string                 `json:"prompt"`
+		References []mediaSubmitReference `json:"references"`
+	}{Prompt: "p", References: []mediaSubmitReference{mediaRef("image", "reference", "https://cdn/a.png")}}
+
+	_, openai, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+		MediaType: "image",
+		Model:     "gpt-image-1",
+		Input:     input,
+	})
+	if _, exists := openai["response_format"]; exists {
+		t.Fatalf("gpt-image-* 不能带 response_format: %#v", openai["response_format"])
+	}
+
+	editPath, edit, _ := buildMediaUpstreamBody(mediaSubmitRequest{
+		MediaType: "image",
+		Model:     "doubao-seedream-5-0",
+		Operation: "edit",
+		Input: struct {
+			Prompt     string                 `json:"prompt"`
+			References []mediaSubmitReference `json:"references"`
+		}{Prompt: "p", References: []mediaSubmitReference{
+			mediaRef("image", "reference", "https://cdn/a.png"),
+			mediaRef("image", "mask", "https://cdn/mask.png"),
+		}},
+	})
+	if editPath != "/v1/images/edits" {
+		t.Fatalf("edit path = %q", editPath)
+	}
+	if _, exists := edit["response_format"]; exists {
+		t.Fatalf("edits 链路不能带 response_format: %#v", edit["response_format"])
+	}
+}
+
+// task_ref 必须作为 Idempotency-Key 透传，utoken 侧才能识别「同一次提交的重发」。
+func TestMediaSubmitForwardsTaskRefAsIdempotencyKey(t *testing.T) {
+	var gotKey atomic.Value
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/images/generations" {
+			t.Fatalf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+		}
+		gotKey.Store(r.Header.Get("Idempotency-Key"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"url":"https://cdn/out.png"}]}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+		`{"task_ref":"ref-idem-1","media_type":"image","model":"doubao-seedream-5-0","input":{"prompt":"p"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskSubmit(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if key, _ := gotKey.Load().(string); key != "ref-idem-1" {
+		t.Fatalf("Idempotency-Key = %q, want ref-idem-1", key)
 	}
 }

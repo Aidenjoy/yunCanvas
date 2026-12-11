@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -15,8 +16,10 @@ import (
 )
 
 const (
-	// uploadForwardAttempts 是参考素材直传转发的总尝试次数（首次 + 2 次短退避重试）。
-	uploadForwardAttempts = 3
+	// uploadForwardAttempts 是参考素材直传转发的总尝试次数（首次 + 1 次短退避重试）。
+	// 4xx 是确定性拒绝，不重试；只有 5xx / 408 / 429 与临时断连才值得再试一次，
+	// 否则三次各拖数秒会把一次上传失败放大成十几秒的等待。
+	uploadForwardAttempts = 2
 	uploadForwardBackoff  = 150 * time.Millisecond
 
 	// maxUploadTicketBytes 与 handleUploadData 的读取上限保持一致：超限必须显式
@@ -140,18 +143,25 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = mw.Close()
 
-	status, respBody, err := b.forwardUploadToUserAuth(r.Context(), mw.FormDataContentType(), buf.Bytes())
+	outcome := b.forwardUploadToUserAuth(r.Context(), mw.FormDataContentType(), buf.Bytes())
+	status, respBody, err := outcome.Status, outcome.Body, outcome.Err
 	if err != nil && status == 0 {
 		// 连接层失败（超时/重置）不等于参数错误：保留「存储直传失败」语义，
 		// 让桌面端按临时失败处理，而不是把 complete 的 400 当成 invalid_params。
-		writeJSON(w, http.StatusBadGateway, uploadStorageFailure("存储直传失败：连接上游超时或中断，请稍后重试"))
+		writeJSON(w, http.StatusBadGateway, uploadStorageFailure(fmt.Sprintf(
+			"存储直传失败：连接上游超时或中断（已尝试 %d 次，耗时 %s），请稍后重试",
+			outcome.Attempts, formatUploadDuration(outcome.Duration))))
 		return
 	}
 	if status != http.StatusOK {
 		if status == 0 {
 			status = http.StatusBadGateway
 		}
-		writeJSON(w, status, uploadStorageFailure(fmt.Sprintf("存储直传失败（HTTP %d）", status)))
+		// 上游状态码非 200：透传真实状态，并在文案里带上尝试次数与耗时，
+		// 便于直接区分「网关 502」和「上游拒单」两类失败。
+		writeJSON(w, status, uploadStorageFailure(fmt.Sprintf(
+			"存储直传失败（HTTP %d，已尝试 %d 次，耗时 %s）",
+			status, outcome.Attempts, formatUploadDuration(outcome.Duration))))
 		return
 	}
 
@@ -160,7 +170,11 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 		ContentURL string `json:"content_url"`
 	}
 	if err := json.Unmarshal(respBody, &upResp); err != nil || upResp.ContentURL == "" {
-		writeJSON(w, http.StatusBadGateway, uploadStorageFailure("存储直传失败：上游未返回素材地址"))
+		// 上游 200 但没给素材地址：存储侧已经回包，缺的是响应契约，单独一类文案，
+		// 避免和网关失败混在一起排查。
+		writeJSON(w, http.StatusBadGateway, uploadStorageFailure(fmt.Sprintf(
+			"存储直传失败：上游未返回素材地址（HTTP 200，耗时 %s）",
+			formatUploadDuration(outcome.Duration))))
 		return
 	}
 
@@ -294,44 +308,76 @@ func (b *Bridge) pruneUploadTicketsLocked(now time.Time) {
 	}
 }
 
+// formatUploadDuration 让毫秒级以下的耗时显示成 <1ms，避免文案里出现误导性的 0s。
+func formatUploadDuration(d time.Duration) string {
+	if d < time.Millisecond {
+		return "<1ms"
+	}
+	return d.Round(time.Millisecond).String()
+}
+
+// uploadForwardOutcome 汇总一次上传转发的结果与诊断信息：Attempts/Duration 直接进
+// 错误文案与日志，用来区分「上游 502」「连接被掐断」「耗时异常」。
+type uploadForwardOutcome struct {
+	Status   int
+	Body     []byte
+	Err      error
+	Attempts int
+	Duration time.Duration
+}
+
 // forwardUploadToUserAuth 把参考素材转发到 utoken 的对象存储。网关 502/503/504、
-// 429、408 与连接超时/重置属于临时失败：短退避重试 2 次；4xx 说明素材本身或
+// 429、408 与连接超时/重置属于临时失败：短退避重试 1 次；4xx 说明素材本身或
 // 会话有问题，不重试，直接透传真实状态，避免把存储失败伪装成参数错误。
-func (b *Bridge) forwardUploadToUserAuth(ctx context.Context, contentType string, payload []byte) (int, []byte, error) {
-	var lastErr error
-	lastStatus := 0
-	var lastBody []byte
+func (b *Bridge) forwardUploadToUserAuth(ctx context.Context, contentType string, payload []byte) uploadForwardOutcome {
+	started := time.Now()
+	outcome := uploadForwardOutcome{}
 	for attempt := 0; attempt < uploadForwardAttempts; attempt++ {
 		if attempt > 0 {
 			timer := time.NewTimer(uploadForwardBackoff * time.Duration(1<<(attempt-1)))
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return 0, nil, ctx.Err()
+				outcome.Err = ctx.Err()
+				outcome.Attempts = attempt
+				outcome.Duration = time.Since(started)
+				return outcome
 			case <-timer.C:
 			}
 		}
+		attemptStarted := time.Now()
 		resp, err := b.doUserAuthRequestWithClient(ctx, b.uploadHTTPClient(), http.MethodPost, "/pg/files/upload", contentType, payload)
 		if err != nil {
-			lastErr, lastStatus, lastBody = err, 0, nil
+			log.Printf("[yundashi] upload forward attempt %d/%d failed after %s: %v",
+				attempt+1, uploadForwardAttempts, formatUploadDuration(time.Since(attemptStarted)), err)
+			outcome.Err, outcome.Status, outcome.Body = err, 0, nil
 			if ctx.Err() != nil {
-				return 0, nil, err
+				outcome.Attempts = attempt + 1
+				outcome.Duration = time.Since(started)
+				return outcome
 			}
 			continue
 		}
 		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
+		log.Printf("[yundashi] upload forward attempt %d/%d status=%d elapsed=%s",
+			attempt+1, uploadForwardAttempts, resp.StatusCode, formatUploadDuration(time.Since(attemptStarted)))
 		if readErr != nil {
-			lastErr, lastStatus, lastBody = readErr, resp.StatusCode, nil
+			outcome.Err, outcome.Status, outcome.Body = readErr, resp.StatusCode, nil
 			continue
 		}
 		if !isRetryableUploadForwardStatus(resp.StatusCode) {
-			return resp.StatusCode, data, nil
+			outcome.Status, outcome.Body, outcome.Err = resp.StatusCode, data, nil
+			outcome.Attempts = attempt + 1
+			outcome.Duration = time.Since(started)
+			return outcome
 		}
-		lastStatus, lastBody = resp.StatusCode, data
-		lastErr = fmt.Errorf("utoken upload returned %d", resp.StatusCode)
+		outcome.Status, outcome.Body = resp.StatusCode, data
+		outcome.Err = fmt.Errorf("utoken upload returned %d", resp.StatusCode)
 	}
-	return lastStatus, lastBody, lastErr
+	outcome.Attempts = uploadForwardAttempts
+	outcome.Duration = time.Since(started)
+	return outcome
 }
 
 func isRetryableUploadForwardStatus(status int) bool {

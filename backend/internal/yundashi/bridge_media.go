@@ -235,10 +235,19 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 		writeRawJSON(w, cached.StatusCode, cached.Body)
 		return
 	}
+	// 上一次提交可能已经打到上游、只是响应丢了（未确认）：再发一次就是重复生成、
+	// 重复扣费。这里直接回放「结果未确认」终态，让桌面端停止重投。
+	if unconfirmed, ok := b.lookupMediaSubmitUnconfirmed(req.TaskRef); ok {
+		writeRawJSON(w, unconfirmed.StatusCode, unconfirmed.Body)
+		return
+	}
 
 	value, err := b.sf.Do("media-submit:"+req.TaskRef, func() (any, error) {
 		if cached, ok := b.lookupMediaResult(req.TaskRef, false); ok {
 			return cached, nil
+		}
+		if unconfirmed, ok := b.lookupMediaSubmitUnconfirmed(req.TaskRef); ok {
+			return unconfirmed, nil
 		}
 		return b.submitMediaTask(r.Context(), req)
 	})
@@ -289,6 +298,10 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		return mediaResult{}, err
 	}
 	upReq.Header.Set("Content-Type", "application/json")
+	// 把 task_ref 作为幂等键透传：utoken 侧按它识别「同一次提交的重发」，避免
+	// 桥在断连后重投时被上游当成两次独立请求重复生成。注意 utoken 的幂等中间件
+	// 只接受 UUID，这里要求桌面端生成的 task_ref 保持 UUID 形态。
+	upReq.Header.Set("Idempotency-Key", req.TaskRef)
 	if b.keys != nil {
 		key, keyErr := b.keys.ResolveKeyForRequest(ctx, targetPath, req.Model, is4K)
 		if keyErr != nil {

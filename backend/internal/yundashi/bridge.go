@@ -136,6 +136,7 @@ func StartBridge(dataDir string) (*Bridge, error) {
 	b.catalog = newCatalogCache(b)
 	_ = b.loadSession()
 	_ = b.loadMediaTaskBindings()
+	_ = b.loadMediaSubmitUnconfirmed()
 
 	mux := http.NewServeMux()
 	b.registerRoutes(mux)
