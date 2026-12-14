@@ -93,3 +93,5 @@ require (
 )
 
 tool golang.org/x/tools/cmd/deadcode
+
+replace github.com/wailsapp/go-webview2 => ../yuncanvas-shell/third_party/go-webview2
