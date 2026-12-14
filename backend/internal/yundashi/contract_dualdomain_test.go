@@ -29,8 +29,8 @@ func TestContractDualDomainProd(t *testing.T) {
 	writeContract(t, `{
   "version": 1,
   "env": "prod",
-  "productName": "友药柜画布",
-  "shortName": "友药柜画布",
+  "productName": "友画",
+  "shortName": "友画",
   "appId": "cn.uyaogui.canvas",
   "protocolScheme": "uyaogui-canvas",
   "artifactPrefix": "UyaoguiCanvas",
@@ -66,8 +66,8 @@ func TestContractDualDomainDev(t *testing.T) {
 	writeContract(t, `{
   "version": 1,
   "env": "dev",
-  "productName": "友药柜画布",
-  "shortName": "友药柜画布",
+  "productName": "友画",
+  "shortName": "友画",
   "appId": "cn.uyaogui.canvas",
   "protocolScheme": "uyaogui-canvas",
   "artifactPrefix": "UyaoguiCanvas",
@@ -175,7 +175,7 @@ func TestLoginResponseBaseURLCannotOverrideAPIBase(t *testing.T) {
 
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, RuntimeFileName)
-	body := `{"version":1,"env":"dev","productName":"友药柜画布","shortName":"友药柜画布","appId":"cn.uyaogui.canvas","protocolScheme":"uyaogui-canvas","artifactPrefix":"UyaoguiCanvas","dataDirName":"UyaoguiCanvas","runtimeDirName":".uyaogui-canvas","utokenBaseUrl":"` + apiSrv.URL + `","authBaseUrl":"` + authSrv.URL + `","apiBaseUrl":"` + apiSrv.URL + `","insecure":true,"utokenOnly":true,"hideUpstreamLinks":true}`
+	body := `{"version":1,"env":"dev","productName":"友画","shortName":"友画","appId":"cn.uyaogui.canvas","protocolScheme":"uyaogui-canvas","artifactPrefix":"UyaoguiCanvas","dataDirName":"UyaoguiCanvas","runtimeDirName":".uyaogui-canvas","utokenBaseUrl":"` + apiSrv.URL + `","authBaseUrl":"` + authSrv.URL + `","apiBaseUrl":"` + apiSrv.URL + `","insecure":true,"utokenOnly":true,"hideUpstreamLinks":true}`
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -1,8 +1,8 @@
 {
   "version": 1,
   "env": "dev",
-  "productName": "友药柜画布",
-  "shortName": "友药柜画布",
+  "productName": "友画",
+  "shortName": "友画",
   "appId": "cn.uyaogui.canvas",
   "protocolScheme": "uyaogui-canvas",
   "artifactPrefix": "UyaoguiCanvas",
@@ -20,7 +20,7 @@
     "cliName": "uyaogui-canvas",
     "skillPrefix": "uyaogui",
     "envPrefix": "UYAOGUI",
-    "displayName": "友药柜画布"
+    "displayName": "友画"
   },
   "appVersion": "1.0.0",
   "updateFeedUrl": "",

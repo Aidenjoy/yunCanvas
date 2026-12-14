@@ -1,6 +1,6 @@
-# 友药柜画布品牌素材目录 (`yuncanvas-shell/assets/`)
+# 友画品牌素材目录 (`yuncanvas-shell/assets/`)
 
-本目录用于存放打包期覆盖上游 `assets/` 与 `backend/cmd/desktop/build/` 所需的友药柜专属图标与 Logo 资源：
+本目录用于存放打包期覆盖上游 `assets/` 与 `backend/cmd/desktop/build/` 所需的友画专属图标与 Logo 资源：
 
 - `brand-mark.png` — **用户提供的纯符号标原图**（96x96，透明底，橙色图形 + 青色胶囊），所有方形 logo 槽位的素材源
 - `brand-wordmark.png` — 用户提供的横版字标原图（236x86，透明底，图形 + 「友药柜 / Cabinets」），作为宽版素材源保留，供后续需要横向 logo 的场景使用

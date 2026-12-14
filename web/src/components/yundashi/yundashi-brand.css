@@ -5,7 +5,7 @@ body .canvas-topbar-brand-mark {
     background: transparent;
 }
 
-/* 友药柜画布品牌主题色 #EC662A（Layer 1 覆写，不改上游 token 文件）。
+/* 友画品牌主题色 #EC662A（Layer 1 覆写，不改上游 token 文件）。
  * 用 html:root / html.dark 提高特异性，避免被上游 semantic-tokens.css 的
  * :root / .dark 规则按加载顺序覆盖。 */
 html:root,

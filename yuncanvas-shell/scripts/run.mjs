@@ -59,6 +59,9 @@ function verifyDistBranding(runtime) {
     // 只收「用户可见/对外可见」的精确形态——Layer 1 的组件类名（如 yundashi-brand-mark）
     // 与内部全局变量会随 bundle 原样保留，用裸词会误拦。
     '云大师',
+    // v1.0.0 起产品展示名由「友药柜画布」更名为「友画」；旧名一旦出现在产物里
+    // 就是漏改，必须拦截（新旧名混用比单独用旧名更难排查）。
+    '友药柜画布',
     'YundashiCanvas',
     'yundashi-canvas',
     'com.yundashi.canvas',

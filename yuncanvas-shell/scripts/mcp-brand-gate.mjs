@@ -96,6 +96,8 @@ const BRAND_PATTERNS = [
   /(?<![A-Za-z0-9_])yundashi(?![A-Za-z0-9_])/giu,
   /(?<![A-Za-z0-9_])yuncanvas(?![A-Za-z0-9_])/giu,
   /云大师/gu,
+  // 旧产品展示名（v1.0.0 起为「友画」）：CLI/MCP 产物里出现即为漏改。
+  /友药柜画布/gu,
 ]
 
 function findBrandHits(text) {

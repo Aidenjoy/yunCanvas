@@ -239,7 +239,7 @@ const EXTRA_HOOKS = [
   {
     rel: 'agent-host/system-prompt.mjs',
     label: '内置助手系统提示词',
-    pairs: [['你是 BeefTV 画布助手，', (r) => `你是 ${r.productName} 画布助手，`]],
+    pairs: [['你是 BeefTV 画布助手，', (r) => `你是 ${r.productName}助手，`]],
   },
   {
     rel: 'agent-host/durable-compaction.mjs',
@@ -290,8 +290,9 @@ function applyExtraHooks(runtime, backedUp) {
       if (!next.includes(from)) {
         throw new Error(`[brand-overlay] 补漏覆写未命中：${hook.rel} 里找不到 ${from}（${hook.label}）`)
       }
-      // 品牌名是中文时要贴住中文正文（"你是 BeefTV 画布助手" → "你是友药柜画布助手"，
-      // 而不是「友药柜画布 画布助手」或「画布画布」）。
+      // 中文品牌名要贴住中文正文（模板 `你是 ${productName}助手`
+      // 未规整时会留空格 →「你是 友画 助手」，规整后为「你是友画助手」）；
+      // 品牌名本身以「画布」结尾时还要避免「画布画布」叠字。
       next = normalizeBrandSpacing(next.split(from).join(to(runtime)), runtime.productName)
     }
     if (next === text) continue

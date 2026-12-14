@@ -108,7 +108,7 @@ function restoreLiterals(text, store) {
   return text.replace(new RegExp(`${MASK}(\\d+)${MASK}`, 'gu'), (_, index) => store[Number(index)] ?? '')
 }
 
-// 中文品牌名要贴住中文正文（"该目录是 BeefTV 声明式…" → "该目录是友药柜画布声明式…"）。
+// 中文品牌名要贴住中文正文（"该目录是 BeefTV 声明式…" → "该目录是友画声明式…"）。
 function tightenCjkSpacing(text, brand) {
   if (!/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(brand)) return text
   const escaped = escapeRegExp(brand)
@@ -136,6 +136,9 @@ const SCAN_PATTERNS = [
   /(?<![A-Za-z0-9_])yundashi(?![A-Za-z0-9_])/gu,
   /(?<![A-Za-z0-9_])yuncanvas(?![A-Za-z0-9_])/gu,
   /云大师/gu,
+  // 旧产品展示名：v1.0.0 起统一为「友画」。产物里出现旧名说明打包时读到了
+  // 过期的 runtime / profile，或被缓存的 staging 覆盖，必须当泄漏拦截。
+  /友药柜画布/gu,
 ]
 
 function brandHits(text) {
