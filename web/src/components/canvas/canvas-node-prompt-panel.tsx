@@ -16,6 +16,7 @@ import { DEFAULT_PROMPT_FONT_SIZE, useCreationPreferencesStore } from "@/stores/
 import { isNodeRegenerateBlocked } from "@/lib/task-outcome";
 import { CanvasPresetPicker, type CanvasPromptPreset } from "./canvas-preset-picker";
 import { CanvasPromptOptimizerDrawer } from "./canvas-prompt-optimizer-drawer";
+import { yundashiPromptOptimizerProvider } from "@/components/yundashi/yundashi-prompt-optimizer";
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata, type CanvasWorkspaceMode } from "@/types/canvas";
 import { autoMentionCanvasResourceReferences, buildCanvasResourceReferences, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -90,7 +91,7 @@ export function CanvasNodePromptPanel({ config: configProp, projectId, node, isR
         () => promptActionEntries.find((entry) => Boolean(entry.payload.optimizer) || entry.payload.id === "prompt-optimizer"),
         [promptActionEntries],
     );
-    const promptOptimizerProvider = promptOptimizerEntry?.payload.optimizer ?? null;
+    const promptOptimizerProvider = promptOptimizerEntry?.payload.optimizer ?? yundashiPromptOptimizerProvider;
     const simpleMode = workspaceMode === "simple";
     const mode = defaultMode(node.type);
     const autoLinkLabel = mode === "image" || mode === "video" || mode === "audio" ? "AutoLink" : "引用";

@@ -7,6 +7,8 @@ import type { CanvasCreateCommand } from "@/components/canvas/canvas-create-menu
 import type { CanvasShortDramaProgress, CanvasShortDramaStepId } from "@/lib/canvas/canvas-short-drama";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
+import { YundashiAgentDraftButton } from "@/components/yundashi/yundashi-agent-draft-button";
+import { YundashiDirectorEntry } from "@/components/yundashi/yundashi-director-entry";
 
 export function CanvasLinkedProjectEmptyState({ projectName, hasChapter, onAddFirstChapter, onOpenAssets, onAddText }: { projectName: string; hasChapter: boolean; onAddFirstChapter: () => void; onOpenAssets: () => void; onAddText: () => void }) {
     const theme = canvasThemes[useActiveTheme()];
@@ -62,7 +64,9 @@ export function CanvasShortDramaEmptyState({ onCreatePipeline, onStartFreeform, 
                         onClick={onStartFreeform}
                     />
                 </div>
-                <div className="mt-3 flex justify-center">
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    <YundashiDirectorEntry />
+                    <YundashiAgentDraftButton />
                     <Dropdown
                         trigger={["click"]}
                         menu={{
@@ -128,6 +132,10 @@ export function CanvasFreeformEmptyState({ commands, onOpenAssistant }: { comman
                         或让助手搭个草案 <span className="ml-1 opacity-70">⌘J</span>
                     </button>
                 ) : null}
+                <div className="pointer-events-auto mt-2.5 flex flex-wrap items-center justify-center gap-2" onDoubleClick={(event) => event.stopPropagation()}>
+                    <YundashiDirectorEntry />
+                    <YundashiAgentDraftButton />
+                </div>
                 {showQuickStarts ? <div className="mt-6 grid w-full max-w-[984px] grid-cols-2 gap-2 sm:grid-cols-4">
                     {quickStarts.map((item) => {
                         const command = commandById.get(item.commandId);
@@ -254,6 +262,10 @@ export function CanvasShortDramaGuide({ progress, collapsed, onToggle, onSkip, o
                         </Fragment>
                     ))}
                 </div>
+            </div>
+            <div className="mx-1 flex shrink-0 items-center gap-2" onDoubleClick={(event) => event.stopPropagation()}>
+                <YundashiDirectorEntry compact />
+                <YundashiAgentDraftButton />
             </div>
             <span className="mx-1 h-4 w-px shrink-0" style={{ background: theme.toolbar.border }} />
             {!progress.completed ? <button type="button" className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-[var(--fs-label)] outline-none transition hover:bg-black/5 focus-visible:ring-2 dark:hover:bg-white/10" style={{ color: theme.node.muted, "--tw-ring-color": theme.accent.primary } as CSSProperties} onClick={onSkip}><X className="size-3" />跳过导引</button> : null}

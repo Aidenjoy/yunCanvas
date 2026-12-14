@@ -20,6 +20,7 @@ import { createDefaultSubtitleStyle, type SrtEntry, type SubtitleHighlight, type
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { SubtitleHighlightedText } from "./canvas-subtitle-text";
 import { CanvasTranscriptionControls } from "./canvas-transcription-controls";
+import { YundashiSubtitleCorrectButton } from "@/components/yundashi/yundashi-subtitle-correct-button";
 
 type CanvasSubtitleDialogProps = {
     node: CanvasNodeData;
@@ -498,6 +499,7 @@ export function CanvasSubtitleDialog({ node, open, projectId, config, onClose, o
                     }}
                 />
                 <div className="media-editor-toolbar flex flex-wrap items-center gap-2" style={{ borderColor: theme.toolbar.border, background: theme.toolbar.panel }}>
+                    <YundashiSubtitleCorrectButton entries={entries} disabled={busy} onApply={setEntries} />
                     <input
                         ref={fileInputRef}
                         type="file"
