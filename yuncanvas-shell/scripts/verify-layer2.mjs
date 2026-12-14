@@ -69,7 +69,7 @@ const QUOTA = {
   'web/src/components/layout/workspace-sidebar-update.tsx': { add: 3, del: 0 },
   'web/src/components/model-provider-menu.tsx': { add: 18, del: 0 },
   'web/src/pages/canvas/canvas-generation-orchestration.ts': { add: 6, del: 2 },
-  'web/src/components/canvas/canvas-node-prompt-panel.tsx': { add: 3, del: 1 },
+  'web/src/components/canvas/canvas-node-prompt-panel.tsx': { add: 16, del: 11 },
   'web/src/components/canvas/canvas-subtitle-dialog.tsx': { add: 3, del: 0 },
   'web/src/components/canvas/canvas-timeline-inspector.tsx': { add: 3, del: 0 },
   'web/src/components/canvas/canvas-short-drama-entry.tsx': { add: 13, del: 1 },

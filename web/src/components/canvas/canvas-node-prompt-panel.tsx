@@ -17,6 +17,7 @@ import { isNodeRegenerateBlocked } from "@/lib/task-outcome";
 import { CanvasPresetPicker, type CanvasPromptPreset } from "./canvas-preset-picker";
 import { CanvasPromptOptimizerDrawer } from "./canvas-prompt-optimizer-drawer";
 import { yundashiPromptOptimizerProvider } from "@/components/yundashi/yundashi-prompt-optimizer";
+import { YundashiInlineOptimizeButton } from "@/components/yundashi/yundashi-inline-optimize-button";
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata, type CanvasWorkspaceMode } from "@/types/canvas";
 import { autoMentionCanvasResourceReferences, buildCanvasResourceReferences, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -371,16 +372,19 @@ export function CanvasNodePromptPanel({ config: configProp, projectId, node, isR
             globalConfig={globalConfig}
             preview={preview}
             presetControl={
-                <CanvasPresetPicker
-                    mode={mode}
-                    skillReferences={skillReferences}
-                    open={expanded ? expandedPresetOpen : presetOpen}
-                    onOpenChange={expanded ? setExpandedPresetOpen : setPresetOpen}
-                    onSelect={applyPreset}
-                    currentPrompt={prompt}
-                    appearance="quiet"
-                    compact
-                />
+                <>
+                    <CanvasPresetPicker
+                        mode={mode}
+                        skillReferences={skillReferences}
+                        open={expanded ? expandedPresetOpen : presetOpen}
+                        onOpenChange={expanded ? setExpandedPresetOpen : setPresetOpen}
+                        onSelect={applyPreset}
+                        currentPrompt={prompt}
+                        appearance="quiet"
+                        compact
+                    />
+                    <YundashiInlineOptimizeButton canOptimize={canOptimizePrompt} hasPrompt={Boolean(prompt.trim())} onOpen={() => setPromptOptimizerOpen(true)} />
+                </>
             }
             activeReferenceCount={activeReferenceCount}
             canAutoMention={canAutoMention}
