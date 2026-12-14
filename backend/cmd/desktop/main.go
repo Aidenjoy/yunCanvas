@@ -45,6 +45,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	yundashi.InitDesktopStderrLog(dataDir)
 	app := newDesktopApp(dataDir)
 	app.storageRoot = storageRoot
 	app.usePlatformDownloads = true
