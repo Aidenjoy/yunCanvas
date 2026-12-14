@@ -287,6 +287,21 @@ func (b *Bridge) doUserAuthRequest(ctx context.Context, method, path, contentTyp
 // doUserAuthRequestWithClient 与 doUserAuthRequest 相同，但允许指定超时更长的客户端
 // （大文件上传需要 180s，普通会话请求仍是 30s）。client 为 nil 时沿用会话客户端。
 func (b *Bridge) doUserAuthRequestWithClient(ctx context.Context, client *http.Client, method, path, contentType string, body []byte) (*http.Response, error) {
+	return b.doUserAuthRequestWithOptions(ctx, client, method, path, contentType, func() (io.Reader, error) {
+		if body == nil {
+			return nil, nil
+		}
+		return bytes.NewReader(body), nil
+	}, nil)
+}
+
+func (b *Bridge) doUserAuthRequestWithOptions(
+	ctx context.Context,
+	client *http.Client,
+	method, path, contentType string,
+	bodyFactory func() (io.Reader, error),
+	headers http.Header,
+) (*http.Response, error) {
 	b.mu.RLock()
 	sess := b.session
 	b.mu.RUnlock()
@@ -306,8 +321,12 @@ func (b *Bridge) doUserAuthRequestWithClient(ctx context.Context, client *http.C
 
 	send := func() (*http.Response, error) {
 		var reader io.Reader
-		if body != nil {
-			reader = bytes.NewReader(body)
+		if bodyFactory != nil {
+			var err error
+			reader, err = bodyFactory()
+			if err != nil {
+				return nil, err
+			}
 		}
 		req, err := http.NewRequestWithContext(ctx, method, b.utokenURL(path), reader)
 		if err != nil {
@@ -317,6 +336,11 @@ func (b *Bridge) doUserAuthRequestWithClient(ctx context.Context, client *http.C
 			req.Header.Set("Content-Type", contentType)
 		}
 		req.Header.Set("New-Api-User", strconv.Itoa(sess.UserID))
+		for k, vals := range headers {
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
 		return client.Do(req)
 	}
 

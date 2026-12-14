@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	sourceAssetsPageSize    = 100
-	maxSourceAssetDownload  = 100 << 20 // 100 MB
-	maxSourceAssetUpload    = 100 << 20 // 100 MB
+	sourceAssetsPageSize   = 100
+	maxSourceAssetDownload = 100 << 20 // 100 MB
+	maxSourceAssetUpload   = 100 << 20 // 100 MB
 )
 
 type SourceAssetItem struct {
@@ -348,6 +348,9 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 	})
 
 	registerDirectorAssetRoutes(api, b)
+	registerDirectorPipelineRoutes(api, b)
+	registerDirectorEditRoutes(api, b)
+	registerCanvasToolRoutes(api, b)
 	registerArkAssetRoutes(api, b)
 	registerPromptTemplateRoutes(api, b)
 	registerUpdateRoutes(api, b)
