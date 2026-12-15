@@ -65,7 +65,7 @@ func TestBuildMediaUpstreamBodyMapsFrameRolesToMode(t *testing.T) {
 			path, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
 				TaskRef:   "ref",
 				MediaType: "video",
-				Model:     "doubao-seedance-1-0-pro",
+				Model:     "kling-v2",
 				Input: struct {
 					Prompt     string                 `json:"prompt"`
 					References []mediaSubmitReference `json:"references"`
@@ -141,7 +141,7 @@ func TestBuildMediaUpstreamBodyRoutesMaskToImageEdits(t *testing.T) {
 func TestBuildMediaUpstreamBodyMirrorsOptionsIntoMetadata(t *testing.T) {
 	_, body, _ := buildMediaUpstreamBody(mediaSubmitRequest{
 		MediaType: "video",
-		Model:     "doubao-seedance-1-0-pro",
+		Model:     "kling-v2",
 		Options: map[string]any{
 			"resolution":        "1080P",
 			"aspect_ratio":      "16:9",
@@ -578,10 +578,9 @@ func TestBuildMediaUpstreamBodyDropsWan3PixelSize(t *testing.T) {
 		if _, exists := body["size"]; exists {
 			t.Fatalf("%s: wan3 不能带像素尺寸，got size=%v", ratio, body["size"])
 		}
-		metadata, _ := body["metadata"].(map[string]any)
-		params, _ := metadata["parameters"].(map[string]any)
+		params, _ := body["parameters"].(map[string]any)
 		if params == nil || params["resolution"] != "720P" {
-			t.Fatalf("%s: wan3 分辨率必须落在 metadata.parameters.resolution（utoken 只读这里），got %v", ratio, metadata["parameters"])
+			t.Fatalf("%s: wan3 分辨率必须落在 parameters.resolution，got %v", ratio, body["parameters"])
 		}
 		if params["ratio"] != ratio {
 			t.Fatalf("%s: parameters.ratio = %v", ratio, params["ratio"])
@@ -616,16 +615,12 @@ func TestBuildMediaUpstreamBodyNormalizesWan3Resolution(t *testing.T) {
 		if is4K {
 			t.Fatalf("%s: wan3 不应走 4K Key 规格", tc.name)
 		}
-		if body["resolution"] != tc.wantTopRes {
-			t.Fatalf("%s: top-level resolution = %v, want %v", tc.name, body["resolution"], tc.wantTopRes)
-		}
 		if _, exists := body["size"]; exists {
 			t.Fatalf("%s: wan3 不能带 size, got %v", tc.name, body["size"])
 		}
-		metadata, _ := body["metadata"].(map[string]any)
-		params, _ := metadata["parameters"].(map[string]any)
+		params, _ := body["parameters"].(map[string]any)
 		if params == nil || params["resolution"] != tc.wantTier {
-			t.Fatalf("%s: parameters.resolution = %v, want %v", tc.name, metadata["parameters"], tc.wantTier)
+			t.Fatalf("%s: parameters.resolution = %v, want %v", tc.name, body["parameters"], tc.wantTier)
 		}
 	}
 }
@@ -724,13 +719,9 @@ func TestBuildMediaUpstreamBodyNormalizesWan3PixelRatio(t *testing.T) {
 				References []mediaSubmitReference `json:"references"`
 			}{Prompt: "p"},
 		})
-		if body["aspect_ratio"] != tc.want {
-			t.Fatalf("%s: aspect_ratio = %v, want %s", tc.ratio, body["aspect_ratio"], tc.want)
-		}
-		metadata, _ := body["metadata"].(map[string]any)
-		params, _ := metadata["parameters"].(map[string]any)
+		params, _ := body["parameters"].(map[string]any)
 		if params == nil || params["ratio"] != tc.want {
-			t.Fatalf("%s: parameters.ratio = %v, want %s", tc.ratio, metadata["parameters"], tc.want)
+			t.Fatalf("%s: parameters.ratio = %v, want %s", tc.ratio, body["parameters"], tc.want)
 		}
 	}
 }
@@ -746,16 +737,9 @@ func TestBuildMediaUpstreamBodyNormalizesWan3LegacyRatioKey(t *testing.T) {
 			References []mediaSubmitReference `json:"references"`
 		}{Prompt: "p"},
 	})
-	if body["ratio"] != "1:1" {
-		t.Fatalf("ratio = %v, want 1:1", body["ratio"])
-	}
-	if _, exists := body["aspect_ratio"]; exists {
-		t.Fatalf("未提供 aspect_ratio 时不应凭空补一个: %v", body["aspect_ratio"])
-	}
-	metadata, _ := body["metadata"].(map[string]any)
-	params, _ := metadata["parameters"].(map[string]any)
+	params, _ := body["parameters"].(map[string]any)
 	if params == nil || params["ratio"] != "1:1" {
-		t.Fatalf("parameters.ratio = %v, want 1:1", metadata["parameters"])
+		t.Fatalf("parameters.ratio = %v, want 1:1", body["parameters"])
 	}
 }
 

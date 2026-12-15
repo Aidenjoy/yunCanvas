@@ -83,11 +83,19 @@ func isTextRoute(path string) bool {
 		strings.HasPrefix(path, "/v1/messages")
 }
 
+func isVideoRequestPath(path string) bool {
+	return strings.HasPrefix(path, "/v1/videos") ||
+		strings.HasPrefix(path, "/v1/video/generations") ||
+		strings.HasPrefix(path, "/api/v1/services/aigc/video-generation/video-synthesis") ||
+		strings.HasPrefix(path, "/api/v1/tasks/") ||
+		strings.HasPrefix(path, "/api/v3/contents/generations/tasks")
+}
+
 func classifyKeySpec(path, modelName string, is4K bool) (keyType, videoModel string, video4K bool, name string) {
 	if strings.HasPrefix(path, "/v1/images/") {
 		return "image", "", false, "yuncanvas-auto-image"
 	}
-	if (strings.HasPrefix(path, "/v1/videos") || strings.HasPrefix(path, "/v1/video/generations")) && modelName != "" {
+	if isVideoRequestPath(path) && modelName != "" {
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%v", modelName, is4K)))
 		return "video", modelName, is4K, "yuncanvas-auto-vid-" + hex.EncodeToString(sum[:6])
 	}

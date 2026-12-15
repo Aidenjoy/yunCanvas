@@ -15,7 +15,7 @@ import (
 func submitMediaTaskReq(t *testing.T, b *Bridge, taskRef string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
-		`{"task_ref":"`+taskRef+`","media_type":"video","model":"wan3.0-video","input":{"prompt":"test"}}`))
+		`{"task_ref":"`+taskRef+`","media_type":"video","model":"kling-v2","input":{"prompt":"test"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	b.handleMediaTaskSubmit(rec, req)

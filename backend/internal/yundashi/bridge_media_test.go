@@ -35,7 +35,7 @@ func TestHandleMediaTaskSubmitVideoNormalizesNumericSecondsToString(t *testing.T
 	defer utoken.Close()
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
-	payload := `{"task_ref":"ref-1","media_type":"video","model":"wan3.0-video","input":{"prompt":"test"},"options":{"seconds":5.0,"size":"1:1"}}`
+	payload := `{"task_ref":"ref-1","media_type":"video","model":"kling-v2","input":{"prompt":"test"},"options":{"seconds":5.0,"size":"1:1"}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(payload))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -46,14 +46,6 @@ func TestHandleMediaTaskSubmitVideoNormalizesNumericSecondsToString(t *testing.T
 	}
 	if seen.Seconds != "5" {
 		t.Fatalf("seconds = %q, want %q", seen.Seconds, "5")
-	}
-	// wan3 只认 480P/720P/1080P：old node 里存成 size 的画幅写法（如 1:1）
-	// 不能被当成像素尺寸透给 utoken，否则提交前就会被 400 拒掉。
-	if seen.Size != "" {
-		t.Fatalf("wan3 请求不应携带 size，got %q", seen.Size)
-	}
-	if seen.Resolution != "720P" {
-		t.Fatalf("wan3 分辨率档 = %q, want %q", seen.Resolution, "720P")
 	}
 }
 
@@ -81,7 +73,7 @@ func TestHandleMediaTaskVideoSubmitPersistReloadAndPollLifecycle(t *testing.T) {
 	defer utoken.Close()
 
 	b1 := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
-	payload := `{"task_ref":"local-ref-1","media_type":"video","model":"wan3.0-video","input":{"prompt":"test"}}`
+	payload := `{"task_ref":"local-ref-1","media_type":"video","model":"kling-v2","input":{"prompt":"test"}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(payload))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -169,7 +161,7 @@ func TestHandleMediaTaskVideoQueryFailedAndMissing(t *testing.T) {
 	}
 
 	// Submit then query failed.
-	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-fail","media_type":"video","model":"wan3.0-video","input":{"prompt":"bad"}}`))
+	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-fail","media_type":"video","model":"kling-v2","input":{"prompt":"bad"}}`))
 	subReq.Header.Set("Content-Type", "application/json")
 	subRec := httptest.NewRecorder()
 	b.handleMediaTaskSubmit(subRec, subReq)
@@ -376,9 +368,9 @@ func TestHandleMediaTaskVideoQueryCgtUsesUnifiedGenerationsRoute(t *testing.T) {
 	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/contents/generations/tasks":
 			_, _ = w.Write([]byte(`{"id":"cgt-20261208140235-w8yux","status":"queued"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/cgt-20261208140235-w8yux":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/contents/generations/tasks/cgt-20261208140235-w8yux":
 			if pollCount.Add(1) == 1 {
 				_, _ = w.Write([]byte(`{"id":"cgt-20261208140235-w8yux","status":"running"}`))
 				return
@@ -450,7 +442,7 @@ func TestHandleMediaTaskVideoQueryFallbackOn501AndPersists(t *testing.T) {
 	defer utoken.Close()
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
-	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-fb","media_type":"video","model":"doubao-seedance-2.0","input":{"prompt":"test"}}`))
+	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-fb","media_type":"video","model":"kling-v2","input":{"prompt":"test"}}`))
 	subReq.Header.Set("Content-Type", "application/json")
 	subRec := httptest.NewRecorder()
 	b.handleMediaTaskSubmit(subRec, subReq)
@@ -486,7 +478,7 @@ func TestHandleMediaTaskVideoQueryCancelledAndPersistent501ReturnFailed(t *testi
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
 			_, _ = w.Write([]byte(`{"id":"cgt-cancel","status":"queued"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/cgt-cancel":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/contents/generations/tasks/cgt-cancel":
 			_, _ = w.Write([]byte(`{"id":"cgt-cancel","status":"cancelled"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/videos/vid_501":
 			w.WriteHeader(http.StatusNotImplemented)
@@ -533,7 +525,7 @@ func TestHandleMediaTaskSubmitMapsUpstream500ValidationErrorTo400(t *testing.T) 
 	defer utoken.Close()
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
-	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-500-val","media_type":"video","model":"wan3.0-video","input":{"prompt":"test"},"options":{"seconds":1}}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-500-val","media_type":"video","model":"kling-v2","input":{"prompt":"test"},"options":{"seconds":1}}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	b.handleMediaTaskSubmit(rec, req)

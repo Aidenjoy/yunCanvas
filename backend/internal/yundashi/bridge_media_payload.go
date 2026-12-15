@@ -1,6 +1,7 @@
 package yundashi
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -183,11 +184,21 @@ func sizeForAspectRatio(ratio string) string {
 	return ""
 }
 
+// isWanVideoModel 判断 Wan 系列视频模型（如 wan3.0-video、wan2.* 等）。
+func isWanVideoModel(model string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "wan")
+}
+
 // isWan3VideoModel 判断 wan3 系列：utoken 的 ali 适配器只接受
 // 480P/720P/1080P 分辨率档，任何像素尺寸（含 1:1 派生出的 1024x1024）
 // 都会在提交前被「wan3.0 仅支持 480P/720P/1080P 分辨率」直接 400 拒掉。
 func isWan3VideoModel(model string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "wan3")
+}
+
+// isSeedanceVideoModel 判断 Seedance 系列视频模型（如 doubao-seedance-2.0）。
+func isSeedanceVideoModel(model string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "seedance")
 }
 
 // normalizeWan3ResolutionTier 把任意写法（480p / 1080P / 1080 / 空值 /
@@ -284,8 +295,25 @@ func buildVideoMetadata(options map[string]any, mode, resolution, seconds string
 	return metadata
 }
 
-// buildMediaUpstreamBody 返回上游路径、请求体与是否 4K 请求。
+type mediaUpstreamSpec struct {
+	TargetPath   string
+	Body         map[string]any
+	Is4K         bool
+	ExtraHeaders map[string]string
+	QueryPrefix  string
+}
+
+// buildMediaUpstreamBody 返回上游路径、请求体与是否 4K 请求（兼容旧调用方）。
 func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, bool) {
+	spec, err := buildMediaUpstreamSpec(req)
+	if err != nil {
+		return "", nil, false
+	}
+	return spec.TargetPath, spec.Body, spec.Is4K
+}
+
+// buildMediaUpstreamSpec 按媒体类型与模型路由构造上游请求规格。
+func buildMediaUpstreamSpec(req mediaSubmitRequest) (mediaUpstreamSpec, error) {
 	options := make(map[string]any, len(req.Options))
 	for key, value := range req.Options {
 		options[key] = value
@@ -317,7 +345,7 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 			// 局部编辑：蒙版必须走 /v1/images/edits 的 mask 字段，
 			// 混进参考图会被上游当成第二张参考图。
 			body["mask"] = masks[0]
-			return "/v1/images/edits", body, false
+			return mediaUpstreamSpec{TargetPath: "/v1/images/edits", Body: body}, nil
 		}
 		// 出图形态显式收敛成 URL：不指定时上游可能回数 MB 的 base64，桥要把整段
 		// 结果读进内存再转 data URL，慢链路上既拖时间又容易触发断连。
@@ -325,76 +353,263 @@ func buildMediaUpstreamBody(req mediaSubmitRequest) (string, map[string]any, boo
 		if _, exists := body["response_format"]; !exists && arkImageModelAcceptsResponseFormat(req.Model) {
 			body["response_format"] = "url"
 		}
-		return "/v1/images/generations", body, false
+		return mediaUpstreamSpec{TargetPath: "/v1/images/generations", Body: body}, nil
 
 	case "video":
-		orderedImages, mode := orderVideoFrameImages(req.Input.References)
-		if len(orderedImages) > 0 {
-			body["image"] = orderedImages[0]
-			body["images"] = orderedImages
+		if isWanVideoModel(req.Model) {
+			return buildWanUpstreamSpec(req, options)
 		}
-		wan3 := isWan3VideoModel(req.Model)
-		resolution := normalizeVideoResolutionTier(mediaStringOption(options, "resolution"))
-		if wan3 {
-			// 旧画布节点把图片尺寸共用给视频画幅，升级后会带出 "1024x1024"；
-			// wan3 只认比例写法，这里把两种画幅键都归一，避免像素串透给上游。
-			for _, key := range []string{"aspect_ratio", "ratio"} {
-				raw := mediaStringOption(options, key)
-				if raw == "" {
-					continue
-				}
-				normalized := normalizeWan3AspectRatio(raw)
-				options[key] = normalized
-				if normalized != "" {
-					body[key] = normalized
-					continue
-				}
-				delete(body, key)
-			}
-			// wan3 只认分辨率档：分辨率统一归一成大写 480P/720P/1080P，
-			// 空值、像素尺寸、4K 都在这里被收敛，不再透给上游触发 400。
-			resolution = normalizeWan3ResolutionTier(options)
+		if isSeedanceVideoModel(req.Model) {
+			return buildSeedanceUpstreamSpec(req, options)
 		}
-		if resolution != "" {
-			body["resolution"] = resolution
-		}
-		seconds := ""
-		if raw, ok := options["seconds"]; ok {
-			if normalized, converted := normalizeDecimalString(raw); converted {
-				seconds = normalized
-				body["seconds"] = normalized
-			}
-		}
-		if seconds != "" {
-			if value, err := strconv.Atoi(seconds); err == nil {
-				// doubao 读 seconds，kling/vidu/hailuo/jimeng/ali 读 duration，
-				// 少写一个就会静默退回默认 5 秒。
-				body["duration"] = value
-			}
-		}
-		// wan3 不接受任何像素尺寸：1:1 画幅派生出的 1024x1024 曾直接撞
-		// utoken 的「仅支持 480P/720P/1080P」校验并 400 拒单。
-		// 其余渠道维持原行为（kling/hailuo 等仍按画幅反推 size）。
-		videoSize := mediaStringOption(options, "size")
-		if wan3 {
-			videoSize = ""
-		} else if videoSize == "" {
-			if ratio := mediaStringOption(options, "aspect_ratio"); ratio != "" {
-				videoSize = sizeForAspectRatio(ratio)
-			}
-		}
-		if videoSize != "" {
-			body["size"] = videoSize
-		} else {
-			// options 已整体平铺进 body，这里必须显式清掉，否则旧节点残留的
-			// size=1024x1024 会继续出现在 wan3 请求体里。
-			delete(body, "size")
-		}
-		body["metadata"] = buildVideoMetadata(options, mode, resolution, seconds, videos, audios, req.Model)
-		return "/v1/videos", body, resolution == "4k"
+		return buildLegacyVideoUpstreamSpec(req, options, body, videos, audios), nil
 
 	default:
-		return "", nil, false
+		return mediaUpstreamSpec{}, nil
+	}
+}
+
+func parseVideoDurationInt(options map[string]any) (int, bool) {
+	for _, key := range []string{"duration", "seconds"} {
+		if raw := mediaStringOption(options, key); raw != "" {
+			if v, err := strconv.Atoi(raw); err == nil {
+				return v, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func buildWanUpstreamSpec(req mediaSubmitRequest, options map[string]any) (mediaUpstreamSpec, error) {
+	var frameMedia []map[string]any
+	var refMedia []map[string]any
+	var refImageCount, refVideoCount, refAudioCount int
+	var hasNonImageInFrame bool
+
+	for _, ref := range req.Input.References {
+		link := strings.TrimSpace(ref.URL)
+		if link == "" {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(ref.Kind))
+		role := strings.ToLower(strings.TrimSpace(ref.Role))
+		switch kind {
+		case "image":
+			if role == "mask" {
+				continue
+			}
+			if role == "first_frame" || role == "last_frame" {
+				frameMedia = append(frameMedia, map[string]any{
+					"type": role,
+					"url":  link,
+				})
+			} else {
+				refImageCount++
+				refMedia = append(refMedia, map[string]any{
+					"type": "reference_image",
+					"url":  link,
+				})
+			}
+		case "video":
+			if role == "first_frame" || role == "last_frame" {
+				hasNonImageInFrame = true
+			}
+			refVideoCount++
+			refMedia = append(refMedia, map[string]any{
+				"type": "reference_video",
+				"url":  link,
+			})
+		case "audio":
+			if role == "first_frame" || role == "last_frame" {
+				hasNonImageInFrame = true
+			}
+			refAudioCount++
+			refMedia = append(refMedia, map[string]any{
+				"type": "reference_audio",
+				"url":  link,
+			})
+		}
+	}
+
+	if hasNonImageInFrame {
+		return mediaUpstreamSpec{}, fmt.Errorf("Wan 首尾帧模式仅支持图片，不支持视频或音频")
+	}
+	if len(frameMedia) > 0 && len(refMedia) > 0 {
+		return mediaUpstreamSpec{}, fmt.Errorf("Wan 首尾帧（first_frame/last_frame）与参考素材（reference_*）不能混用")
+	}
+	if refImageCount > 10 {
+		return mediaUpstreamSpec{}, fmt.Errorf("Wan 参考图片最多支持 10 张")
+	}
+	if refVideoCount > 5 {
+		return mediaUpstreamSpec{}, fmt.Errorf("Wan 参考视频最多支持 5 个")
+	}
+	if refAudioCount > 5 {
+		return mediaUpstreamSpec{}, fmt.Errorf("Wan 参考音频最多支持 5 个")
+	}
+
+	input := map[string]any{
+		"prompt": req.Input.Prompt,
+	}
+	if len(frameMedia) > 0 {
+		input["media"] = frameMedia
+	} else if len(refMedia) > 0 {
+		input["media"] = refMedia
+	}
+
+	resolution := normalizeWan3ResolutionTier(options)
+	ratio := mediaStringOption(options, "ratio")
+	if ratio == "" {
+		ratio = mediaStringOption(options, "aspect_ratio")
+	}
+	ratio = normalizeWan3AspectRatio(ratio)
+	if ratio == "" {
+		ratio = "adaptive"
+	}
+
+	params := map[string]any{
+		"resolution": resolution,
+		"ratio":      ratio,
+	}
+	if duration, ok := parseVideoDurationInt(options); ok {
+		params["duration"] = duration
+	}
+
+	body := map[string]any{
+		"model":      req.Model,
+		"input":      input,
+		"parameters": params,
+	}
+	return mediaUpstreamSpec{
+		TargetPath: "/api/v1/services/aigc/video-generation/video-synthesis",
+		Body:       body,
+		Is4K:       false,
+		ExtraHeaders: map[string]string{
+			"X-DashScope-Async": "enable",
+		},
+		QueryPrefix: "/api/v1/tasks/",
+	}, nil
+}
+
+func buildSeedanceUpstreamSpec(req mediaSubmitRequest, options map[string]any) (mediaUpstreamSpec, error) {
+	content := make([]map[string]any, 0, len(req.Input.References)+1)
+	if strings.TrimSpace(req.Input.Prompt) != "" {
+		content = append(content, map[string]any{
+			"type": "text",
+			"text": req.Input.Prompt,
+		})
+	}
+	hasReferenceVideo := false
+	for _, ref := range req.Input.References {
+		link := strings.TrimSpace(ref.URL)
+		if link == "" {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(ref.Kind))
+		role := strings.ToLower(strings.TrimSpace(ref.Role))
+		switch kind {
+		case "image":
+			if role == "mask" {
+				continue
+			}
+			imgRole := "reference_image"
+			if role == "first_frame" || role == "last_frame" {
+				imgRole = role
+			}
+			content = append(content, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]any{"url": link},
+				"role":      imgRole,
+			})
+		case "video":
+			hasReferenceVideo = true
+			content = append(content, map[string]any{
+				"type":      "video_url",
+				"video_url": map[string]any{"url": link},
+				"role":      "reference_video",
+			})
+		case "audio":
+			content = append(content, map[string]any{
+				"type":      "audio_url",
+				"audio_url": map[string]any{"url": link},
+				"role":      "reference_audio",
+			})
+		}
+	}
+
+	body := map[string]any{
+		"model":   req.Model,
+		"content": content,
+	}
+
+	resolution := normalizeVideoResolutionTier(mediaStringOption(options, "resolution"))
+	if resolution != "" {
+		body["resolution"] = resolution
+	}
+	if !hasReferenceVideo {
+		ratio := mediaStringOption(options, "aspect_ratio")
+		if ratio == "" {
+			ratio = mediaStringOption(options, "ratio")
+		}
+		if ratio != "" {
+			body["ratio"] = ratio
+		}
+	}
+	if duration, ok := parseVideoDurationInt(options); ok {
+		body["duration"] = duration
+	}
+	for _, key := range []string{"generate_audio", "service_tier", "seed", "draft"} {
+		if val, exists := options[key]; exists && val != nil {
+			body[key] = val
+		}
+	}
+
+	return mediaUpstreamSpec{
+		TargetPath:  "/api/v3/contents/generations/tasks",
+		Body:        body,
+		Is4K:        resolution == "4k",
+		QueryPrefix: "/api/v3/contents/generations/tasks/",
+	}, nil
+}
+
+func buildLegacyVideoUpstreamSpec(req mediaSubmitRequest, options, body map[string]any, videos, audios []string) mediaUpstreamSpec {
+	orderedImages, mode := orderVideoFrameImages(req.Input.References)
+	if len(orderedImages) > 0 {
+		body["image"] = orderedImages[0]
+		body["images"] = orderedImages
+	}
+	resolution := normalizeVideoResolutionTier(mediaStringOption(options, "resolution"))
+	if resolution != "" {
+		body["resolution"] = resolution
+	}
+	seconds := ""
+	if raw, ok := options["seconds"]; ok {
+		if normalized, converted := normalizeDecimalString(raw); converted {
+			seconds = normalized
+			body["seconds"] = normalized
+		}
+	}
+	if seconds != "" {
+		if value, err := strconv.Atoi(seconds); err == nil {
+			body["duration"] = value
+		}
+	}
+	videoSize := mediaStringOption(options, "size")
+	if videoSize == "" {
+		if ratio := mediaStringOption(options, "aspect_ratio"); ratio != "" {
+			videoSize = sizeForAspectRatio(ratio)
+		}
+	}
+	if videoSize != "" {
+		body["size"] = videoSize
+	} else {
+		delete(body, "size")
+	}
+	body["metadata"] = buildVideoMetadata(options, mode, resolution, seconds, videos, audios, req.Model)
+	return mediaUpstreamSpec{
+		TargetPath:  "/v1/videos",
+		Body:        body,
+		Is4K:        resolution == "4k",
+		QueryPrefix: "/v1/videos/",
 	}
 }
 
