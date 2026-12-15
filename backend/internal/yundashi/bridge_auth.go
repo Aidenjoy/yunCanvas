@@ -139,12 +139,13 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	// 只取凭证与用户快照：登录服务即使回包带 base_url（例如登录域名或局域网地址），
 	// 也一律忽略。后续业务请求固定走契约的 apiBaseUrl（见 b.apiURL）。
 	var tokenResp struct {
-		AccessToken    string `json:"access_token"`
-		LanguageAPIKey string `json:"language_api_key"`
-		ImageAPIKey    string `json:"image_api_key"`
-		VideoAPIKey    string `json:"video_api_key"`
-		VideoModel     string `json:"video_model"`
-		Video4K        bool   `json:"video_4k"`
+		AccessToken    string            `json:"access_token"`
+		LanguageAPIKey string            `json:"language_api_key"`
+		ImageAPIKey    string            `json:"image_api_key"`
+		VideoAPIKey    string            `json:"video_api_key"`
+		VideoModel     string            `json:"video_model"`
+		Video4K        bool              `json:"video_4k"`
+		VideoAPIKeys   []DesktopVideoKey `json:"video_api_keys"`
 		User           struct {
 			ID          int    `json:"id"`
 			Username    string `json:"username"`
@@ -157,13 +158,41 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	videoKeys := make([]DesktopVideoKey, 0, len(tokenResp.VideoAPIKeys))
+	for _, vk := range tokenResp.VideoAPIKeys {
+		key := strings.TrimSpace(vk.APIKey)
+		if key == "" {
+			continue
+		}
+		videoKeys = append(videoKeys, DesktopVideoKey{
+			Model:   strings.TrimSpace(vk.Model),
+			APIKey:  key,
+			Video4K: vk.Video4K,
+		})
+	}
+	legacyKey := strings.TrimSpace(tokenResp.VideoAPIKey)
+	legacyModel := strings.TrimSpace(tokenResp.VideoModel)
+	legacy4K := tokenResp.Video4K
+	if len(videoKeys) == 0 && legacyKey != "" {
+		videoKeys = []DesktopVideoKey{{
+			Model:   legacyModel,
+			APIKey:  legacyKey,
+			Video4K: legacy4K,
+		}}
+	} else if legacyKey == "" && len(videoKeys) > 0 {
+		legacyKey = videoKeys[0].APIKey
+		legacyModel = videoKeys[0].Model
+		legacy4K = videoKeys[0].Video4K
+	}
+
 	sess := &persistedSession{
 		DesktopToken:   tokenResp.AccessToken,
 		LanguageAPIKey: tokenResp.LanguageAPIKey,
 		ImageAPIKey:    strings.TrimSpace(tokenResp.ImageAPIKey),
-		VideoAPIKey:    strings.TrimSpace(tokenResp.VideoAPIKey),
-		VideoModel:     strings.TrimSpace(tokenResp.VideoModel),
-		Video4K:        tokenResp.Video4K,
+		VideoAPIKey:    legacyKey,
+		VideoModel:     legacyModel,
+		Video4K:        legacy4K,
+		VideoKeys:      videoKeys,
 		BridgeAPIKey:   "sk-yundashi-" + randomHex(16),
 		UserID:         tokenResp.User.ID,
 		Username:       tokenResp.User.Username,

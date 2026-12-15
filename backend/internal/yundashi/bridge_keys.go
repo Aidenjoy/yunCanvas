@@ -55,8 +55,8 @@ func (p *keyPool) resolveKey(path, modelName string, is4K, allowEmptyVideoModel 
 	}
 
 	if isVideoRequestPath(path) {
-		key := strings.TrimSpace(sess.VideoAPIKey)
-		if key == "" {
+		videoKeys := sess.effectiveVideoKeys()
+		if len(videoKeys) == 0 {
 			return "", errors.New("当前账号未配置视频密钥，请退出重新登录或检查账号视频密钥配置")
 		}
 		reqModel := strings.TrimSpace(modelName)
@@ -64,19 +64,48 @@ func (p *keyPool) resolveKey(path, modelName string, is4K, allowEmptyVideoModel 
 			if !allowEmptyVideoModel {
 				return "", errors.New("视频请求缺少模型参数，无法校验账号视频权限")
 			}
-		} else {
-			allowedModel := strings.TrimSpace(sess.VideoModel)
-			if allowedModel == "" {
-				return "", fmt.Errorf("当前账号未开通视频模型 %s，请检查账号配置", reqModel)
+			if is4K {
+				for _, vk := range videoKeys {
+					if vk.Video4K {
+						return vk.APIKey, nil
+					}
+				}
+				return "", errors.New("当前账号未开通 4K 视频权限，请切换为非 4K 分辨率")
 			}
-			if !strings.EqualFold(reqModel, allowedModel) {
-				return "", fmt.Errorf("当前账号仅开通视频模型 %s，暂不支持 %s", allowedModel, reqModel)
+			for _, vk := range videoKeys {
+				if !vk.Video4K {
+					return vk.APIKey, nil
+				}
+			}
+			return videoKeys[0].APIKey, nil
+		}
+
+		var matches []DesktopVideoKey
+		for _, vk := range videoKeys {
+			if vk.Model != "" && strings.EqualFold(vk.Model, reqModel) {
+				matches = append(matches, vk)
 			}
 		}
-		if is4K && !sess.Video4K {
+		if len(matches) == 0 {
+			if len(videoKeys) == 1 && videoKeys[0].Model != "" {
+				return "", fmt.Errorf("当前账号仅开通视频模型 %s，暂不支持 %s", videoKeys[0].Model, reqModel)
+			}
+			return "", fmt.Errorf("当前账号未开通视频模型 %s，请检查账号配置", reqModel)
+		}
+		if is4K {
+			for _, vk := range matches {
+				if vk.Video4K {
+					return vk.APIKey, nil
+				}
+			}
 			return "", errors.New("当前账号未开通 4K 视频权限，请切换为非 4K 分辨率")
 		}
-		return key, nil
+		for _, vk := range matches {
+			if !vk.Video4K {
+				return vk.APIKey, nil
+			}
+		}
+		return matches[0].APIKey, nil
 	}
 
 	key := strings.TrimSpace(sess.LanguageAPIKey)

@@ -120,4 +120,6 @@ func registerArkAssetRoutes(api gin.IRouter, b *Bridge) {
 		}
 		c.Data(status, ct, raw)
 	})
+
+	registerArkVirtualAssetRoutes(api, b)
 }
