@@ -141,6 +141,10 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	var tokenResp struct {
 		AccessToken    string `json:"access_token"`
 		LanguageAPIKey string `json:"language_api_key"`
+		ImageAPIKey    string `json:"image_api_key"`
+		VideoAPIKey    string `json:"video_api_key"`
+		VideoModel     string `json:"video_model"`
+		Video4K        bool   `json:"video_4k"`
 		User           struct {
 			ID          int    `json:"id"`
 			Username    string `json:"username"`
@@ -156,6 +160,10 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	sess := &persistedSession{
 		DesktopToken:   tokenResp.AccessToken,
 		LanguageAPIKey: tokenResp.LanguageAPIKey,
+		ImageAPIKey:    strings.TrimSpace(tokenResp.ImageAPIKey),
+		VideoAPIKey:    strings.TrimSpace(tokenResp.VideoAPIKey),
+		VideoModel:     strings.TrimSpace(tokenResp.VideoModel),
+		Video4K:        tokenResp.Video4K,
 		BridgeAPIKey:   "sk-yundashi-" + randomHex(16),
 		UserID:         tokenResp.User.ID,
 		Username:       tokenResp.User.Username,
@@ -164,7 +172,9 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	b.session = sess
+	b.resetCookieJarLocked()
 	b.mu.Unlock()
+	b.clearLocalKeyUnavailableResults()
 	_ = b.saveSession(sess)
 
 	// Populate CookieJar immediately

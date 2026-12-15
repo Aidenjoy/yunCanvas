@@ -62,6 +62,10 @@ type Bridge struct {
 type persistedSession struct {
 	DesktopToken   string `json:"desktop_token"`
 	LanguageAPIKey string `json:"language_api_key"`
+	ImageAPIKey    string `json:"image_api_key,omitempty"`
+	VideoAPIKey    string `json:"video_api_key,omitempty"`
+	VideoModel     string `json:"video_model,omitempty"`
+	Video4K        bool   `json:"video_4k,omitempty"`
 	BridgeAPIKey   string `json:"bridge_api_key"`
 	UserID         int    `json:"user_id"`
 	Username       string `json:"username"`
@@ -323,15 +327,24 @@ func (b *Bridge) saveSession(sess *persistedSession) error {
 	return os.WriteFile(b.sessionFilePath(), raw, 0o600)
 }
 
+func (b *Bridge) resetCookieJarLocked() {
+	if jar, err := cookiejar.New(nil); err == nil {
+		b.jar = jar
+		if b.httpClient != nil {
+			b.httpClient.Jar = jar
+		}
+		if b.uploadClient != nil {
+			b.uploadClient.Jar = jar
+		}
+	}
+}
+
 func (b *Bridge) clearSession() {
 	b.mu.Lock()
 	b.session = nil
+	b.resetCookieJarLocked()
 	b.mu.Unlock()
-	if jar, err := cookiejar.New(nil); err == nil {
-		b.jar = jar
-		b.httpClient.Jar = jar
-	}
-	b.keys.clear()
+	b.clearMediaResults()
 	if strings.TrimSpace(b.dataDir) != "" {
 		_ = os.Remove(b.sessionFilePath())
 	}

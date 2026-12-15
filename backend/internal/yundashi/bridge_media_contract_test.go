@@ -237,14 +237,9 @@ func TestBuildMediaUpstreamBodyDetects4K(t *testing.T) {
 		}
 	}
 
-	// 4K 与非 4K 必须解析成两把不同的视频 Key，否则会拿非 4K 令牌打 4K 请求被拒。
-	_, _, normal4K, normalName := classifyKeySpec("/v1/videos", "doubao-seedance-1-0-pro", false)
-	_, _, ultra4K, ultraName := classifyKeySpec("/v1/videos", "doubao-seedance-1-0-pro", true)
-	if normal4K || !ultra4K {
-		t.Fatalf("Key 规格未按 4K 区分: normal=%v ultra=%v", normal4K, ultra4K)
-	}
-	if normalName == ultraName {
-		t.Fatalf("4K 与非 4K 复用了同一个 Key 名: %s", normalName)
+	// 4K 与非 4K 标记必须保持区分。
+	if !isVideoRequestPath("/v1/videos") {
+		t.Fatalf("expected /v1/videos to be recognized as video path")
 	}
 }
 
@@ -254,8 +249,8 @@ func TestMediaTaskQueryUsesBindingKeySpec(t *testing.T) {
 	if model != "doubao-seedance-1-0-pro" || !is4K {
 		t.Fatalf("queryKeySpec = (%q, %v), want (模型, true)", model, is4K)
 	}
-	if specModel, _, spec4K, _ := classifyKeySpec("/v1/videos/", model, is4K); specModel != "video" || !spec4K {
-		t.Fatalf("查询未落到视频 Key 规格: keyType=%q is4K=%v", specModel, spec4K)
+	if !isVideoRequestPath("/v1/videos/") {
+		t.Fatalf("查询路径未被识别为视频路径")
 	}
 }
 

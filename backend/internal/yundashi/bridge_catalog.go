@@ -630,45 +630,18 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 		raw  []byte
 		etag string
 	}
-	mReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.apiURL("/v1/modelsinfo?type=all"), nil)
 	c.bridge.mu.RLock()
 	sess := c.bridge.session
 	c.bridge.mu.RUnlock()
-	if sess != nil && sess.LanguageAPIKey != "" {
-		mReq.Header.Set("Authorization", "Bearer "+sess.LanguageAPIKey)
-	}
-	mResp, err := c.bridge.tokenHTTPClient().Do(mReq)
+
+	rawItems, err := c.fetchCatalogModels(ctx, sess)
 	if err != nil {
 		return out, err
 	}
-	if mResp.StatusCode != http.StatusOK {
-		_ = mResp.Body.Close()
-		fallbackReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.apiURL("/v1/models"), nil)
-		if sess != nil && sess.LanguageAPIKey != "" {
-			fallbackReq.Header.Set("Authorization", "Bearer "+sess.LanguageAPIKey)
-		}
-		mResp, err = c.bridge.tokenHTTPClient().Do(fallbackReq)
-		if err != nil {
-			return out, err
-		}
-	}
-	defer mResp.Body.Close()
-	if mResp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("GET /v1/modelsinfo returned %d", mResp.StatusCode)
-	}
 	var modelsBody struct {
-		Data []struct {
-			ID              string   `json:"id"`
-			Object          string   `json:"object"`
-			Created         int64    `json:"created"`
-			OwnedBy         string   `json:"owned_by"`
-			Type            string   `json:"type"`
-			InputModalities []string `json:"input_modalities"`
-		} `json:"data"`
+		Data []rawCatalogModel
 	}
-	if err := json.NewDecoder(mResp.Body).Decode(&modelsBody); err != nil {
-		return out, err
-	}
+	modelsBody.Data = rawItems
 
 	pricingMap := make(map[string]pricingEntry)
 	groupRate := 1.0

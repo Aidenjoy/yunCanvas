@@ -55,6 +55,9 @@ func TestBridgeEndToEnd(t *testing.T) {
 				"token_type":       "Bearer",
 				"expires_in":       7776000,
 				"language_api_key": "sk-lang-123",
+				"image_api_key":    "sk-img-123",
+				"video_api_key":    "sk-video-99",
+				"video_model":      "doubao-seedance-1-0-pro",
 				"user": map[string]any{
 					"id":           42,
 					"username":     "alice",
@@ -74,7 +77,7 @@ func TestBridgeEndToEnd(t *testing.T) {
 				"data":    map[string]any{"wallet_balance": 12.345, "wallet_quota": 6172500},
 			})
 
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo/canvas":
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success": true,
 				"data": []map[string]any{
@@ -242,7 +245,7 @@ func TestBridgeEndToEnd(t *testing.T) {
 	}
 	rawV, _ := io.ReadAll(vResp.Body)
 	_ = vResp.Body.Close()
-	if !strings.Contains(string(rawV), "task-1") || tokenCreates.Load() != 1 {
+	if !strings.Contains(string(rawV), "task-1") || tokenCreates.Load() != 0 {
 		t.Fatalf("unexpected video proxy result: %s creates=%d", string(rawV), tokenCreates.Load())
 	}
 

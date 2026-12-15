@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -252,7 +253,11 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 		return b.submitMediaTask(r.Context(), req)
 	})
 	if err != nil {
-		writeRawJSON(w, http.StatusServiceUnavailable, mediaSubmitBridgeFailureResult(req, err).Body)
+		res := mediaSubmitBridgeFailureResult(req, err)
+		if errors.Is(err, errLocalKeyUnavailable) {
+			res = b.rememberMediaSubmitRejection(req.TaskRef, res)
+		}
+		writeRawJSON(w, res.StatusCode, res.Body)
 		return
 	}
 	result, _ := value.(mediaResult)
@@ -262,24 +267,6 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRawJSON(w, result.StatusCode, result.Body)
-}
-
-// mediaSubmitBridgeFailureResult 把提交阶段的桥内失败（不支持的类型、本地 Key 不可用、
-// 连接中断）映射成带统一信封的确定性结论。401/402/403 之外只有 4xx 会被桌面端当成
-// 终态，因此「媒体类型不支持」必须是 400；其余可重试故障用 503。
-func mediaSubmitBridgeFailureResult(req mediaSubmitRequest, err error) mediaResult {
-	switch {
-	case errors.Is(err, errUnsupportedMediaType):
-		return mediaRetryableResult(http.StatusBadRequest, "capability_not_available", "client",
-			errUnsupportedMediaType.Error(), errUnsupportedMediaType.Error())
-	case errors.Is(err, errLocalKeyUnavailable):
-		return mediaRetryableResult(http.StatusServiceUnavailable, "local_key_unavailable", "auth",
-			"托管服务密钥暂时不可用，未能向上游提交", "托管服务登录状态暂时不可用，请稍后重试")
-	default:
-		// 连接中断/超时：请求可能已到达上游，必须按「未确认」处理，不能写成确定失败。
-		return mediaRetryableResult(http.StatusServiceUnavailable, "media_submit_unconfirmed", "upstream",
-			"提交请求超时或连接中断，结果尚未确认", "提交结果尚未确认，请稍后按同一任务编号查询，避免重复生成")
-	}
 }
 
 func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (mediaResult, error) {
@@ -312,9 +299,11 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 	if b.keys != nil {
 		key, keyErr := b.keys.ResolveKeyForRequest(ctx, targetPath, req.Model, is4K)
 		if keyErr != nil {
-			return mediaResult{}, fmt.Errorf("%w: %v", errLocalKeyUnavailable, keyErr)
+			log.Printf("[yundashi] media submit key unavailable: model=%s task_ref=%s err=%v", req.Model, req.TaskRef, keyErr)
+			return mediaResult{}, wrapLocalKeyUnavailable(keyErr)
 		}
 		if strings.TrimSpace(key) == "" {
+			log.Printf("[yundashi] media submit key empty: model=%s task_ref=%s", req.Model, req.TaskRef)
 			return mediaResult{}, errLocalKeyUnavailable
 		}
 		upReq.Header.Set("Authorization", "Bearer "+key)
@@ -710,10 +699,10 @@ func (b *Bridge) doVideoQuery(r *http.Request, prefix, upstreamTaskID, model str
 		key, keyErr := b.keys.ResolveKeyForRequest(r.Context(), prefix, model, is4K)
 		if keyErr != nil {
 			// 拿不到 Key 时绝不发无鉴权请求：上游的 401 会被误判成任务结论。
-			return 0, nil, nil, fmt.Errorf("查询密钥不可用: %w", keyErr)
+			return 0, nil, nil, wrapLocalKeyUnavailable(keyErr)
 		}
 		if strings.TrimSpace(key) == "" {
-			return 0, nil, nil, errors.New("查询密钥为空")
+			return 0, nil, nil, fmt.Errorf("%w: 查询密钥为空", errLocalKeyUnavailable)
 		}
 		upReq.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -820,6 +809,12 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	statusCode, respHeader, respBytes, err := b.doVideoQuery(r, prefix, binding.UpstreamTaskID, model, is4K)
 	if err != nil {
+		if errors.Is(err, errLocalKeyUnavailable) {
+			log.Printf("[yundashi] media query key unavailable: model=%s task_ref=%s err=%v", model, taskRef, err)
+			res := mediaQueryKeyUnavailableResult(err)
+			writeRawJSON(w, res.StatusCode, res.Body)
+			return
+		}
 		res := b.mediaQueryFaultResult(taskRef, mediaType, "upstream_query_unavailable", "查询上游任务状态失败：连接超时或中断")
 		writeRawJSON(w, res.StatusCode, res.Body)
 		return
@@ -827,6 +822,12 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	if prefix == "/v1/videos/" && statusCode == http.StatusNotImplemented {
 		fbStatus, fbHeader, fbBytes, fbErr := b.doVideoQuery(r, "/v1/video/generations/", binding.UpstreamTaskID, model, is4K)
 		if fbErr != nil {
+			if errors.Is(fbErr, errLocalKeyUnavailable) {
+				log.Printf("[yundashi] media query fallback key unavailable: model=%s task_ref=%s err=%v", model, taskRef, fbErr)
+				res := mediaQueryKeyUnavailableResult(fbErr)
+				writeRawJSON(w, res.StatusCode, res.Body)
+				return
+			}
 			res := b.mediaQueryFaultResult(taskRef, mediaType, "upstream_query_unavailable", "查询上游任务状态失败：连接超时或中断")
 			writeRawJSON(w, res.StatusCode, res.Body)
 			return

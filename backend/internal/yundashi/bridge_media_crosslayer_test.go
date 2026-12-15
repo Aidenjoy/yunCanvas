@@ -69,6 +69,8 @@ func TestBridgeFailedVideoUserMessageAndRecoveryStopCrossLayer(t *testing.T) {
 		"desktop_token":    "dt-test",
 		"bridge_api_key":   "test-bridge-key",
 		"language_api_key": "test-lang-key",
+		"video_api_key":    "test-video-key",
+		"video_model":      "doubao-seedance-2.0-fast",
 		"user_id":          1,
 		"username":         "test",
 	})

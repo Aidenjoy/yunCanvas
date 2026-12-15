@@ -137,7 +137,7 @@ func TestLoginResponseBaseURLCannotOverrideAPIBase(t *testing.T) {
 				"success": true,
 				"data":    map[string]any{"wallet_balance": 1.5, "wallet_quota": 750000},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo/canvas":
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success": true,
 				"data":    []map[string]any{{"id": "model-a", "object": "model"}},
@@ -251,7 +251,7 @@ func TestLoginResponseBaseURLCannotOverrideAPIBase(t *testing.T) {
 	if _, err := b.catalog.refresh(context.Background()); err != nil {
 		t.Fatalf("catalog refresh: %v", err)
 	}
-	if got := b.apiURL("/v1/modelsinfo"); !strings.HasPrefix(got, apiSrv.URL) {
+	if got := b.apiURL("/v1/modelsinfo/canvas"); !strings.HasPrefix(got, apiSrv.URL) {
 		t.Fatalf("apiURL = %q, want prefix %q", got, apiSrv.URL)
 	}
 	if got := b.authURL("/api/desktop-auth/token"); !strings.HasPrefix(got, authSrv.URL) {

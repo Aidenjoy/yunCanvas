@@ -3,6 +3,7 @@ package yundashi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -145,7 +146,41 @@ func (b *Bridge) lookupMediaResult(taskRef string, queryOnly bool) (mediaResult,
 	if queryOnly && !entry.queryable {
 		return mediaResult{}, false
 	}
+	if !queryOnly && isLocalKeyUnavailableResult(entry.result) {
+		return mediaResult{}, false
+	}
 	return entry.result, true
+}
+
+func (b *Bridge) clearMediaResults() {
+	b.mediaStateMu.Lock()
+	b.mediaResults = nil
+	b.mediaStateMu.Unlock()
+}
+
+func (b *Bridge) clearLocalKeyUnavailableResults() {
+	b.mediaStateMu.Lock()
+	for key, entry := range b.mediaResults {
+		if isLocalKeyUnavailableResult(entry.result) {
+			delete(b.mediaResults, key)
+		}
+	}
+	b.mediaStateMu.Unlock()
+}
+
+func isLocalKeyUnavailableResult(res mediaResult) bool {
+	if res.StatusCode != http.StatusBadRequest || len(res.Body) == 0 {
+		return false
+	}
+	var parsed struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(res.Body, &parsed) != nil {
+		return false
+	}
+	return parsed.Error.Code == "local_key_unavailable"
 }
 
 // rememberMediaSubmitUnconfirmed 记录「提交返回 5xx/超时、且没拿到上游任务号」的 task_ref。
@@ -426,9 +461,8 @@ func mediaUnknownResult(taskRef, mediaType, detail, userMessage string) mediaRes
 	return mediaOKResult(payload)
 }
 
-// mediaRetryableResult 生成桥接层自己的可重试错误：统一 {error:{code,category,message,user_message}}
-// 信封，避免桌面端解析失败后退化成「媒体服务请求未能确认（HTTP xxx）」。
-func mediaRetryableResult(status int, code, category, message, userMessage string) mediaResult {
+// mediaErrorResult 生成桥接层自己的结构化错误响应：统一 {error:{code,category,message,user_message}} 信封。
+func mediaErrorResult(status int, code, category, message, userMessage string) mediaResult {
 	if status < 400 {
 		status = http.StatusServiceUnavailable
 	}
@@ -447,6 +481,11 @@ func mediaRetryableResult(status int, code, category, message, userMessage strin
 		"message":      message,
 		"user_message": userMessage,
 	})}
+}
+
+// mediaRetryableResult 兼容旧调用方，实际构造交由 mediaErrorResult。
+func mediaRetryableResult(status int, code, category, message, userMessage string) mediaResult {
+	return mediaErrorResult(status, code, category, message, userMessage)
 }
 
 func (b *Bridge) bumpMediaQueryFaults(taskRef string) int {
@@ -564,6 +603,56 @@ func parseUpstreamErrorEnvelope(body []byte) (string, string, bool) {
 		return strings.TrimSpace(code), strings.TrimSpace(message), true
 	}
 	return "", "", false
+}
+
+type localKeyUnavailableError struct {
+	msg string
+}
+
+func (e localKeyUnavailableError) Error() string {
+	return e.msg
+}
+
+func (e localKeyUnavailableError) Is(target error) bool {
+	return target == errLocalKeyUnavailable
+}
+
+func wrapLocalKeyUnavailable(err error) error {
+	if err == nil {
+		return errLocalKeyUnavailable
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return errLocalKeyUnavailable
+	}
+	return localKeyUnavailableError{msg: msg}
+}
+
+func localKeyUnavailableMessage(err error, fallback string) string {
+	var structured localKeyUnavailableError
+	if errors.As(err, &structured) && strings.TrimSpace(structured.msg) != "" {
+		return strings.TrimSpace(structured.msg)
+	}
+	return fallback
+}
+
+func mediaSubmitBridgeFailureResult(_ mediaSubmitRequest, err error) mediaResult {
+	switch {
+	case errors.Is(err, errUnsupportedMediaType):
+		return mediaErrorResult(http.StatusBadRequest, "capability_not_available", "client",
+			errUnsupportedMediaType.Error(), errUnsupportedMediaType.Error())
+	case errors.Is(err, errLocalKeyUnavailable):
+		msg := localKeyUnavailableMessage(err, "托管服务密钥暂时不可用，请退出重新登录或检查账号配置")
+		return mediaErrorResult(http.StatusBadRequest, "local_key_unavailable", "auth", msg, msg)
+	default:
+		return mediaRetryableResult(http.StatusServiceUnavailable, "media_submit_unconfirmed", "upstream",
+			"提交请求超时或连接中断，结果尚未确认", "提交结果尚未确认，请稍后按同一任务编号查询，避免重复生成")
+	}
+}
+
+func mediaQueryKeyUnavailableResult(err error) mediaResult {
+	msg := localKeyUnavailableMessage(err, "托管服务查询密钥不可用，请退出重新登录或检查账号配置")
+	return mediaErrorResult(http.StatusBadRequest, "local_key_unavailable", "auth", msg, msg)
 }
 
 func extractVideoFailureDetails(parsed map[string]any) (string, string) {

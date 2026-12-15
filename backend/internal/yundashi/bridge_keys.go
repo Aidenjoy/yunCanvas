@@ -2,79 +2,88 @@ package yundashi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 )
 
 type keyPool struct {
 	bridge *Bridge
-	mu     sync.RWMutex
-	cache  map[string]string
 }
 
 func newKeyPool(b *Bridge) *keyPool {
-	return &keyPool{
-		bridge: b,
-		cache:  make(map[string]string),
-	}
+	return &keyPool{bridge: b}
 }
 
-func (p *keyPool) clear() {
-	p.mu.Lock()
-	p.cache = make(map[string]string)
-	p.mu.Unlock()
+// ResolveKeyForRequest returns the real utoken sk- API key from the persisted session
+// for the given route, model, and 4K flag. It never falls back to /api/token/*.
+func (p *keyPool) ResolveKeyForRequest(_ context.Context, path, modelName string, is4K bool) (string, error) {
+	return p.resolveKey(path, modelName, is4K, false)
 }
 
-// ResolveKeyForRequest returns the real utoken sk- API key for the given route, model, and 4K flag.
-func (p *keyPool) ResolveKeyForRequest(ctx context.Context, path, modelName string, is4K bool) (string, error) {
+// ResolveKeyForProxy resolves the session key for transparent proxy requests.
+// Bodyless video requests (GET/HEAD/DELETE) without a model parameter are allowed
+// when VideoAPIKey is configured; explicit ?model= is still whitelist-checked.
+func (p *keyPool) ResolveKeyForProxy(_ context.Context, method, path, modelName string, is4K bool) (string, error) {
+	allowEmptyVideoModel := method == http.MethodGet || method == http.MethodHead || method == http.MethodDelete
+	return p.resolveKey(path, modelName, is4K, allowEmptyVideoModel)
+}
+
+func (p *keyPool) resolveKey(path, modelName string, is4K, allowEmptyVideoModel bool) (string, error) {
 	p.bridge.mu.RLock()
 	sess := p.bridge.session
 	p.bridge.mu.RUnlock()
 	if sess == nil {
-		return "", errors.New("not authenticated")
+		return "", errors.New("托管服务未登录，请重新登录后重试")
 	}
 
-	if isTextRoute(path) && sess.LanguageAPIKey != "" {
-		return sess.LanguageAPIKey, nil
-	}
-
-	keyType, videoModel, video4K, name := classifyKeySpec(path, modelName, is4K)
-	cacheKey := fmt.Sprintf("%s|%s|%v", keyType, videoModel, video4K)
-
-	p.mu.RLock()
-	if cached, ok := p.cache[cacheKey]; ok && cached != "" {
-		p.mu.RUnlock()
-		return cached, nil
-	}
-	p.mu.RUnlock()
-
-	val, err := p.bridge.sf.Do("key:"+cacheKey, func() (any, error) {
-		p.mu.RLock()
-		if cached, ok := p.cache[cacheKey]; ok && cached != "" {
-			p.mu.RUnlock()
-			return cached, nil
+	if isTextRoute(path) {
+		key := strings.TrimSpace(sess.LanguageAPIKey)
+		if key == "" {
+			return "", errors.New("当前账号未配置语言模型密钥，请退出重新登录或检查账号配置")
 		}
-		p.mu.RUnlock()
-
-		resolved, err := p.findOrCreateKey(ctx, name, keyType, videoModel, video4K, sess.Group)
-		if err != nil {
-			return "", err
-		}
-		p.mu.Lock()
-		p.cache[cacheKey] = resolved
-		p.mu.Unlock()
-		return resolved, nil
-	})
-	if err != nil {
-		return "", err
+		return key, nil
 	}
-	return val.(string), nil
+
+	if strings.HasPrefix(path, "/v1/images/") {
+		key := strings.TrimSpace(sess.ImageAPIKey)
+		if key == "" {
+			return "", errors.New("当前账号未配置图片密钥，请退出重新登录或检查账号图片密钥配置")
+		}
+		return key, nil
+	}
+
+	if isVideoRequestPath(path) {
+		key := strings.TrimSpace(sess.VideoAPIKey)
+		if key == "" {
+			return "", errors.New("当前账号未配置视频密钥，请退出重新登录或检查账号视频密钥配置")
+		}
+		reqModel := strings.TrimSpace(modelName)
+		if reqModel == "" {
+			if !allowEmptyVideoModel {
+				return "", errors.New("视频请求缺少模型参数，无法校验账号视频权限")
+			}
+		} else {
+			allowedModel := strings.TrimSpace(sess.VideoModel)
+			if allowedModel == "" {
+				return "", fmt.Errorf("当前账号未开通视频模型 %s，请检查账号配置", reqModel)
+			}
+			if !strings.EqualFold(reqModel, allowedModel) {
+				return "", fmt.Errorf("当前账号仅开通视频模型 %s，暂不支持 %s", allowedModel, reqModel)
+			}
+		}
+		if is4K && !sess.Video4K {
+			return "", errors.New("当前账号未开通 4K 视频权限，请切换为非 4K 分辨率")
+		}
+		return key, nil
+	}
+
+	key := strings.TrimSpace(sess.LanguageAPIKey)
+	if key == "" {
+		return "", errors.New("当前账号未配置通用密钥，请退出重新登录或检查账号配置")
+	}
+	return key, nil
 }
 
 func isTextRoute(path string) bool {
@@ -89,119 +98,4 @@ func isVideoRequestPath(path string) bool {
 		strings.HasPrefix(path, "/api/v1/services/aigc/video-generation/video-synthesis") ||
 		strings.HasPrefix(path, "/api/v1/tasks/") ||
 		strings.HasPrefix(path, "/api/v3/contents/generations/tasks")
-}
-
-func classifyKeySpec(path, modelName string, is4K bool) (keyType, videoModel string, video4K bool, name string) {
-	if strings.HasPrefix(path, "/v1/images/") {
-		return "image", "", false, "yuncanvas-auto-image"
-	}
-	if isVideoRequestPath(path) && modelName != "" {
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%v", modelName, is4K)))
-		return "video", modelName, is4K, "yuncanvas-auto-vid-" + hex.EncodeToString(sum[:6])
-	}
-	return "", "", false, "yuncanvas-auto-general"
-}
-
-func (p *keyPool) findOrCreateKey(ctx context.Context, name, keyType, videoModel string, video4K bool, group string) (string, error) {
-	id, err := p.findTokenIDByName(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	if id == 0 {
-		id, err = p.createToken(ctx, name, keyType, videoModel, video4K, group)
-		if err != nil {
-			return "", err
-		}
-	}
-	return p.fetchPlaintextKey(ctx, id)
-}
-
-func (p *keyPool) findTokenIDByName(ctx context.Context, name string) (int, error) {
-	resp, err := p.bridge.doUserAuthRequest(ctx, http.MethodGet, "/api/token/?p=1&page_size=100", "", nil)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("GET /api/token/ returned %d", resp.StatusCode)
-	}
-	var body struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Items []struct {
-				ID   int    `json:"id"`
-				Name string `json:"name"`
-			} `json:"items"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return 0, err
-	}
-	for _, item := range body.Data.Items {
-		if item.Name == name && item.ID > 0 {
-			return item.ID, nil
-		}
-	}
-	return 0, nil
-}
-
-func (p *keyPool) createToken(ctx context.Context, name, keyType, videoModel string, video4K bool, group string) (int, error) {
-	payload := map[string]any{
-		"name":            name,
-		"expired_time":    -1,
-		"unlimited_quota": true,
-		"group":           group,
-		"key_type":        keyType,
-	}
-	if keyType == "video" {
-		payload["video_model"] = videoModel
-		payload["video_4k"] = video4K
-	}
-	raw, _ := json.Marshal(payload)
-	resp, err := p.bridge.doUserAuthRequest(ctx, http.MethodPost, "/api/token/", "application/json", raw)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("POST /api/token/ returned %d", resp.StatusCode)
-	}
-	var body struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Data    struct {
-			ID int `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return 0, err
-	}
-	if !body.Success || body.Data.ID <= 0 {
-		return 0, fmt.Errorf("create token failed: %s", body.Message)
-	}
-	return body.Data.ID, nil
-}
-
-func (p *keyPool) fetchPlaintextKey(ctx context.Context, id int) (string, error) {
-	resp, err := p.bridge.doUserAuthRequest(ctx, http.MethodPost, fmt.Sprintf("/api/token/%d/key", id), "application/json", nil)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("POST /api/token/%d/key returned %d", id, resp.StatusCode)
-	}
-	var body struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Key string `json:"key"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return "", err
-	}
-	if !body.Success || body.Data.Key == "" {
-		return "", errors.New("empty plaintext key returned")
-	}
-	return body.Data.Key, nil
 }

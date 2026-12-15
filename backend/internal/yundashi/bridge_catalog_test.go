@@ -1,8 +1,12 @@
 package yundashi
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -160,5 +164,187 @@ func TestCapabilityOverrideCandidatesLayout(t *testing.T) {
 		if filepath.Base(p) != capabilityOverrideFileName {
 			t.Fatalf("候选路径文件名不对: %q", p)
 		}
+	}
+}
+
+func TestCatalogRefreshCanvasEndpointAndFallback(t *testing.T) {
+	t.Run("canvas endpoint succeeds", func(t *testing.T) {
+		var seenPath, seenQuery, seenAuth string
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo/canvas" {
+				seenPath = r.URL.Path
+				seenQuery = r.URL.RawQuery
+				seenAuth = r.Header.Get("Authorization")
+				_, _ = w.Write([]byte(`{"data":[{"id":"wan3.0-video","type":"video"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer utoken.Close()
+
+		b := newTestBridge(t, utoken.URL, &persistedSession{
+			DesktopToken:   "dt-test",
+			UserID:         1,
+			Username:       "test",
+			LanguageAPIKey: "sk-lang-test",
+		})
+		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
+		if err != nil {
+			t.Fatalf("refresh err = %v", err)
+		}
+		if seenPath != "/v1/modelsinfo/canvas" || seenQuery != "type=all" {
+			t.Fatalf("unexpected request: %s?%s", seenPath, seenQuery)
+		}
+		if seenAuth != "Bearer sk-lang-test" {
+			t.Fatalf("Authorization = %q, want Bearer sk-lang-test", seenAuth)
+		}
+		if !strings.Contains(string(res.raw), "wan3.0-video") {
+			t.Fatalf("expected wan3.0-video in catalog, got %s", string(res.raw))
+		}
+	})
+
+	t.Run("falls back to /v1/models on 404", func(t *testing.T) {
+		var hitCanvas, hitFallback bool
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo/canvas":
+				hitCanvas = true
+				w.WriteHeader(http.StatusNotFound)
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
+				hitFallback = true
+				_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedance-2.0","type":"video"}]}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer utoken.Close()
+
+		b := newTestBridge(t, utoken.URL, &persistedSession{
+			DesktopToken:   "dt-test",
+			UserID:         1,
+			Username:       "test",
+			LanguageAPIKey: "sk-lang-test",
+		})
+		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
+		if err != nil {
+			t.Fatalf("refresh err = %v", err)
+		}
+		if !hitCanvas || !hitFallback {
+			t.Fatalf("hitCanvas=%v hitFallback=%v, want both true", hitCanvas, hitFallback)
+		}
+		if !strings.Contains(string(res.raw), "doubao-seedance-2.0") {
+			t.Fatalf("expected doubao-seedance-2.0 in catalog, got %s", string(res.raw))
+		}
+	})
+}
+
+func TestCatalogRefreshMultiKeyIsolationMergeAndPartialMissing(t *testing.T) {
+	t.Run("merges language image and video keys without duplicates", func(t *testing.T) {
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo/canvas" {
+				switch r.Header.Get("Authorization") {
+				case "Bearer sk-lang":
+					_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o","type":"text"},{"id":"shared-model","type":"text"}]}`))
+				case "Bearer sk-img":
+					_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedream-4.0","type":"image"},{"id":"shared-model","type":"image"}]}`))
+				case "Bearer sk-vid":
+					_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedance-2.0","type":"video"}]}`))
+				default:
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer utoken.Close()
+
+		b := newTestBridge(t, utoken.URL, &persistedSession{
+			DesktopToken:   "dt-test",
+			LanguageAPIKey: "sk-lang",
+			ImageAPIKey:    "sk-img",
+			VideoAPIKey:    "sk-vid",
+		})
+		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
+		if err != nil {
+			t.Fatalf("refresh err = %v", err)
+		}
+		var parsed struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(res.raw, &parsed); err != nil {
+			t.Fatalf("unmarshal catalog: %v", err)
+		}
+		counts := make(map[string]int)
+		for _, item := range parsed.Data {
+			counts[item.ID]++
+		}
+		for _, wantID := range []string{"gpt-4o", "doubao-seedream-4.0", "doubao-seedance-2.0", "shared-model"} {
+			if counts[wantID] != 1 {
+				t.Fatalf("model %s count = %d, want 1 (all=%v)", wantID, counts[wantID], counts)
+			}
+		}
+	})
+
+	t.Run("missing image or video key still returns remaining models", func(t *testing.T) {
+		utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo/canvas" {
+				if r.Header.Get("Authorization") == "Bearer sk-lang-only" {
+					_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o","type":"text"}]}`))
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer utoken.Close()
+
+		b := newTestBridge(t, utoken.URL, &persistedSession{
+			DesktopToken:   "dt-test",
+			LanguageAPIKey: "sk-lang-only",
+		})
+		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
+		if err != nil {
+			t.Fatalf("refresh err = %v", err)
+		}
+		if !strings.Contains(string(res.raw), "gpt-4o") {
+			t.Fatalf("expected gpt-4o in catalog, got %s", string(res.raw))
+		}
+	})
+}
+
+func TestCatalogRefreshDoesNotFallbackOn500(t *testing.T) {
+	var hitCanvas, hitFallback bool
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/modelsinfo/canvas":
+			hitCanvas = true
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
+			hitFallback = true
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o","type":"text"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{
+		DesktopToken:   "dt-test",
+		LanguageAPIKey: "sk-lang-test",
+	})
+	_, err := (&catalogCache{bridge: b}).refresh(t.Context())
+	if err == nil {
+		t.Fatalf("expected error on 500 without fallback, got nil")
+	}
+	if !hitCanvas || hitFallback {
+		t.Fatalf("hitCanvas=%v hitFallback=%v, want hitCanvas=true hitFallback=false", hitCanvas, hitFallback)
 	}
 }
