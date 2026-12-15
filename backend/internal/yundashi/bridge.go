@@ -59,18 +59,56 @@ type Bridge struct {
 	sf      sfGroup
 }
 
+type DesktopVideoKey struct {
+	Model   string `json:"video_model"`
+	APIKey  string `json:"video_api_key"`
+	Video4K bool   `json:"video_4k,omitempty"`
+}
+
 type persistedSession struct {
-	DesktopToken   string `json:"desktop_token"`
-	LanguageAPIKey string `json:"language_api_key"`
-	ImageAPIKey    string `json:"image_api_key,omitempty"`
-	VideoAPIKey    string `json:"video_api_key,omitempty"`
-	VideoModel     string `json:"video_model,omitempty"`
-	Video4K        bool   `json:"video_4k,omitempty"`
-	BridgeAPIKey   string `json:"bridge_api_key"`
-	UserID         int    `json:"user_id"`
-	Username       string `json:"username"`
-	DisplayName    string `json:"display_name"`
-	Group          string `json:"group"`
+	DesktopToken   string            `json:"desktop_token"`
+	LanguageAPIKey string            `json:"language_api_key"`
+	ImageAPIKey    string            `json:"image_api_key,omitempty"`
+	VideoAPIKey    string            `json:"video_api_key,omitempty"`
+	VideoModel     string            `json:"video_model,omitempty"`
+	Video4K        bool              `json:"video_4k,omitempty"`
+	VideoKeys      []DesktopVideoKey `json:"video_api_keys,omitempty"`
+	BridgeAPIKey   string            `json:"bridge_api_key"`
+	UserID         int               `json:"user_id"`
+	Username       string            `json:"username"`
+	DisplayName    string            `json:"display_name"`
+	Group          string            `json:"group"`
+}
+
+func (s *persistedSession) effectiveVideoKeys() []DesktopVideoKey {
+	if s == nil {
+		return nil
+	}
+	if len(s.VideoKeys) > 0 {
+		out := make([]DesktopVideoKey, 0, len(s.VideoKeys))
+		for _, vk := range s.VideoKeys {
+			key := strings.TrimSpace(vk.APIKey)
+			if key == "" {
+				continue
+			}
+			out = append(out, DesktopVideoKey{
+				Model:   strings.TrimSpace(vk.Model),
+				APIKey:  key,
+				Video4K: vk.Video4K,
+			})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if key := strings.TrimSpace(s.VideoAPIKey); key != "" {
+		return []DesktopVideoKey{{
+			Model:   strings.TrimSpace(s.VideoModel),
+			APIKey:  key,
+			Video4K: s.Video4K,
+		}}
+	}
+	return nil
 }
 
 func listenBridgePort(dataDir string) (net.Listener, error) {

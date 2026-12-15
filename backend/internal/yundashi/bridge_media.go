@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -270,6 +271,16 @@ func (b *Bridge) handleMediaTaskSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (mediaResult, error) {
+	if strings.EqualFold(strings.TrimSpace(req.MediaType), "video") && isSeedanceVideoModel(req.Model) {
+		refs := make([]mediaSubmitReference, len(req.Input.References))
+		copy(refs, req.Input.References)
+		for i := range refs {
+			if uri := b.ResolveActiveArkAssetURI(req.Model, refs[i].URL); uri != "" {
+				refs[i].URL = uri
+			}
+		}
+		req.Input.References = refs
+	}
 	spec, validationErr := buildMediaUpstreamSpec(req)
 	if validationErr != nil {
 		return jsonMediaResult(http.StatusBadRequest, "invalid_request_parameters", "client", validationErr.Error()), nil
@@ -324,6 +335,7 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 	if resp.StatusCode >= 400 {
 		return b.mediaSubmitFailure(req, resp, respBytes), nil
 	}
+	b.clearMediaQueryOnlyFailure(req.TaskRef)
 
 	// Wrap synchronous/async upstream response into managed-media-v1 MediaTask envelope.
 	var parsed map[string]any
@@ -455,6 +467,14 @@ func (b *Bridge) mediaSubmitFailure(req mediaSubmitRequest, resp *http.Response,
 		b.rememberMediaSubmitUnconfirmed(req.TaskRef, req.MediaType, resp.StatusCode)
 		return mediaRetryableResult(http.StatusTooManyRequests, "rate_limited", "quota",
 			"上游限流，提交结果尚未确认", "上游限流，提交结果尚未确认，请勿立即重试以免重复生成")
+	case http.StatusNotFound:
+		userMessage := "当前模型或上游接口不可用，请检查模型名称与渠道配置"
+		if strings.TrimSpace(code) == "" || strings.EqualFold(strings.TrimSpace(code), "media_task_not_found") {
+			code = "upstream_model_or_endpoint_not_found"
+		}
+		b.clearMediaSubmitUnconfirmed(req.TaskRef)
+		b.storeMediaQueryOnlyFailure(req.TaskRef, mediaQueryTerminalFailedResult(req.TaskRef, req.MediaType, code, "upstream", userMessage))
+		return jsonMediaResult(http.StatusBadRequest, code, "upstream", userMessage)
 	}
 	if resp.StatusCode >= 500 && isUpstreamRequestValidationFailure(body) {
 		upstreamCode, upstreamMessage := extractUpstreamErrorFields(body)
@@ -732,6 +752,87 @@ func (b *Bridge) handleUnsupportedTool(w http.ResponseWriter, r *http.Request) {
 // completed 却没有结果地址）。连续达到阈值后收敛为「结论未知」：用
 // 200 + failed + media_result_unknown 让桌面端立刻结束 2.5s 轮询，同时保留
 // 「可能仍在生成」的语义，不诱导用户重新提交。
+type mediaQueryOnlyFailureEntry struct {
+	result    mediaResult
+	expiresAt time.Time
+}
+
+const mediaQueryOnlyFailureTTL = 30 * time.Minute
+
+var (
+	mediaQueryOnlyFailuresMu sync.Mutex
+	mediaQueryOnlyFailures   = make(map[*Bridge]map[string]mediaQueryOnlyFailureEntry)
+)
+
+func (b *Bridge) storeMediaQueryOnlyFailure(taskRef string, res mediaResult) {
+	if strings.TrimSpace(taskRef) == "" {
+		return
+	}
+	now := time.Now()
+	mediaQueryOnlyFailuresMu.Lock()
+	defer mediaQueryOnlyFailuresMu.Unlock()
+	m, ok := mediaQueryOnlyFailures[b]
+	if !ok {
+		m = make(map[string]mediaQueryOnlyFailureEntry)
+		mediaQueryOnlyFailures[b] = m
+	}
+	for k, v := range m {
+		if now.After(v.expiresAt) {
+			delete(m, k)
+		}
+	}
+	m[taskRef] = mediaQueryOnlyFailureEntry{
+		result:    res,
+		expiresAt: now.Add(mediaQueryOnlyFailureTTL),
+	}
+}
+
+func (b *Bridge) lookupMediaQueryOnlyFailure(taskRef string) (mediaResult, bool) {
+	now := time.Now()
+	mediaQueryOnlyFailuresMu.Lock()
+	defer mediaQueryOnlyFailuresMu.Unlock()
+	m := mediaQueryOnlyFailures[b]
+	if m == nil {
+		return mediaResult{}, false
+	}
+	entry, ok := m[taskRef]
+	if !ok {
+		return mediaResult{}, false
+	}
+	if now.After(entry.expiresAt) {
+		delete(m, taskRef)
+		return mediaResult{}, false
+	}
+	return entry.result, true
+}
+
+func (b *Bridge) clearMediaQueryOnlyFailure(taskRef string) {
+	mediaQueryOnlyFailuresMu.Lock()
+	defer mediaQueryOnlyFailuresMu.Unlock()
+	if m := mediaQueryOnlyFailures[b]; m != nil {
+		delete(m, taskRef)
+	}
+}
+
+func mediaQueryTerminalFailedResult(taskRef, mediaType, code, category, message string) mediaResult {
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = "video"
+	}
+	payload := map[string]any{
+		"task_ref":   taskRef,
+		"media_type": mediaType,
+		"status":     "failed",
+		"error": map[string]any{
+			"code":         code,
+			"category":     category,
+			"message":      message,
+			"user_message": message,
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	return mediaResult{StatusCode: http.StatusOK, Body: raw}
+}
+
 func (b *Bridge) mediaQueryFaultResult(taskRef, mediaType, code, message string) mediaResult {
 	if b.bumpMediaQueryFaults(taskRef) >= mediaQueryFaultThreshold {
 		b.clearMediaQueryFaults(taskRef)
@@ -766,7 +867,19 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	// 终态结果（同步生图 / 已完成的视频）直接复用，避免重复查询与重复计异常。
 	if cached, ok := b.lookupMediaResult(taskRef, true); ok {
+		if cached.StatusCode == http.StatusNotFound {
+			code, _, _ := parseUpstreamErrorEnvelope(cached.Body)
+			if strings.TrimSpace(code) == "" || strings.EqualFold(strings.TrimSpace(code), "media_task_not_found") {
+				code = "upstream_model_or_endpoint_not_found"
+			}
+			writeRawJSON(w, http.StatusOK, mediaQueryTerminalFailedResult(taskRef, strings.TrimSpace(r.URL.Query().Get("media_type")), code, "upstream", "当前模型或上游接口不可用，请检查模型名称与渠道配置").Body)
+			return
+		}
 		writeRawJSON(w, cached.StatusCode, cached.Body)
+		return
+	}
+	if failed, ok := b.lookupMediaQueryOnlyFailure(taskRef); ok {
+		writeRawJSON(w, failed.StatusCode, failed.Body)
 		return
 	}
 	binding, ok := b.lookupMediaTaskBinding(taskRef)

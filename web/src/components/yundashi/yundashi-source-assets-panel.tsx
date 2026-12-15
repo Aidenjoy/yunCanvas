@@ -3,6 +3,8 @@ import { CloudDownload, Search, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
+import { listYundashiArkAssets, syncYundashiArkAsset, type ArkVirtualAssetStatus } from "./ark-assets-api";
+import { YundashiArkAssetsPanel } from "./yundashi-ark-assets-panel";
 import { YundashiDirectorAssetsPanel } from "./yundashi-director-assets-panel";
 import {
     importYundashiSourceAssetToLocal,
@@ -14,7 +16,7 @@ import {
 export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => void }) {
     const { message } = App.useApp();
     const { connect } = useBeefTVConnection();
-    const [activeTab, setActiveTab] = useState<"source" | "director">("source");
+    const [activeTab, setActiveTab] = useState<"source" | "director" | "ark">("source");
     const [mediaType, setMediaType] = useState<string>("all");
     const [keyword, setKeyword] = useState("");
     const [items, setItems] = useState<YundashiSourceAssetItem[]>([]);
@@ -23,7 +25,24 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
     const [hasMore, setHasMore] = useState(false);
     const [nextStartIdx, setNextStartIdx] = useState(0);
     const [importingId, setImportingId] = useState<string | null>(null);
+    const [submittingIds, setSubmittingIds] = useState<Record<string, boolean>>({});
+    const [arkStatusByUrl, setArkStatusByUrl] = useState<Record<string, { status: ArkVirtualAssetStatus; error?: string }>>({});
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+    const loadArkStatuses = useCallback(async () => {
+        try {
+            const list = await listYundashiArkAssets(1, 100);
+            const next: Record<string, { status: ArkVirtualAssetStatus; error?: string }> = {};
+            for (const it of list) {
+                if (it.URL) {
+                    next[it.URL] = { status: it.Status, error: it.Error?.Message };
+                }
+            }
+            setArkStatusByUrl(next);
+        } catch {
+            // ignore when unauthenticated or transient error
+        }
+    }, []);
 
     const load = useCallback(async (startIdx: number, append: boolean) => {
         setLoading(true);
@@ -42,7 +61,8 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
 
     useEffect(() => {
         void load(0, false);
-    }, [load]);
+        void loadArkStatuses();
+    }, [load, loadArkStatuses]);
 
     const handleImport = async (item: YundashiSourceAssetItem) => {
         setImportingId(item.id);
@@ -57,6 +77,38 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         }
     };
 
+    const handleSyncToArk = async (item: YundashiSourceAssetItem, forceRetry = false) => {
+        if (!item.sourceUrl || submittingIds[item.id]) return;
+        setSubmittingIds((prev) => ({ ...prev, [item.id]: true }));
+        try {
+            const rec = await syncYundashiArkAsset({
+                url: item.sourceUrl,
+                name: item.name,
+                assetType: "Image",
+                ...(forceRetry ? { forceRetry: true } : {}),
+            });
+            setArkStatusByUrl((prev) => ({
+                ...prev,
+                [item.sourceUrl]: { status: rec.status, error: rec.error },
+            }));
+            if (rec.status === "Active") {
+                message.success("已通过方舟审核，Seedance 生视频时将自动复用");
+            } else if (rec.status === "Failed") {
+                message.error(`方舟审核提交失败：${rec.error || "审核未通过"}`);
+            } else {
+                message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
+            }
+        } catch (err) {
+            message.error(`方舟审核提交失败：${err instanceof Error ? err.message : "未知错误"}`);
+        } finally {
+            setSubmittingIds((prev) => {
+                const next = { ...prev };
+                delete next[item.id];
+                return next;
+            });
+        }
+    };
+
     const handleUpload = async (file: File) => {
         try {
             const mt = file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "image";
@@ -68,17 +120,33 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         }
     };
 
+    const tabHeader = (
+        <div>
+            <Segmented
+                value={activeTab}
+                onChange={(val) => setActiveTab(val as "source" | "director" | "ark")}
+                options={[
+                    { label: "云端源素材", value: "source" },
+                    { label: "云导演实体库", value: "director" },
+                    { label: "方舟素材库", value: "ark" },
+                ]}
+            />
+        </div>
+    );
+
+    if (activeTab === "ark") {
+        return (
+            <div className="flex flex-col gap-4 pt-2">
+                {tabHeader}
+                <YundashiArkAssetsPanel />
+            </div>
+        );
+    }
+
     if (activeTab === "director") {
         return (
-            <div className="space-y-4">
-                <Segmented
-                    value={activeTab}
-                    onChange={(val) => setActiveTab(val as "source" | "director")}
-                    options={[
-                        { label: "云端源素材", value: "source" },
-                        { label: "云导演实体库", value: "director" },
-                    ]}
-                />
+            <div className="flex flex-col gap-4 pt-2">
+                {tabHeader}
                 <YundashiDirectorAssetsPanel onImported={onImported} />
             </div>
         );
@@ -86,15 +154,8 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
 
     if (!authenticated) {
         return (
-            <div className="space-y-4">
-                <Segmented
-                    value={activeTab}
-                    onChange={(val) => setActiveTab(val as "source" | "director")}
-                    options={[
-                        { label: "云端源素材", value: "source" },
-                        { label: "云导演实体库", value: "director" },
-                    ]}
-                />
+            <div className="flex flex-col gap-4 pt-2">
+                {tabHeader}
                 <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
                     <Empty description="登录后即可查看并导入云端源素材库" />
                     <Button type="primary" onClick={() => void connect()}>立即登录</Button>
@@ -104,15 +165,8 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
     }
 
     return (
-        <div className="space-y-4">
-            <Segmented
-                value={activeTab}
-                onChange={(val) => setActiveTab(val as "source" | "director")}
-                options={[
-                    { label: "云端源素材", value: "source" },
-                    { label: "云导演实体库", value: "director" },
-                ]}
-            />
+        <div className="flex flex-col gap-4 pt-2">
+            {tabHeader}
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <Segmented
                     value={mediaType}
@@ -169,15 +223,43 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                             </div>
                             <div className="flex items-center justify-between gap-2 p-2">
                                 <span className="truncate text-xs font-medium" title={item.name}>{item.name}</span>
-                                <Button
-                                    size="small"
-                                    type="link"
-                                    icon={<CloudDownload className="size-3.5" />}
-                                    loading={importingId === item.id}
-                                    onClick={() => void handleImport(item)}
-                                >
-                                    导入
-                                </Button>
+                                <div className="flex shrink-0 items-center gap-1">
+                                    {item.mediaType === "image" && item.sourceUrl ? (() => {
+                                        const arkInfo = arkStatusByUrl[item.sourceUrl];
+                                        const isSubmitting = Boolean(submittingIds[item.id]);
+                                        const isDone = arkInfo?.status === "Active" || arkInfo?.status === "Processing";
+                                        const isFailed = arkInfo?.status === "Failed";
+                                        const label = isSubmitting
+                                            ? "提交中..."
+                                            : arkInfo?.status === "Active"
+                                                ? "已通过"
+                                                : arkInfo?.status === "Processing"
+                                                    ? "审核中"
+                                                    : isFailed
+                                                        ? "重新审核"
+                                                        : "方舟审核";
+                                        return (
+                                            <Button
+                                                size="small"
+                                                type="link"
+                                                loading={isSubmitting}
+                                                disabled={isSubmitting || isDone}
+                                                onClick={() => void handleSyncToArk(item, isFailed)}
+                                            >
+                                                {label}
+                                            </Button>
+                                        );
+                                    })() : null}
+                                    <Button
+                                        size="small"
+                                        type="link"
+                                        icon={<CloudDownload className="size-3.5" />}
+                                        loading={importingId === item.id}
+                                        onClick={() => void handleImport(item)}
+                                    >
+                                        导入
+                                    </Button>
+                                </div>
                             </div>
                         </div>
                     ))}

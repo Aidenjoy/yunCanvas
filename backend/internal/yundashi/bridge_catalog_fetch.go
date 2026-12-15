@@ -41,17 +41,25 @@ func (c *catalogCache) fetchCatalogModels(ctx context.Context, sess *persistedSe
 		return body.Data, resp.StatusCode, nil
 	}
 
-	keys := make([]string, 0, 3)
-	seenKey := make(map[string]struct{}, 3)
+	keys := make([]string, 0, 6)
+	seenKey := make(map[string]struct{}, 6)
+	appendKey := func(raw string) {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			return
+		}
+		if _, ok := seenKey[k]; ok {
+			return
+		}
+		seenKey[k] = struct{}{}
+		keys = append(keys, k)
+	}
 	if sess != nil {
-		for _, k := range []string{sess.LanguageAPIKey, sess.ImageAPIKey, sess.VideoAPIKey} {
-			k = strings.TrimSpace(k)
-			if k != "" {
-				if _, ok := seenKey[k]; !ok {
-					seenKey[k] = struct{}{}
-					keys = append(keys, k)
-				}
-			}
+		appendKey(sess.LanguageAPIKey)
+		appendKey(sess.ImageAPIKey)
+		appendKey(sess.VideoAPIKey)
+		for _, vk := range sess.effectiveVideoKeys() {
+			appendKey(vk.APIKey)
 		}
 	}
 	if len(keys) == 0 {
