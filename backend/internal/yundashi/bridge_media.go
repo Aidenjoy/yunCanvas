@@ -283,7 +283,11 @@ func mediaSubmitBridgeFailureResult(req mediaSubmitRequest, err error) mediaResu
 }
 
 func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (mediaResult, error) {
-	targetPath, upstreamBody, is4K := buildMediaUpstreamBody(req)
+	spec, validationErr := buildMediaUpstreamSpec(req)
+	if validationErr != nil {
+		return jsonMediaResult(http.StatusBadRequest, "invalid_request_parameters", "client", validationErr.Error()), nil
+	}
+	targetPath, upstreamBody, is4K := spec.TargetPath, spec.Body, spec.Is4K
 	if targetPath == "" {
 		// 目录已不再声明 audio，这里只做兜底提示，不再把音频塞进图片接口。
 		return mediaResult{}, errUnsupportedMediaType
@@ -298,6 +302,9 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		return mediaResult{}, err
 	}
 	upReq.Header.Set("Content-Type", "application/json")
+	for k, v := range spec.ExtraHeaders {
+		upReq.Header.Set(k, v)
+	}
 	// 把 task_ref 作为幂等键透传：utoken 侧按它识别「同一次提交的重发」，避免
 	// 桥在断连后重投时被上游当成两次独立请求重复生成。注意 utoken 的幂等中间件
 	// 只接受 UUID，这里要求桌面端生成的 task_ref 保持 UUID 形态。
@@ -343,12 +350,16 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		upstreamID = strings.TrimSpace(id)
 	} else if id, _ := parsed["task_id"].(string); strings.TrimSpace(id) != "" {
 		upstreamID = strings.TrimSpace(id)
+	} else if output, ok := parsed["output"].(map[string]any); ok {
+		if id, _ := output["task_id"].(string); strings.TrimSpace(id) != "" {
+			upstreamID = strings.TrimSpace(id)
+		}
 	}
 	taskID := upstreamID
 	if taskID == "" {
 		taskID = req.TaskRef
 	}
-	rawStatus, _ := parsed["status"].(string)
+	rawStatus := extractVideoStatus(parsed)
 	status := normalizeMediaTaskStatus(rawStatus, req.MediaType)
 
 	if req.MediaType == "image" {
@@ -394,6 +405,7 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 			TaskRef:        req.TaskRef,
 			UpstreamTaskID: upstreamID,
 			MediaType:      req.MediaType,
+			QueryPrefix:    spec.QueryPrefix,
 			Model:          req.Model,
 			Resolution:     bindingResolution,
 		}
@@ -466,7 +478,8 @@ func (b *Bridge) mediaSubmitFailure(req mediaSubmitRequest, resp *http.Response,
 	// 504/502 这类网关错误不是「拒单」：上游可能已经受理，只是响应没回来。
 	// 单独记未确认，查询时收敛为 submission_unknown，绝不写进 4xx 拒单缓存。
 	if resp.StatusCode >= 500 {
-		b.rememberMediaSubmitUnconfirmed(req.TaskRef, req.MediaType, resp.StatusCode)
+		upstreamCode, upstreamMessage := extractUpstreamErrorFields(body)
+		b.rememberMediaSubmitUnconfirmedWithError(req.TaskRef, req.MediaType, resp.StatusCode, upstreamCode, upstreamMessage)
 	}
 	if len(body) == 0 {
 		code, message = mediaStatusMessage(resp.StatusCode)
@@ -560,6 +573,11 @@ func isUpstreamRequestValidationFailure(body []byte) bool {
 		"duration must be",
 		"invalid_",
 		"model_not_found",
+		"get_channel_failed",
+		"invalid_api_key",
+		"permission_denied",
+		"channel_not_found",
+		"model_not_allowed",
 		"无可用渠道",
 		"no available channel",
 	} {
@@ -597,6 +615,11 @@ func friendlyMediaErrorMessage(code, message string) string {
 		strings.Contains(combined, "canceled") ||
 		strings.Contains(combined, "expired"):
 		return "任务已取消或已过期，请重新生成"
+	case strings.Contains(combined, "get_channel_failed") ||
+		strings.Contains(combined, "channel_not_found") ||
+		strings.Contains(combined, "无可用渠道") ||
+		strings.Contains(combined, "no available channel"):
+		return "当前模型暂无可用上游渠道，请稍后重试或联系管理员"
 	case strings.Contains(combined, "invalid_") ||
 		strings.Contains(combined, "duration must be") ||
 		strings.Contains(combined, "convert_to_") ||
@@ -778,15 +801,23 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 		mediaType = "video"
 	}
 
+	model, is4K := binding.queryKeySpec()
+	if model == "" {
+		model = strings.TrimSpace(r.URL.Query().Get("model"))
+	}
 	prefix := strings.TrimSpace(binding.QueryPrefix)
 	if prefix == "" {
-		if strings.HasPrefix(binding.UpstreamTaskID, "cgt-") {
-			prefix = "/v1/video/generations/"
-		} else {
+		switch {
+		case isWanVideoModel(model):
+			prefix = "/api/v1/tasks/"
+		case isSeedanceVideoModel(model):
+			prefix = "/api/v3/contents/generations/tasks/"
+		case strings.HasPrefix(binding.UpstreamTaskID, "cgt-"):
+			prefix = "/api/v3/contents/generations/tasks/"
+		default:
 			prefix = "/v1/videos/"
 		}
 	}
-	model, is4K := binding.queryKeySpec()
 	statusCode, respHeader, respBytes, err := b.doVideoQuery(r, prefix, binding.UpstreamTaskID, model, is4K)
 	if err != nil {
 		res := b.mediaQueryFaultResult(taskRef, mediaType, "upstream_query_unavailable", "查询上游任务状态失败：连接超时或中断")
@@ -884,6 +915,9 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	if meta, ok := parsed["metadata"].(map[string]any); ok {
 		out["metadata"] = meta
 	}
+	if usage, ok := parsed["usage"]; ok && usage != nil {
+		out["usage"] = usage
+	}
 	if videoURL := extractVideoURL(parsed); videoURL != "" && status == "completed" {
 		out["usage_state"] = "completed"
 		out["outputs"] = []map[string]any{
@@ -912,12 +946,19 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 			"task_id":      binding.UpstreamTaskID,
 		}
 	} else if status == "failed" {
+		code, msg := extractVideoFailureDetails(parsed)
+		if code == "" {
+			code = "media_task_failed"
+		}
+		if msg == "" {
+			msg = "视频生成失败"
+		}
 		out["usage_state"] = "failed"
 		out["error"] = map[string]any{
-			"code":         "media_task_failed",
+			"code":         code,
 			"category":     "upstream",
-			"message":      "视频生成失败",
-			"user_message": friendlyMediaErrorMessage(rawStatus, ""),
+			"message":      msg,
+			"user_message": friendlyMediaErrorMessage(code, msg),
 			"task_id":      binding.UpstreamTaskID,
 		}
 	}

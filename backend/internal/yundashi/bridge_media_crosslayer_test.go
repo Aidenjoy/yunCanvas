@@ -34,9 +34,9 @@ func TestBridgeFailedVideoUserMessageAndRecoveryStopCrossLayer(t *testing.T) {
 			_, _ = w.Write([]byte(`{"success":true,"data":{"id":7}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/token/7/key":
 			_, _ = w.Write([]byte(`{"success":true,"data":{"key":"sk-test"}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/contents/generations/tasks":
 			_, _ = w.Write([]byte(`{"id":"cgt-audit-fail-1","status":"queued"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/video/generations/cgt-audit-fail-1":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/contents/generations/tasks/cgt-audit-fail-1":
 			_, _ = w.Write([]byte(`{"id":"cgt-audit-fail-1","status":"failed","error":{"code":"DataInspectionFailed","message":"Green net check rejected"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)

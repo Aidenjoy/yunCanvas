@@ -43,11 +43,11 @@ func normalizeMediaTaskStatus(raw, mediaType string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "completed", "succeeded", "success":
 		return "completed"
-	case "failed", "canceled", "cancelled", "expired", "error":
+	case "failed", "canceled", "cancelled", "expired", "error", "unknown":
 		return "failed"
 	case "in_progress", "running", "processing":
 		return "in_progress"
-	case "queued", "submitted", "pending", "unknown":
+	case "queued", "submitted", "pending":
 		return "queued"
 	case "":
 		if mediaType == "video" {
@@ -153,6 +153,10 @@ func (b *Bridge) lookupMediaResult(taskRef string, queryOnly bool) (mediaResult,
 // task_ref 查询时才收敛成「结果未确认」，避免 404 无限轮询与自动重新提交。
 func (b *Bridge) rememberMediaSubmitUnconfirmed(taskRef, mediaType string, status int) {
 	b.storeMediaSubmitUnconfirmed(taskRef, mediaSubmitUnconfirmedResult(taskRef, mediaType, status))
+}
+
+func (b *Bridge) rememberMediaSubmitUnconfirmedWithError(taskRef, mediaType string, status int, providerCode, reason string) {
+	b.storeMediaSubmitUnconfirmed(taskRef, mediaSubmitUnconfirmedWithErrorResult(taskRef, mediaType, status, providerCode, reason))
 }
 
 // rememberMediaSubmitUnconfirmedDetail 记录一类更具体的「未确认」原因（例如上游 2xx
@@ -337,6 +341,10 @@ func (b *Bridge) writeMediaSubmitUnconfirmedLocked() error {
 // 错误码用 media_result_unknown（beeftv.MediaTaskError.Pending 认可），桌面端会把它
 // 落成 submission_unknown：既不自动重提，也不把「可能仍在处理」写成确定失败。
 func mediaSubmitUnconfirmedResult(taskRef, mediaType string, status int) mediaResult {
+	return mediaSubmitUnconfirmedWithErrorResult(taskRef, mediaType, status, "", "")
+}
+
+func mediaSubmitUnconfirmedWithErrorResult(taskRef, mediaType string, status int, providerCode, reason string) mediaResult {
 	detail := "提交请求超时或连接中断"
 	switch {
 	case status == http.StatusGatewayTimeout:
@@ -344,11 +352,33 @@ func mediaSubmitUnconfirmedResult(taskRef, mediaType string, status int) mediaRe
 	case status > 0:
 		detail = fmt.Sprintf("提交请求未获上游确认（HTTP %d）", status)
 	}
+	providerCode = strings.TrimSpace(providerCode)
+	reason = strings.TrimSpace(reason)
+	if len(reason) > 120 {
+		reason = reason[:120]
+	}
+	if reason != "" {
+		detail = fmt.Sprintf("%s：%s", detail, reason)
+	}
 	userMessage := detail + "，上游可能仍在处理。请先核对任务记录，确认未生成后再重试，避免重复扣费"
 	if strings.TrimSpace(mediaType) == "" {
 		mediaType = "video"
 	}
-	return mediaUnknownResult(taskRef, mediaType, detail, userMessage)
+	payload := map[string]any{
+		"task_ref":   taskRef,
+		"media_type": mediaType,
+		"status":     "failed",
+		"error": map[string]any{
+			"code":         "media_result_unknown",
+			"category":     "upstream",
+			"message":      detail,
+			"user_message": userMessage,
+		},
+	}
+	if providerCode != "" {
+		payload["error"].(map[string]any)["provider_code"] = providerCode
+	}
+	return mediaOKResult(payload)
 }
 
 func mediaSubmitUnconfirmedDetailResult(taskRef, mediaType, detail string) mediaResult {
@@ -534,4 +564,17 @@ func parseUpstreamErrorEnvelope(body []byte) (string, string, bool) {
 		return strings.TrimSpace(code), strings.TrimSpace(message), true
 	}
 	return "", "", false
+}
+
+func extractVideoFailureDetails(parsed map[string]any) (string, string) {
+	if output, ok := parsed["output"].(map[string]any); ok {
+		code, _ := output["code"].(string)
+		msg, _ := output["message"].(string)
+		if strings.TrimSpace(code) != "" || strings.TrimSpace(msg) != "" {
+			return strings.TrimSpace(code), strings.TrimSpace(msg)
+		}
+	}
+	code, _ := parsed["code"].(string)
+	msg, _ := parsed["message"].(string)
+	return strings.TrimSpace(code), strings.TrimSpace(msg)
 }

@@ -27,7 +27,7 @@ func TestMediaSubmit504QueryConvergesToSubmissionUnknown(t *testing.T) {
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
 
-	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-504","media_type":"video","model":"wan3.0-video","input":{"prompt":"test"}}`))
+	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-504","media_type":"video","model":"kling-v2","input":{"prompt":"test"}}`))
 	subReq.Header.Set("Content-Type", "application/json")
 	subRec := httptest.NewRecorder()
 	b.handleMediaTaskSubmit(subRec, subReq)
@@ -89,7 +89,7 @@ func TestMediaSubmit4xxRejectionCacheReplaysOriginalError(t *testing.T) {
 	defer utoken.Close()
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
-	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-400","media_type":"video","model":"wan3.0-video","input":{"prompt":"test"},"options":{"seconds":1}}`))
+	subReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-400","media_type":"video","model":"kling-v2","input":{"prompt":"test"},"options":{"seconds":1}}`))
 	subReq.Header.Set("Content-Type", "application/json")
 	subRec := httptest.NewRecorder()
 	b.handleMediaTaskSubmit(subRec, subReq)
