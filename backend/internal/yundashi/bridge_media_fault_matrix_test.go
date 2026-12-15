@@ -256,8 +256,8 @@ func TestMediaSubmitAuthRejectionNotCachedAndResubmits(t *testing.T) {
 }
 
 // 本地 Key 解析失败时绝不能发一个没有 Authorization 的提交：既会白跑一次上游，
-// 也可能被上游当成匿名请求。这里断言返回 503 local_key_unavailable 且上游零调用。
-func TestMediaSubmitKeyUnavailableReturns503WithoutUpstreamCall(t *testing.T) {
+// 也可能被上游当成匿名请求。这里断言返回 400 local_key_unavailable 且上游零调用。
+func TestMediaSubmitKeyUnavailableReturns400WithoutUpstreamCall(t *testing.T) {
 	var (
 		tokenCalls atomic.Int32
 		videoCalls atomic.Int32
@@ -281,8 +281,8 @@ func TestMediaSubmitKeyUnavailableReturns503WithoutUpstreamCall(t *testing.T) {
 	b.keys = newKeyPool(b)
 
 	rec := submitMediaTaskReq(t, b, "ref-key-down")
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("submit status = %d, want 503, body = %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("submit status = %d, want 400, body = %s", rec.Code, rec.Body.String())
 	}
 	var resp struct {
 		Error struct {
@@ -297,11 +297,11 @@ func TestMediaSubmitKeyUnavailableReturns503WithoutUpstreamCall(t *testing.T) {
 	if resp.Error.Code != "local_key_unavailable" || resp.Error.Category != "auth" {
 		t.Fatalf("unexpected error envelope: %+v", resp.Error)
 	}
-	if !strings.Contains(resp.Error.UserMessage, "登录状态") {
-		t.Fatalf("user_message 应说明托管登录状态, got %q", resp.Error.UserMessage)
+	if !strings.Contains(resp.Error.UserMessage, "视频密钥") {
+		t.Fatalf("user_message 应说明缺少视频密钥, got %q", resp.Error.UserMessage)
 	}
-	if tokenCalls.Load() == 0 {
-		t.Fatal("应该先尝试解析 Key（说明走到了 Key 解析分支）")
+	if tokenCalls.Load() != 0 {
+		t.Fatalf("不应再调用 /api/token/*, got %d", tokenCalls.Load())
 	}
 	if videoCalls.Load() != 0 {
 		t.Fatalf("上游提交调用 = %d, want 0", videoCalls.Load())

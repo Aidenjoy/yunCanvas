@@ -157,6 +157,23 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 		if status == 0 {
 			status = http.StatusBadGateway
 		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			log.Printf("[yundashi] upload auth failed: path=/pg/files/upload status=%d", status)
+			code := "upstream_unauthorized"
+			if status == http.StatusForbidden {
+				code = "upstream_forbidden"
+			}
+			msg := "托管服务登录状态已失效，请重新登录后再上传参考素材"
+			writeJSON(w, status, map[string]any{
+				"error": map[string]any{
+					"code":         code,
+					"category":     "auth",
+					"message":      msg,
+					"user_message": msg,
+				},
+			})
+			return
+		}
 		// 上游状态码非 200：透传真实状态，并在文案里带上尝试次数与耗时，
 		// 便于直接区分「网关 502」和「上游拒单」两类失败。
 		writeJSON(w, status, uploadStorageFailure(fmt.Sprintf(

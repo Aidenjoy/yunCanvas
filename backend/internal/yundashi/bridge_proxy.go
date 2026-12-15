@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -12,9 +13,10 @@ import (
 
 func (b *Bridge) handleProxy(w http.ResponseWriter, r *http.Request) {
 	modelName, is4K := peekModelAnd4K(r)
-	skKey, err := b.keys.ResolveKeyForRequest(r.Context(), r.URL.Path, modelName, is4K)
+	skKey, err := b.keys.ResolveKeyForProxy(r.Context(), r.Method, r.URL.Path, modelName, is4K)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		log.Printf("[yundashi] proxy key unavailable: path=%s model=%s err=%v", r.URL.Path, modelName, err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -37,23 +39,24 @@ func (b *Bridge) handleProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func peekModelAnd4K(r *http.Request) (string, bool) {
-	if r.Body == nil || r.Method == http.MethodGet || r.Method == http.MethodHead {
+	if r.Body == nil || r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodDelete {
+		if r.URL != nil {
+			return strings.TrimSpace(r.URL.Query().Get("model")), false
+		}
 		return "", false
 	}
-	const maxPeek = 64 << 10
-	head := make([]byte, maxPeek)
-	n, err := io.ReadFull(r.Body, head)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	const maxPeek = 16 << 20
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPeek))
+	if err != nil {
 		return "", false
 	}
-	head = head[:n]
-	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), r.Body))
 
 	var body struct {
 		Model      string `json:"model"`
 		Resolution string `json:"resolution"`
 	}
-	if json.Unmarshal(head, &body) != nil {
+	if json.Unmarshal(raw, &body) != nil {
 		return "", false
 	}
 	return strings.TrimSpace(body.Model), strings.EqualFold(strings.TrimSpace(body.Resolution), "4k")
