@@ -10,8 +10,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +29,7 @@ const (
 var (
 	errArkUnauthenticated = errors.New("unauthenticated")
 	errArkBadRequest      = errors.New("bad request")
+	errArkNotFound        = errors.New("ark asset not found")
 )
 
 type arkVirtualAssetRecord struct {
@@ -63,108 +62,6 @@ type arkSyncInFlight struct {
 	done chan struct{}
 	rec  *arkVirtualAssetRecord
 	err  error
-}
-
-const maxArkSHACacheEntries = 512
-
-type arkVirtualAssetStore struct {
-	mu             sync.Mutex
-	loaded         bool
-	records        map[string]arkVirtualAssetRecord
-	inFlight       map[string]*arkSyncInFlight
-	sourceAssetSHA map[string]string
-	uploadURLSHA   map[string]string
-	lastRefreshAt  map[string]time.Time
-}
-
-var (
-	arkVirtualStoresMu sync.Mutex
-	arkVirtualStores   = make(map[*Bridge]*arkVirtualAssetStore)
-)
-
-func (b *Bridge) arkStore() *arkVirtualAssetStore {
-	arkVirtualStoresMu.Lock()
-	defer arkVirtualStoresMu.Unlock()
-	st, ok := arkVirtualStores[b]
-	if !ok {
-		st = &arkVirtualAssetStore{
-			records:        make(map[string]arkVirtualAssetRecord),
-			inFlight:       make(map[string]*arkSyncInFlight),
-			sourceAssetSHA: make(map[string]string),
-			uploadURLSHA:   make(map[string]string),
-			lastRefreshAt:  make(map[string]time.Time),
-		}
-		arkVirtualStores[b] = st
-	}
-	return st
-}
-
-func arkUserScopedKey(userID int, key string) string {
-	return strconv.Itoa(userID) + ":" + key
-}
-
-func (b *Bridge) rememberSourceAssetSHA256(sourceAssetID, sha string) {
-	userID := b.currentUserID()
-	id := strings.TrimSpace(sourceAssetID)
-	s := strings.ToLower(strings.TrimSpace(sha))
-	if userID == 0 || id == "" || s == "" {
-		return
-	}
-	st := b.arkStore()
-	st.mu.Lock()
-	if st.sourceAssetSHA == nil {
-		st.sourceAssetSHA = make(map[string]string)
-	}
-	if len(st.sourceAssetSHA) >= maxArkSHACacheEntries {
-		clear(st.sourceAssetSHA)
-	}
-	st.sourceAssetSHA[arkUserScopedKey(userID, id)] = s
-	st.mu.Unlock()
-}
-
-func (b *Bridge) lookupSourceAssetSHA256(sourceAssetID string) string {
-	userID := b.currentUserID()
-	id := strings.TrimSpace(sourceAssetID)
-	if userID == 0 || id == "" {
-		return ""
-	}
-	st := b.arkStore()
-	st.mu.Lock()
-	s := st.sourceAssetSHA[arkUserScopedKey(userID, id)]
-	st.mu.Unlock()
-	return s
-}
-
-func (b *Bridge) rememberUploadURLSHA256(contentURL, sha string) {
-	userID := b.currentUserID()
-	norm := normalizeArkSourceURL(contentURL)
-	s := strings.ToLower(strings.TrimSpace(sha))
-	if userID == 0 || norm == "" || s == "" {
-		return
-	}
-	st := b.arkStore()
-	st.mu.Lock()
-	if st.uploadURLSHA == nil {
-		st.uploadURLSHA = make(map[string]string)
-	}
-	if len(st.uploadURLSHA) >= maxArkSHACacheEntries {
-		clear(st.uploadURLSHA)
-	}
-	st.uploadURLSHA[arkUserScopedKey(userID, norm)] = s
-	st.mu.Unlock()
-}
-
-func (b *Bridge) lookupUploadURLSHA256(rawURL string) string {
-	userID := b.currentUserID()
-	norm := normalizeArkSourceURL(rawURL)
-	if userID == 0 || norm == "" {
-		return ""
-	}
-	st := b.arkStore()
-	st.mu.Lock()
-	s := st.uploadURLSHA[arkUserScopedKey(userID, norm)]
-	st.mu.Unlock()
-	return s
 }
 
 func (b *Bridge) currentUserID() int {
@@ -233,73 +130,6 @@ func normalizeArkAssetStatus(raw string) string {
 		return "Processing"
 	default:
 		return "Processing"
-	}
-}
-
-func (b *Bridge) arkVirtualAssetsPath() string {
-	if strings.TrimSpace(b.dataDir) == "" {
-		return ""
-	}
-	return filepath.Join(b.dataDir, arkVirtualAssetsFileName)
-}
-
-func (b *Bridge) ensureArkStoreLoadedLocked(st *arkVirtualAssetStore) {
-	if st.loaded {
-		return
-	}
-	st.loaded = true
-	p := b.arkVirtualAssetsPath()
-	if p == "" {
-		return
-	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return
-	}
-	var list []arkVirtualAssetRecord
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return
-	}
-	for _, rec := range list {
-		if rec.Key == "" {
-			continue
-		}
-		st.records[arkRecordMapKey(rec.UserID, rec.Model, rec.Key)] = rec
-	}
-}
-
-func (b *Bridge) persistArkStoreLocked(st *arkVirtualAssetStore) error {
-	p := b.arkVirtualAssetsPath()
-	if p == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	list := make([]arkVirtualAssetRecord, 0, len(st.records))
-	for _, rec := range st.records {
-		list = append(list, rec)
-	}
-	raw, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
-}
-
-func (b *Bridge) upsertArkRecord(rec arkVirtualAssetRecord) {
-	st := b.arkStore()
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	b.ensureArkStoreLoadedLocked(st)
-	rec.UpdatedAt = time.Now().Unix()
-	st.records[arkRecordMapKey(rec.UserID, rec.Model, rec.Key)] = rec
-	if err := b.persistArkStoreLocked(st); err != nil {
-		log.Printf("[yundashi] persist ark virtual assets failed: %v", err)
 	}
 }
 
@@ -377,15 +207,25 @@ func (b *Bridge) doArkVideoKeyJSON(ctx context.Context, method, path, apiKey str
 	if resp.StatusCode == http.StatusUnauthorized {
 		return resp.StatusCode, parsed, errArkUnauthenticated
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return resp.StatusCode, parsed, errors.New("提交审核过于频繁，请稍后再试")
+	}
 	if codeVal, hasCode := parsed["code"].(float64); hasCode && codeVal != 0 {
 		msg := arkStringField(parsed, "message", "msg")
 		if msg == "" {
 			msg = fmt.Sprintf("方舟素材库请求失败（code=%d）", int(codeVal))
 		}
+		if strings.Contains(msg, "QuotaWriteQPMExceeded") {
+			return resp.StatusCode, parsed, errors.New("提交审核过于频繁，请稍后再试")
+		}
+		if resp.StatusCode == http.StatusNotFound || strings.Contains(strings.ToLower(msg), "not found") || strings.Contains(msg, "不存在") {
+			return resp.StatusCode, parsed, fmt.Errorf("%w: %s", errArkNotFound, msg)
+		}
 		return resp.StatusCode, parsed, errors.New(msg)
 	}
 	if resp.StatusCode >= 400 {
 		msg := ""
+		errCode := ""
 		if parsed != nil {
 			if m, ok := parsed["message"].(string); ok && strings.TrimSpace(m) != "" {
 				msg = strings.TrimSpace(m)
@@ -393,7 +233,26 @@ func (b *Bridge) doArkVideoKeyJSON(ctx context.Context, method, path, apiKey str
 				if m, ok := errObj["message"].(string); ok && strings.TrimSpace(m) != "" {
 					msg = strings.TrimSpace(m)
 				}
+				if c, ok := errObj["code"].(string); ok {
+					errCode = strings.TrimSpace(c)
+				}
+			} else if errObj, ok := parsed["Error"].(map[string]any); ok {
+				if m, ok := errObj["Message"].(string); ok && strings.TrimSpace(m) != "" {
+					msg = strings.TrimSpace(m)
+				}
+				if c, ok := errObj["Code"].(string); ok {
+					errCode = strings.TrimSpace(c)
+				}
 			}
+		}
+		if strings.Contains(errCode, "QuotaWriteQPMExceeded") || strings.Contains(msg, "QuotaWriteQPMExceeded") {
+			return resp.StatusCode, parsed, errors.New("提交审核过于频繁，请稍后再试")
+		}
+		if resp.StatusCode == http.StatusNotFound || strings.Contains(strings.ToLower(errCode), "notfound") || strings.Contains(strings.ToLower(msg), "not found") || strings.Contains(msg, "不存在") {
+			if msg == "" {
+				msg = "方舟素材不存在"
+			}
+			return resp.StatusCode, parsed, fmt.Errorf("%w: %s", errArkNotFound, msg)
 		}
 		if msg == "" {
 			msg = fmt.Sprintf("方舟素材库请求失败（HTTP %d）", resp.StatusCode)
@@ -502,7 +361,15 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 		switch existing.Status {
 		case "Active":
 			st.mu.Unlock()
-			return &existing, nil
+			checked, checkErr := b.GetArkVirtualAssetStatus(ctx, existing.ArkAssetID)
+			if checkErr == nil && checked != nil && checked.Status == "Active" {
+				return checked, nil
+			}
+			if !errors.Is(checkErr, errArkNotFound) {
+				return &existing, nil
+			}
+			b.deleteArkRecordByAssetID(userID, existing.ArkAssetID)
+			st.mu.Lock()
 		case "Processing":
 			st.mu.Unlock()
 			return b.GetArkVirtualAssetStatus(ctx, existing.ArkAssetID)
@@ -678,6 +545,45 @@ func (b *Bridge) GetArkVirtualAssetStatus(ctx context.Context, arkAssetID string
 	}
 	st.mu.Unlock()
 	return matched, nil
+}
+
+func (b *Bridge) VerifyActiveArkVirtualAssets(ctx context.Context) error {
+	if !b.isAuthenticated() {
+		return errArkUnauthenticated
+	}
+	userID := b.currentUserID()
+	st := b.arkStore()
+	st.mu.Lock()
+	b.ensureArkStoreLoadedLocked(st)
+	var ids []string
+	for _, rec := range st.records {
+		if rec.UserID != userID || normalizeArkAssetStatus(rec.Status) != "Active" {
+			continue
+		}
+		if id := strings.TrimSpace(rec.ArkAssetID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	st.mu.Unlock()
+
+	if len(ids) == 0 {
+		return nil
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(assetID string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if _, err := b.GetArkVirtualAssetStatus(ctx, assetID); errors.Is(err, errArkNotFound) {
+				b.deleteArkRecordByAssetID(userID, assetID)
+			}
+		}(id)
+	}
+	wg.Wait()
+	return nil
 }
 
 func (b *Bridge) RefreshProcessingArkVirtualAssets(ctx context.Context) error {
@@ -911,8 +817,12 @@ func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
 		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 		pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "50"))
 		refresh := strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true") || c.Query("refresh") == "1"
+		verifyActive := strings.EqualFold(strings.TrimSpace(c.Query("verifyActive")), "true") || c.Query("verifyActive") == "1"
 		if refresh {
 			_ = b.RefreshProcessingArkVirtualAssets(c.Request.Context())
+		}
+		if verifyActive {
+			_ = b.VerifyActiveArkVirtualAssets(c.Request.Context())
 		}
 		items, err := b.ListArkVirtualAssets(c.Request.Context(), page, pageSize)
 		if err != nil {

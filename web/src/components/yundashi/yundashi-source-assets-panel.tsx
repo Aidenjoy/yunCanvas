@@ -31,10 +31,10 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
 
     const arkStatusSeqRef = useRef(0);
 
-    const loadArkStatuses = useCallback(async (refresh = false) => {
+    const loadArkStatuses = useCallback(async (refresh = false, verifyActive = false) => {
         const seq = ++arkStatusSeqRef.current;
         try {
-            const list = await listYundashiArkAssets(1, 100, { refresh });
+            const list = await listYundashiArkAssets(1, 100, { refresh, verifyActive });
             if (seq !== arkStatusSeqRef.current) return;
             const next: Record<string, { status: ArkVirtualAssetStatus; error?: string }> = {};
             let hasProcessing = false;

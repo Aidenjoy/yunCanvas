@@ -274,7 +274,9 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		refs := make([]mediaSubmitReference, len(req.Input.References))
 		copy(refs, req.Input.References)
 		for i := range refs {
-			if uri := b.ResolveActiveArkAssetURI(req.Model, refs[i].URL); uri != "" {
+			uri := b.ResolveActiveArkAssetURI(req.Model, refs[i].URL)
+			log.Printf("[yundashi] seedance ref[%d] ark resolve: model=%s hit=%v", i, req.Model, uri != "")
+			if uri != "" {
 				refs[i].URL = uri
 			}
 		}

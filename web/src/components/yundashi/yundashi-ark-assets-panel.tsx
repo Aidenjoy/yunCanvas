@@ -51,19 +51,19 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
         setPollTimedOut(false);
     }, []);
 
-    const fetchList = useCallback(async (refresh: boolean): Promise<ArkListedAssetItem[] | null> => {
+    const fetchList = useCallback(async (refresh: boolean, verifyActive = false): Promise<ArkListedAssetItem[] | null> => {
         const seq = ++requestSeqRef.current;
-        const list = await listYundashiArkAssets(1, 50, { refresh });
+        const list = await listYundashiArkAssets(1, 50, { refresh, verifyActive });
         if (seq !== requestSeqRef.current) return null;
         setUnauthenticated(false);
         setItems(list);
         return list;
     }, []);
 
-    const load = useCallback(async (refresh = false) => {
+    const load = useCallback(async (refresh = false, verifyActive = false) => {
         setLoading(true);
         try {
-            const list = await fetchList(refresh);
+            const list = await fetchList(refresh, verifyActive);
             if (!refresh && list && list.some((it) => isArkAssetPending(it.Status))) {
                 void fetchList(true).catch(() => undefined);
             }
@@ -253,7 +253,7 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                 <Button loading={submitting} onClick={() => void handleSyncUrl()}>
                     提交审核
                 </Button>
-                <Button icon={<RefreshCw className="w-3.5 h-3.5" />} loading={loading} onClick={() => { resetPollWindow(); void load(true); }}>
+                <Button icon={<RefreshCw className="w-3.5 h-3.5" />} loading={loading} onClick={() => { resetPollWindow(); void load(true, true); }}>
                     刷新
                 </Button>
             </div>
