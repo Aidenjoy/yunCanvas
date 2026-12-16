@@ -475,6 +475,9 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 				mediaType = strings.ToLower(strings.TrimSpace(detected))
 			}
 		}
+		if mediaType == "image/jpg" {
+			mediaType = "image/jpeg"
+		}
 		if !isAllowedSourceImageMediaType(mediaType) {
 			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持 PNG、JPEG、WebP、GIF 格式图片存入云端素材库"})
 			return
@@ -483,7 +486,7 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			filename = "image"
 		}
 		if path.Ext(filename) == "" {
-			exts, _ := mime.ExtensionsByType(contentType)
+			exts, _ := mime.ExtensionsByType(mediaType)
 			if len(exts) > 0 {
 				filename += exts[0]
 			} else {

@@ -21,16 +21,16 @@ type UpdateContract struct {
 }
 
 type RuntimeContract struct {
-	Version           int             `json:"version"`
-	Env               string          `json:"env"`
-	ProductName       string          `json:"productName"`
-	ShortName         string          `json:"shortName"`
-	AppID             string          `json:"appId"`
-	ProtocolScheme    string          `json:"protocolScheme"`
-	ArtifactPrefix    string          `json:"artifactPrefix"`
-	DataDirName       string          `json:"dataDirName"`
-	RuntimeDirName    string          `json:"runtimeDirName"`
-	UtokenBaseURL     string          `json:"utokenBaseUrl"`
+	Version        int    `json:"version"`
+	Env            string `json:"env"`
+	ProductName    string `json:"productName"`
+	ShortName      string `json:"shortName"`
+	AppID          string `json:"appId"`
+	ProtocolScheme string `json:"protocolScheme"`
+	ArtifactPrefix string `json:"artifactPrefix"`
+	DataDirName    string `json:"dataDirName"`
+	RuntimeDirName string `json:"runtimeDirName"`
+	UtokenBaseURL  string `json:"utokenBaseUrl"`
 	// AuthBase 只承载登录链路（浏览器授权页、换票、撤销）。登录域名与业务域名可能不同，
 	// 例如登录走 canvas.uyaogui.com、业务接口走 token.uyaogui.com。
 	AuthBase string `json:"authBaseUrl,omitempty"`
