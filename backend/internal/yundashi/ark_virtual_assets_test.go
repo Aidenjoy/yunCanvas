@@ -759,6 +759,8 @@ func TestVerifyActiveReconcilesAgainstSourceAssets(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var pgStatus atomic.Int32
 	pgStatus.Store(http.StatusOK)
+	var pgBody atomic.Value
+	pgBody.Store(`{"assets":[{"id":15,"name":"a.jpg","asset_type":"Image","source_url":"https://tos.example.com/a.jpg","status":"active","channels":[]},{"id":16,"name":"b.jpg","asset_type":"Image","source_url":"https://tos.example.com/b.jpg","status":"active","channels":[]}]}`)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -771,10 +773,12 @@ func TestVerifyActiveReconcilesAgainstSourceAssets(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"assets":[{"id":15,"name":"a.jpg","asset_type":"Image","source_url":"https://tos.example.com/a.jpg","status":"active","channels":[]}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-still-200":
+			body, _ := pgBody.Load().(string)
+			_, _ = w.Write([]byte(body))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/api/assets/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/api/assets/")
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":{"id":"ark-still-200","status":"Active"}}`))
+			_, _ = w.Write([]byte(`{"data":{"id":"` + id + `","status":"Active"}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -789,35 +793,61 @@ func TestVerifyActiveReconcilesAgainstSourceAssets(t *testing.T) {
 	})
 	b.keys = newKeyPool(b)
 
+	// desktop_upload record (id=15, channels=[]) and server_channel record (id=16, channels=[])
 	b.upsertArkRecord(arkVirtualAssetRecord{
 		UserID:        230,
 		Model:         "doubao-seedance-2.0",
+		Origin:        arkOriginDesktopUpload,
 		Key:           "src:15",
 		SourceAssetID: "15",
 		SourceURL:     "https://tos.example.com/a.jpg",
-		ArkAssetID:    "ark-still-200",
+		ArkAssetID:    "ark-desktop-200",
+		Status:        "Active",
+	})
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:        230,
+		Model:         "doubao-seedance-2.0",
+		Origin:        arkOriginServerChannel,
+		Key:           "src:16",
+		SourceAssetID: "16",
+		SourceURL:     "https://tos.example.com/b.jpg",
+		ArkAssetID:    "ark-server-stale",
 		Status:        "Active",
 	})
 
 	router := gin.New()
 	registerArkVirtualAssetRoutes(router.Group("/api"), b)
 
-	// Case B: /pg/source-assets returns 500 -> must preserve local Active record
+	// Case 1: /pg/source-assets returns 500 -> must preserve both records
 	pgStatus.Store(http.StatusInternalServerError)
 	req1 := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list?verifyActive=true", nil)
 	rec1 := httptest.NewRecorder()
 	router.ServeHTTP(rec1, req1)
-	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "ark-still-200") {
-		t.Fatalf("expected ark-still-200 preserved on /pg/source-assets 500, got (%d, %s)", rec1.Code, rec1.Body.String())
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "ark-desktop-200") || !strings.Contains(rec1.Body.String(), "ark-server-stale") {
+		t.Fatalf("expected both preserved on /pg/source-assets 500, got (%d, %s)", rec1.Code, rec1.Body.String())
 	}
 
-	// Case A: /pg/source-assets returns 200 with channels:[] -> must remove stale local Active record even though upstream returns 200 Active
+	// Case 2: id=15 and id=16 both in /pg/source-assets with channels:[] ->
+	// desktop_upload (ark-desktop-200) MUST be preserved in both ListSourceAssets and verifyActive=true,
+	// while server_channel (ark-server-stale) MUST be removed.
 	pgStatus.Store(http.StatusOK)
+	if _, err := b.ListSourceAssets(context.Background(), 0, "", ""); err != nil {
+		t.Fatalf("ListSourceAssets failed: %v", err)
+	}
 	req2 := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list?verifyActive=true", nil)
 	rec2 := httptest.NewRecorder()
 	router.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK || strings.Contains(rec2.Body.String(), "ark-still-200") {
-		t.Fatalf("expected ark-still-200 removed after /pg/source-assets reconciliation, got (%d, %s)", rec2.Code, rec2.Body.String())
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "ark-desktop-200") || strings.Contains(rec2.Body.String(), "ark-server-stale") {
+		t.Fatalf("expected ark-desktop-200 preserved and ark-server-stale removed, got (%d, %s)", rec2.Code, rec2.Body.String())
+	}
+
+	// Case 3: id=15 completely deleted from /pg/source-assets -> verifyActive=true removes ark-desktop-200
+	pgBody.Store(`{"assets":[]}`)
+	req3 := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list?verifyActive=true", nil)
+	rec3 := httptest.NewRecorder()
+	router.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK || strings.Contains(rec3.Body.String(), "ark-desktop-200") {
+		t.Fatalf("expected ark-desktop-200 removed when sourceAssetId=15 deleted, got (%d, %s)", rec3.Code, rec3.Body.String())
 	}
 }
 

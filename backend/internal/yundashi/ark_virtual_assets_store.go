@@ -247,6 +247,7 @@ func (b *Bridge) reconcileSourceAssetArkChannel(userID int, sourceAssetID, sourc
 		st.records[mapKey] = arkVirtualAssetRecord{
 			UserID:        userID,
 			Model:         recModel,
+			Origin:        arkOriginServerChannel,
 			Key:           recKey,
 			SHA256:        recSHA,
 			SourceAssetID: sid,
@@ -264,11 +265,11 @@ func (b *Bridge) reconcileSourceAssetArkChannel(userID int, sourceAssetID, sourc
 		return
 	}
 
-	// Reverse cleanup: if server channels no longer have an Active ark record,
-	// remove any stale local Active record for this sourceAssetID.
+	// Reverse cleanup: only remove server_channel Active records when server channels
+	// no longer have an Active ark record; never delete desktop_upload (or legacy empty Origin) records.
 	deleted := false
 	for k, rec := range st.records {
-		if rec.UserID == userID && rec.SourceAssetID == sid && rec.Status == "Active" {
+		if rec.UserID == userID && rec.SourceAssetID == sid && rec.Status == "Active" && rec.Origin == arkOriginServerChannel {
 			delete(st.records, k)
 			deleted = true
 		}
