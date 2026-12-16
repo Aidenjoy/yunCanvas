@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 
 	"infinite-canvas/backend/internal/beeftv"
 	"infinite-canvas/backend/internal/modelcatalog"
@@ -159,13 +160,13 @@ func runManagedVideoTask(ctx context.Context, client *beeftv.MediaClient, input 
 	if value, exists := input.Metadata["videoMiddleFrameTime"]; exists {
 		options["middle_frame_time"] = value
 	}
-	applyManagedVideoTaskTypeConstraints(input.VideoCapability, operation, refs, options)
+	applyManagedVideoTaskTypeConstraints(input.Config.Model, input.VideoCapability, operation, refs, options)
 	request := beeftv.MediaRequest{TaskRef: SubmissionKeyFromContext(ctx), MediaType: "video", Model: input.Config.Model, Operation: operation, Options: options}
 	request.Input.Prompt = intent.Prompt
 	return executeManagedMedia(ctx, client, request, refs)
 }
 
-func applyManagedVideoTaskTypeConstraints(profile *modelcatalog.VideoCapabilityConfig, operation string, refs []beeftv.LocalMediaReference, options map[string]any) {
+func applyManagedVideoTaskTypeConstraints(model string, profile *modelcatalog.VideoCapabilityConfig, operation string, refs []beeftv.LocalMediaReference, options map[string]any) {
 	if operation == "draft_to_final" {
 		return
 	}
@@ -179,10 +180,11 @@ func applyManagedVideoTaskTypeConstraints(profile *modelcatalog.VideoCapabilityC
 			hasFrameRole = true
 		}
 	}
-	if operation == "image_to_video" && hasFrameRole {
+	hasTaskTypeConstraints := profile != nil && profile.TaskTypeConstraints
+	if operation == "image_to_video" && hasFrameRole && (hasTaskTypeConstraints || strings.Contains(strings.ToLower(model), "seedance")) {
 		options["aspect_ratio"] = "adaptive"
 	}
-	if profile == nil || !profile.TaskTypeConstraints {
+	if !hasTaskTypeConstraints {
 		return
 	}
 	lockAdaptiveRatio, forceAutoDuration := protocol.ResolveVideoTaskTypeConstraints(operation, hasVideo, hasFrameRole)
