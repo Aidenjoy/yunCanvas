@@ -67,6 +67,7 @@ const QUOTA = {
   'backend/cmd/desktop/crash_resilience.go': { add: 4, del: 0 },
   'backend/cmd/desktop/main.go': { add: 7, del: 1 },
   'backend/go.mod': { add: 2, del: 0 },
+  'backend/go.sum': { add: 0, del: 2 },
   'web/src/components/layout/workspace-sidebar-update.tsx': { add: 3, del: 0 },
   'web/src/components/model-provider-menu.tsx': { add: 18, del: 0 },
   'web/src/pages/canvas/canvas-generation-orchestration.ts': { add: 6, del: 2 },

@@ -57,6 +57,7 @@
 | `web/src/stores/use-appearance-store.ts` | 初始化时优先读取 `__YUNCANVAS_BRAND__` 防止页面首屏品牌闪烁 | 无契约时回退默认 `"BeefTV"` |
 | `backend/cmd/desktop/app.go` | `startup`/`shutdown` 注册与清理 `yundashi.RegisterDesktopQuitHook` 以支持桌面端更新重启 | 无契约时不触发云大师更新退出 |
 | `backend/internal/beeftv/origin_yundashi_test.go` | 云大师托管 Origin 放行单测 | 仅测试文件，不影响运行时 |
+| `backend/go.sum` | 配合 `backend/go.mod` 本地 `replace github.com/wailsapp/go-webview2` 同步移除旧版条目 | 仅依赖校验文件，无 `replace` 时由 `go mod tidy` 恢复 |
 | `backend/internal/modelcatalog/admission_yundashi_test.go` | `IsUtokenOnly()` 渠道准入单测 | 仅测试文件，不影响运行时 |
 | `web/public/loading-logo.svg` | 云大师首屏加载 SVG 资源 | 未激活时不使用 |
 | `backend/internal/desktopstorage/location.go` | 默认存储根目录 `DefaultRoot` 支持 `yundashi.DataDirName()` 隔离 | 返回空串时回退 `"BeefTV"` |
