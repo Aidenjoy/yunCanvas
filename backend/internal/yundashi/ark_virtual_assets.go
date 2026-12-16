@@ -26,6 +26,9 @@ const (
 	arkDefaultVideoModel     = "doubao-seedance-2.0"
 	arkLazyRefreshTimeout    = 3 * time.Second
 	arkStatusRefreshThrottle = 4 * time.Second
+
+	arkOriginDesktopUpload = "desktop_upload"
+	arkOriginServerChannel = "server_channel"
 )
 
 var (
@@ -37,6 +40,7 @@ var (
 type arkVirtualAssetRecord struct {
 	UserID        int    `json:"userId"`
 	Model         string `json:"model,omitempty"`
+	Origin        string `json:"origin,omitempty"`
 	Key           string `json:"key"`
 	SHA256        string `json:"sha256,omitempty"`
 	SourceAssetID string `json:"sourceAssetId,omitempty"`
@@ -455,6 +459,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	rec := arkVirtualAssetRecord{
 		UserID:        userID,
 		Model:         model,
+		Origin:        arkOriginDesktopUpload,
 		Key:           key,
 		SHA256:        sha,
 		SourceAssetID: sourceAssetID,
@@ -622,7 +627,7 @@ func (b *Bridge) reconcileArkStoreAgainstSourceAssets(ctx context.Context) error
 				continue
 			}
 		}
-		if rec.ArkAssetID != "" && rec.Status == "Active" {
+		if rec.Origin == arkOriginServerChannel && rec.ArkAssetID != "" && rec.Status == "Active" {
 			if _, ok := validArkIDs[strings.TrimSpace(rec.ArkAssetID)]; !ok {
 				delete(st.records, k)
 				changed = true
