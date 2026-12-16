@@ -311,6 +311,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	}
 	normURL := normalizeArkSourceURL(sourceURL)
 	sourceAssetID := strings.TrimSpace(req.SourceAssetID)
+	shaStart := time.Now()
 	sha := strings.ToLower(strings.TrimSpace(req.SHA256))
 	if sha == "" && sourceAssetID != "" {
 		sha = b.lookupSourceAssetSHA256(sourceAssetID)
@@ -326,6 +327,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 			log.Printf("[yundashi] auto-compute sha256 for ark sync failed (non-fatal): %v", dlErr)
 		}
 	}
+	shaDur := time.Since(shaStart)
 	key := sha
 	if key == "" && sourceAssetID != "" {
 		key = "src:" + sourceAssetID
@@ -430,11 +432,13 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 		name = "desktop-asset-" + shortKey
 	}
 
+	uploadStart := time.Now()
 	_, data, err := b.doArkVideoKeyJSON(ctx, http.MethodPost, "/v1/api/assets/upload", videoKey, map[string]any{
 		"url":        sourceURL,
 		"asset_type": assetType,
 		"name":       name,
 	})
+	uploadDur := time.Since(uploadStart)
 	if err != nil {
 		flight.err = err
 		return nil, err
@@ -455,6 +459,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 		return nil, flight.err
 	}
 	assetStatus := normalizeArkAssetStatus(arkStringField(data, "Status", "status"))
+	log.Printf("[yundashi] ark sync timing: sha=%dms upload=%dms status=%s", shaDur.Milliseconds(), uploadDur.Milliseconds(), assetStatus)
 
 	rec := arkVirtualAssetRecord{
 		UserID:        userID,

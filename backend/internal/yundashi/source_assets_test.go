@@ -270,6 +270,18 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	if rec8.Code != http.StatusBadRequest || secretHit.Load() != 0 {
 		t.Fatalf("cross-port loopback = (%d, %s), secretHit=%d", rec8.Code, rec8.Body.String(), secretHit.Load())
 	}
+
+	// 2h. Old-port loopback resource URL -> rewritten to current req.Host and succeeds without hitting old port
+	gotDesktopToken = ""
+	req9 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"http://127.0.0.1:59999/api/resources/abc/file","name":"oldport.png"}`))
+	req9.Host = localHost
+	req9.Header.Set("Content-Type", "application/json")
+	req9.Header.Set("X-Desktop-Token", "dt-oldport")
+	rec9 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec9, req9)
+	if rec9.Code != http.StatusOK || gotDesktopToken != "dt-oldport" {
+		t.Fatalf("old-port loopback resource = (%d, %s), token=%q", rec9.Code, rec9.Body.String(), gotDesktopToken)
+	}
 }
 
 func TestListSourceAssetsReconcilesArkChannels(t *testing.T) {

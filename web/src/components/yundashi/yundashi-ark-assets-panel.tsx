@@ -276,7 +276,7 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                     {items.map((item) => (
                         <div
                             key={item.Id}
-                            className="rounded-lg border border-black/10 dark:border-white/10 p-3 flex flex-col gap-2 bg-black/[0.02] dark:bg-white/[0.02]"
+                            className="overflow-hidden rounded-lg border border-black/10 dark:border-white/10 p-3 flex flex-col gap-2 bg-black/[0.02] dark:bg-white/[0.02]"
                         >
                             <div className="flex items-start gap-2.5">
                                 {item.URL ? (
@@ -301,7 +301,7 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                             {item.Status === "Failed" && item.Error?.Message ? (
                                 <div className="text-xs text-red-500 line-clamp-2">{item.Error.Message}</div>
                             ) : null}
-                            <div className="flex justify-end gap-2">
+                            <div className="flex flex-wrap items-center justify-end gap-2">
                                 {item.Status === "Failed" ? (
                                     <Button
                                         size="small"
@@ -328,7 +328,7 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                                             }
                                         }}
                                     >
-                                        重新提交审核
+                                        重新审核
                                     </Button>
                                 ) : null}
                                 <Button
@@ -345,16 +345,17 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                                         }
                                     }}
                                 >
-                                    移除本地记录
+                                    移除
                                 </Button>
-                                <Button
-                                    size="small"
-                                    disabled={item.Status !== "Active"}
-                                    icon={<Copy className="w-3 h-3" />}
-                                    onClick={() => void handleCopyOrSelect(item)}
-                                >
-                                    {onSelectArkAsset ? "引用到视频" : "复制 asset://"}
-                                </Button>
+                                {item.Status === "Active" ? (
+                                    <Button
+                                        size="small"
+                                        icon={<Copy className="w-3 h-3" />}
+                                        onClick={() => void handleCopyOrSelect(item)}
+                                    >
+                                        {onSelectArkAsset ? "引用到视频" : "复制 asset://"}
+                                    </Button>
+                                ) : null}
                             </div>
                         </div>
                     ))}
