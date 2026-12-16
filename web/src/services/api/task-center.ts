@@ -180,6 +180,7 @@ const defaultGenerationTaskListDependencies: GenerationTaskListDependencies = {
         tasks: await http.get<GenerationTask[]>("/tasks", {
                 params: { pageSize: Math.min(page.limit, 100), projectId: page.projectId, activeOnly: page.activeOnly || undefined, allActive: page.allActive || undefined },
                 signal,
+                timeout: 15_000,
             }),
     }),
 };
@@ -251,7 +252,7 @@ async function collectGenerationTaskPages<T>(readPage: (request: GenerationTaskP
 
 export function queryGenerationTask(id: string, options?: { signal?: AbortSignal }) {
     const observationRequest = beginTaskReferenceObservation();
-    return http.get<GenerationTask>(`/tasks/${encodeURIComponent(id)}`, { signal: options?.signal }).then(task => {
+    return http.get<GenerationTask>(`/tasks/${encodeURIComponent(id)}`, { signal: options?.signal, timeout: 15_000 }).then(task => {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         publishTaskReferenceProgress(task, observationRequest);
         publishGenerationTaskTelemetry(task);
@@ -550,7 +551,7 @@ export async function waitForGenerationTask(id: string, options?: WaitForGenerat
                 consecutiveFailures += 1;
                 // 连续失败说明查询通道已不可用，继续轮询只会空转到整体超时；
                 // 保留少量容忍度（约 10 秒）以跳过瞬时抖动后直接报错，便于用户尽早处理。
-                if (consecutiveFailures >= 5) {
+                if (consecutiveFailures >= 15) {
                     throw error instanceof Error ? error : new Error(String(error));
                 }
                 await delay(intervalMs, options?.signal);
@@ -775,7 +776,7 @@ async function waitForGenerationTaskTextEvents(id: string, options: WaitForGener
                 // 计入连续故障，避免异常网关返回 200 空流时无限重连。
                 if (!progressedOnStream && streamLifetimeMs < 5_000) {
                     consecutiveFailures += 1;
-                    if (consecutiveFailures >= 5) {
+                    if (consecutiveFailures >= 15) {
                         throw new Error(`任务文本流同步失败：${prematureError.message}`);
                     }
                 }
