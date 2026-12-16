@@ -111,3 +111,7 @@ export async function listYundashiArkAssets(
     );
     return Array.isArray(res?.items) ? res.items : [];
 }
+
+export async function removeLocalYundashiArkAsset(id: string): Promise<{ deleted: boolean }> {
+    return http.delete<{ deleted: boolean }>(`/yundashi/ark/assets/${encodeURIComponent(id)}`);
+}

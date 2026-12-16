@@ -3,6 +3,8 @@ package yundashi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -309,6 +311,17 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	if sha == "" && sourceAssetID != "" {
 		sha = b.lookupSourceAssetSHA256(sourceAssetID)
 	}
+	if sha == "" && (strings.HasPrefix(strings.ToLower(sourceURL), "http://") || strings.HasPrefix(strings.ToLower(sourceURL), "https://")) {
+		if imgBytes, _, _, dlErr := b.DownloadSourceAsset(ctx, sourceURL, ""); dlErr == nil && len(imgBytes) > 0 {
+			sum := sha256.Sum256(imgBytes)
+			sha = hex.EncodeToString(sum[:])
+			if sourceAssetID != "" {
+				b.rememberSourceAssetSHA256(sourceAssetID, sha)
+			}
+		} else if dlErr != nil {
+			log.Printf("[yundashi] auto-compute sha256 for ark sync failed (non-fatal): %v", dlErr)
+		}
+	}
 	key := sha
 	if key == "" && sourceAssetID != "" {
 		key = "src:" + sourceAssetID
@@ -547,10 +560,88 @@ func (b *Bridge) GetArkVirtualAssetStatus(ctx context.Context, arkAssetID string
 	return matched, nil
 }
 
+func (b *Bridge) reconcileArkStoreAgainstSourceAssets(ctx context.Context) error {
+	if !b.isAuthenticated() {
+		return errArkUnauthenticated
+	}
+	userID := b.currentUserID()
+	if userID == 0 {
+		return errArkUnauthenticated
+	}
+
+	validSourceIDs := make(map[string]struct{})
+	validArkIDs := make(map[string]struct{})
+	const maxPages = 20
+	for page := 0; page < maxPages; page++ {
+		startIdx := page * sourceAssetsPageSize
+		reqPath := "/pg/source-assets?start_idx=" + strconv.Itoa(startIdx)
+		resp, err := b.doUserAuthRequest(ctx, http.MethodGet, reqPath, "", nil)
+		if err != nil {
+			return err
+		}
+		rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("utoken source-assets returned %d", resp.StatusCode)
+		}
+		var parsed utokenSourceAssetsResponse
+		if err := json.Unmarshal(rawBody, &parsed); err != nil {
+			return err
+		}
+		for _, a := range parsed.Assets {
+			sid := strconv.FormatInt(a.ID, 10)
+			validSourceIDs[sid] = struct{}{}
+			for _, ch := range a.Channels {
+				aid := strings.TrimSpace(ch.AssetID)
+				if aid != "" && normalizeArkAssetStatus(ch.Status) != "Failed" {
+					validArkIDs[aid] = struct{}{}
+				}
+			}
+		}
+		if len(parsed.Assets) < sourceAssetsPageSize {
+			break
+		}
+	}
+
+	st := b.arkStore()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	b.ensureArkStoreLoadedLocked(st)
+	changed := false
+	for k, rec := range st.records {
+		if rec.UserID != userID {
+			continue
+		}
+		if rec.SourceAssetID != "" {
+			if _, ok := validSourceIDs[rec.SourceAssetID]; !ok {
+				delete(st.records, k)
+				changed = true
+				continue
+			}
+		}
+		if rec.ArkAssetID != "" && rec.Status == "Active" {
+			if _, ok := validArkIDs[strings.TrimSpace(rec.ArkAssetID)]; !ok {
+				delete(st.records, k)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		if err := b.persistArkStoreLocked(st); err != nil {
+			log.Printf("[yundashi] persist ark virtual assets failed: %v", err)
+		}
+	}
+	return nil
+}
+
 func (b *Bridge) VerifyActiveArkVirtualAssets(ctx context.Context) error {
 	if !b.isAuthenticated() {
 		return errArkUnauthenticated
 	}
+	_ = b.reconcileArkStoreAgainstSourceAssets(ctx)
 	userID := b.currentUserID()
 	st := b.arkStore()
 	st.mu.Lock()
@@ -831,5 +922,14 @@ func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"items": items}, "msg": "ok"})
+	})
+
+	api.DELETE("/yundashi/ark/assets/:id", func(c *gin.Context) {
+		if !b.isAuthenticated() {
+			c.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "msg": "请先登录账号后再使用方舟素材库"})
+			return
+		}
+		deleted := b.deleteArkRecordByAssetID(b.currentUserID(), c.Param("id"))
+		c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"deleted": deleted}, "msg": "ok"})
 	})
 }

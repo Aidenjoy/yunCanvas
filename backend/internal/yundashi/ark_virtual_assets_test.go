@@ -754,3 +754,107 @@ func TestVerifyActiveArkAssetsSelfHealAndPreserveOn500(t *testing.T) {
 		t.Fatalf("expected resync to re-upload ark-recreated-1, got %+v, calls=%d, err=%v", resynced, uploadCalls.Load(), err)
 	}
 }
+
+func TestVerifyActiveReconcilesAgainstSourceAssets(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var pgStatus atomic.Int32
+	pgStatus.Store(http.StatusOK)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/session":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/pg/source-assets":
+			if pgStatus.Load() != http.StatusOK {
+				w.WriteHeader(int(pgStatus.Load()))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"assets":[{"id":15,"name":"a.jpg","asset_type":"Image","source_url":"https://tos.example.com/a.jpg","status":"active","channels":[]}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-still-200":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-still-200","status":"Active"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       230,
+		Username:     "u230",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:        230,
+		Model:         "doubao-seedance-2.0",
+		Key:           "src:15",
+		SourceAssetID: "15",
+		SourceURL:     "https://tos.example.com/a.jpg",
+		ArkAssetID:    "ark-still-200",
+		Status:        "Active",
+	})
+
+	router := gin.New()
+	registerArkVirtualAssetRoutes(router.Group("/api"), b)
+
+	// Case B: /pg/source-assets returns 500 -> must preserve local Active record
+	pgStatus.Store(http.StatusInternalServerError)
+	req1 := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list?verifyActive=true", nil)
+	rec1 := httptest.NewRecorder()
+	router.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "ark-still-200") {
+		t.Fatalf("expected ark-still-200 preserved on /pg/source-assets 500, got (%d, %s)", rec1.Code, rec1.Body.String())
+	}
+
+	// Case A: /pg/source-assets returns 200 with channels:[] -> must remove stale local Active record even though upstream returns 200 Active
+	pgStatus.Store(http.StatusOK)
+	req2 := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list?verifyActive=true", nil)
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || strings.Contains(rec2.Body.String(), "ark-still-200") {
+		t.Fatalf("expected ark-still-200 removed after /pg/source-assets reconciliation, got (%d, %s)", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestSyncVirtualArkAssetAutoComputesSHA256FromSourceURL(t *testing.T) {
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/source/direct.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-auto-sha-1","status":"Active"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       231,
+		Username:     "u231",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+
+	rec, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:           srv.URL + "/source/direct.png",
+		SourceAssetID: "88",
+		Name:          "direct.png",
+	})
+	if err != nil || rec.SHA256 == "" {
+		t.Fatalf("expected auto-computed SHA256, got %+v, err=%v", rec, err)
+	}
+	if got := b.lookupSourceAssetSHA256("88"); got != rec.SHA256 {
+		t.Fatalf("lookupSourceAssetSHA256(88) = %q, want %q", got, rec.SHA256)
+	}
+}

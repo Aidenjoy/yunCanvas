@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import {
     listYundashiArkAssets,
+    removeLocalYundashiArkAsset,
     syncYundashiArkAsset,
     type ArkListedAssetItem,
 } from "./ark-assets-api";
@@ -330,6 +331,22 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                                         重新提交审核
                                     </Button>
                                 ) : null}
+                                <Button
+                                    size="small"
+                                    type="text"
+                                    danger
+                                    onClick={async () => {
+                                        try {
+                                            await removeLocalYundashiArkAsset(item.Id);
+                                            setItems((prev) => prev.filter((x) => x.Id !== item.Id));
+                                            message.success("已移除本地缓存记录");
+                                        } catch (err) {
+                                            message.error(err instanceof Error ? err.message : "移除本地记录失败");
+                                        }
+                                    }}
+                                >
+                                    移除本地记录
+                                </Button>
                                 <Button
                                     size="small"
                                     disabled={item.Status !== "Active"}

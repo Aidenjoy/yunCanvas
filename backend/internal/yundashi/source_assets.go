@@ -37,6 +37,9 @@ type SourceAssetItem struct {
 	FileSize     int64  `json:"fileSize"`
 	Status       string `json:"status"`
 	CreatedAt    string `json:"createdAt"`
+	ArkAssetID   string `json:"arkAssetId,omitempty"`
+	ArkStatus    string `json:"arkStatus,omitempty"`
+	ArkError     string `json:"arkError,omitempty"`
 }
 
 type SourceAssetsListResult struct {
@@ -71,14 +74,46 @@ func (f *flexTimeString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type utokenSourceAssetChannel struct {
+	ChannelID int    `json:"channel_id"`
+	AssetID   string `json:"asset_id"`
+	Status    string `json:"status"`
+	ErrorMsg  string `json:"error_msg"`
+}
+
 type utokenSourceAsset struct {
-	ID        int64          `json:"id"`
-	Name      string         `json:"name"`
-	AssetType string         `json:"asset_type"`
-	SourceURL string         `json:"source_url"`
-	FileSize  int64          `json:"file_size"`
-	Status    string         `json:"status"`
-	CreatedAt flexTimeString `json:"created_at"`
+	ID        int64                      `json:"id"`
+	Name      string                     `json:"name"`
+	AssetType string                     `json:"asset_type"`
+	SourceURL string                     `json:"source_url"`
+	FileSize  int64                      `json:"file_size"`
+	Status    string                     `json:"status"`
+	CreatedAt flexTimeString             `json:"created_at"`
+	Channels  []utokenSourceAssetChannel `json:"channels"`
+}
+
+func pickBestArkChannel(channels []utokenSourceAssetChannel) (arkAssetID, arkStatus, arkError string) {
+	var procID, failErr string
+	for _, ch := range channels {
+		st := normalizeArkAssetStatus(ch.Status)
+		aid := strings.TrimSpace(ch.AssetID)
+		if st == "Active" && aid != "" {
+			return aid, "Active", ""
+		}
+		if st == "Processing" && aid != "" && procID == "" {
+			procID = aid
+		}
+		if st == "Failed" && failErr == "" {
+			failErr = strings.TrimSpace(ch.ErrorMsg)
+		}
+	}
+	if procID != "" {
+		return procID, "Processing", ""
+	}
+	if failErr != "" {
+		return "", "Failed", failErr
+	}
+	return "", "", ""
 }
 
 type utokenSourceAssetsResponse struct {
@@ -158,6 +193,9 @@ func (b *Bridge) ListSourceAssets(ctx context.Context, startIdx int, mediaType, 
 	items := make([]SourceAssetItem, 0, len(parsed.Assets))
 	for _, raw := range parsed.Assets {
 		mt := normalizeSourceAssetMediaType(raw.AssetType)
+		sid := strconv.FormatInt(raw.ID, 10)
+		arkAssetID, arkStatus, arkError := pickBestArkChannel(raw.Channels)
+		b.reconcileSourceAssetArkChannel(sess.UserID, sid, raw.SourceURL, raw.Name, toUtokenAssetType(mt), arkAssetID, arkStatus, arkError)
 		if wantType != "" && wantType != "all" && mt != wantType {
 			continue
 		}
@@ -165,7 +203,7 @@ func (b *Bridge) ListSourceAssets(ctx context.Context, startIdx int, mediaType, 
 			continue
 		}
 		items = append(items, SourceAssetItem{
-			ID:           strconv.FormatInt(raw.ID, 10),
+			ID:           sid,
 			Name:         raw.Name,
 			MediaType:    mt,
 			ThumbnailURL: raw.SourceURL,
@@ -173,6 +211,9 @@ func (b *Bridge) ListSourceAssets(ctx context.Context, startIdx int, mediaType, 
 			FileSize:     raw.FileSize,
 			Status:       raw.Status,
 			CreatedAt:    string(raw.CreatedAt),
+			ArkAssetID:   arkAssetID,
+			ArkStatus:    arkStatus,
+			ArkError:     arkError,
 		})
 	}
 
@@ -314,6 +355,22 @@ func isAllowedSourceImageMediaType(mediaType string) bool {
 	}
 }
 
+func normalizeLocalResourcePath(raw string) (string, bool) {
+	if strings.Contains(raw, "..") {
+		return "", false
+	}
+	cleaned := path.Clean(raw)
+	if strings.HasPrefix(cleaned, "/api/resources/") {
+		return cleaned, true
+	}
+	if strings.HasPrefix(cleaned, "/beeftv/app/api/resources/") {
+		if idx := strings.Index(cleaned, "/api/resources/"); idx > 0 {
+			return cleaned[idx:], true
+		}
+	}
+	return "", false
+}
+
 // RegisterSourceAssetRoutes mounts /api/yundashi/source-assets/* routes when yundashi.Active() is true.
 func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 	if b == nil {
@@ -403,20 +460,50 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			}
 			filename = strings.TrimSpace(req.Name)
 		case strings.HasPrefix(strings.ToLower(rawURL), "http://") || strings.HasPrefix(strings.ToLower(rawURL), "https://"):
-			data, contentType, filename, err = b.DownloadSourceAsset(c.Request.Context(), rawURL, req.Name)
-			if err != nil {
-				c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "读取图片失败：" + err.Error()})
-				return
+			if parsed, parseErr := url.Parse(rawURL); parseErr == nil && isLoopbackHost(parsed.Host) {
+				localReq, reqErr := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, rawURL, nil)
+				if reqErr != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "构建本地资源请求失败"})
+					return
+				}
+				for _, h := range []string{"Authorization", "Cookie", "X-Owner-Token", "X-Desktop-Token", "Origin"} {
+					if v := c.Request.Header.Get(h); v != "" {
+						localReq.Header.Set(h, v)
+					}
+				}
+				localResp, doErr := b.tokenHTTPClient().Do(localReq)
+				if doErr != nil {
+					c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "读取本地图片失败：" + doErr.Error()})
+					return
+				}
+				defer localResp.Body.Close()
+				if localResp.StatusCode < 200 || localResp.StatusCode >= 300 {
+					c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": fmt.Sprintf("读取本地图片失败（HTTP %d）", localResp.StatusCode)})
+					return
+				}
+				data, err = io.ReadAll(io.LimitReader(localResp.Body, maxSourceAssetUpload+1))
+				if err != nil {
+					c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "读取本地图片流失败"})
+					return
+				}
+				contentType = strings.TrimSpace(localResp.Header.Get("Content-Type"))
+				filename = strings.TrimSpace(req.Name)
+			} else {
+				data, contentType, filename, err = b.DownloadSourceAsset(c.Request.Context(), rawURL, req.Name)
+				if err != nil {
+					c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "读取图片失败：" + err.Error()})
+					return
+				}
 			}
 		case strings.HasPrefix(rawURL, "/") || strings.HasPrefix(storageKey, "resource:"):
 			relPath := rawURL
 			if strings.HasPrefix(relPath, "/") {
-				cleaned := path.Clean(relPath)
-				if !strings.HasPrefix(cleaned, "/api/resources/") || strings.Contains(relPath, "..") {
+				normPath, ok := normalizeLocalResourcePath(relPath)
+				if !ok {
 					c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持读取 /api/resources/ 本地资源"})
 					return
 				}
-				relPath = cleaned
+				relPath = normPath
 			} else {
 				resID := strings.TrimPrefix(storageKey, "resource:")
 				relPath = "/api/resources/" + url.PathEscape(resID) + "/file"
@@ -430,7 +517,7 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "构建本地资源请求失败"})
 				return
 			}
-			for _, h := range []string{"Authorization", "Cookie", "X-Owner-Token", "Origin"} {
+			for _, h := range []string{"Authorization", "Cookie", "X-Owner-Token", "X-Desktop-Token", "Origin"} {
 				if v := c.Request.Header.Get(h); v != "" {
 					localReq.Header.Set(h, v)
 				}

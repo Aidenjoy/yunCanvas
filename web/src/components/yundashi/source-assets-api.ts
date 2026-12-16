@@ -11,6 +11,9 @@ export type YundashiSourceAssetItem = {
     fileSize: number;
     status: string;
     createdAt: string;
+    arkAssetId?: string;
+    arkStatus?: "Active" | "Processing" | "Failed";
+    arkError?: string;
 };
 
 export type YundashiSourceAssetsResponse = {

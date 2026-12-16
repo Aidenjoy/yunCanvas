@@ -203,3 +203,79 @@ func (b *Bridge) deleteArkRecordByAssetID(userID int, arkAssetID string) bool {
 	}
 	return deleted
 }
+
+func (b *Bridge) reconcileSourceAssetArkChannel(userID int, sourceAssetID, sourceURL, name, assetType, arkAssetID, arkStatus, arkError string) {
+	sid := strings.TrimSpace(sourceAssetID)
+	if userID == 0 || sid == "" {
+		return
+	}
+	st := b.arkStore()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	b.ensureArkStoreLoadedLocked(st)
+
+	if arkAssetID != "" && (arkStatus == "Active" || arkStatus == "Processing") {
+		normURL := normalizeArkSourceURL(sourceURL)
+		existingKey := ""
+		var existing arkVirtualAssetRecord
+		for k, rec := range st.records {
+			if rec.UserID != userID {
+				continue
+			}
+			if rec.SourceAssetID == sid || (normURL != "" && normalizeArkSourceURL(rec.SourceURL) == normURL) {
+				existingKey = k
+				existing = rec
+				break
+			}
+		}
+		recKey := existing.Key
+		if recKey == "" {
+			recKey = "src:" + sid
+		}
+		recModel := existing.Model
+		if recModel == "" {
+			recModel = arkDefaultVideoModel
+		}
+		recSHA := existing.SHA256
+		if recSHA == "" {
+			recSHA = st.sourceAssetSHA[arkUserScopedKey(userID, sid)]
+		}
+		mapKey := existingKey
+		if mapKey == "" {
+			mapKey = arkRecordMapKey(userID, recModel, recKey)
+		}
+		st.records[mapKey] = arkVirtualAssetRecord{
+			UserID:        userID,
+			Model:         recModel,
+			Key:           recKey,
+			SHA256:        recSHA,
+			SourceAssetID: sid,
+			SourceURL:     sourceURL,
+			ArkAssetID:    arkAssetID,
+			Name:          name,
+			AssetType:     assetType,
+			Status:        arkStatus,
+			Error:         arkError,
+			UpdatedAt:     time.Now().Unix(),
+		}
+		if err := b.persistArkStoreLocked(st); err != nil {
+			log.Printf("[yundashi] persist ark virtual assets failed: %v", err)
+		}
+		return
+	}
+
+	// Reverse cleanup: if server channels no longer have an Active ark record,
+	// remove any stale local Active record for this sourceAssetID.
+	deleted := false
+	for k, rec := range st.records {
+		if rec.UserID == userID && rec.SourceAssetID == sid && rec.Status == "Active" {
+			delete(st.records, k)
+			deleted = true
+		}
+	}
+	if deleted {
+		if err := b.persistArkStoreLocked(st); err != nil {
+			log.Printf("[yundashi] persist ark virtual assets failed: %v", err)
+		}
+	}
+}

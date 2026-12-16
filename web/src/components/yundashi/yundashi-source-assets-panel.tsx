@@ -67,6 +67,7 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
             setHasMore(res.hasMore);
             setNextStartIdx(res.nextStartIdx);
             setItems((prev) => (append ? [...prev, ...res.items] : res.items));
+            void loadArkStatuses();
         } catch (err) {
             message.error(err instanceof Error ? err.message : "加载云端源素材失败");
         } finally {
@@ -253,7 +254,10 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                                 <span className="truncate text-xs font-medium" title={item.name}>{item.name}</span>
                                 <div className="flex shrink-0 items-center gap-1">
                                     {item.mediaType === "image" && item.sourceUrl ? (() => {
-                                        const arkInfo = arkStatusByUrl[`id:${item.id}`] ?? arkStatusByUrl[normalizeArkSourceUrl(item.sourceUrl)];
+                                        const serverArkInfo = item.arkStatus
+                                            ? { status: item.arkStatus, error: item.arkError }
+                                            : undefined;
+                                        const arkInfo = serverArkInfo ?? arkStatusByUrl[`id:${item.id}`] ?? arkStatusByUrl[normalizeArkSourceUrl(item.sourceUrl)];
                                         const isSubmitting = Boolean(submittingIds[item.id]);
                                         const isDone = arkInfo?.status === "Active" || arkInfo?.status === "Processing";
                                         const isFailed = arkInfo?.status === "Failed";
