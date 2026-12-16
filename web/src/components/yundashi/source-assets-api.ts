@@ -70,6 +70,7 @@ export async function importYundashiSourceAssetToLocal(
 export type ImportLocalToCloudResponse = {
     sourceAssetId: string;
     url: string;
+    sha256?: string;
     item?: YundashiSourceAssetItem;
 };
 

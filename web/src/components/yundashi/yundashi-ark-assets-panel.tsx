@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import {
-    getYundashiArkAssetStatus,
     listYundashiArkAssets,
     syncYundashiArkAsset,
     type ArkListedAssetItem,
@@ -13,6 +12,10 @@ import { uploadYundashiSourceAsset } from "./source-assets-api";
 
 const ARK_POLL_INTERVALS_MS = [3000, 5000, 10000] as const;
 const ARK_POLL_MAX_DURATION_MS = 10 * 60 * 1000;
+
+function isArkAssetPending(status?: string): boolean {
+    return status === "Processing";
+}
 
 function isArkUnauthenticatedError(err: unknown): boolean {
     if (!err || typeof err !== "object") return false;
@@ -40,6 +43,7 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
     const pollTimerRef = useRef<number | null>(null);
     const pollStartedAtRef = useRef<number | null>(null);
     const pollStepRef = useRef(0);
+    const requestSeqRef = useRef(0);
 
     const resetPollWindow = useCallback(() => {
         pollStartedAtRef.current = null;
@@ -47,12 +51,22 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
         setPollTimedOut(false);
     }, []);
 
-    const load = useCallback(async () => {
+    const fetchList = useCallback(async (refresh: boolean): Promise<ArkListedAssetItem[] | null> => {
+        const seq = ++requestSeqRef.current;
+        const list = await listYundashiArkAssets(1, 50, { refresh });
+        if (seq !== requestSeqRef.current) return null;
+        setUnauthenticated(false);
+        setItems(list);
+        return list;
+    }, []);
+
+    const load = useCallback(async (refresh = false) => {
         setLoading(true);
         try {
-            const list = await listYundashiArkAssets(1, 50);
-            setUnauthenticated(false);
-            setItems(list);
+            const list = await fetchList(refresh);
+            if (!refresh && list && list.some((it) => isArkAssetPending(it.Status))) {
+                void fetchList(true).catch(() => undefined);
+            }
         } catch (err) {
             if (isArkUnauthenticatedError(err)) {
                 setUnauthenticated(true);
@@ -63,16 +77,26 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
         } finally {
             setLoading(false);
         }
-    }, [message]);
+    }, [fetchList, message]);
 
     useEffect(() => {
         if (!authenticated) return;
-        void load();
+        void load(false);
     }, [authenticated, load]);
 
     useEffect(() => {
         if (!authenticated || unauthenticated) return;
-        const processingItems = items.filter((it) => it.Status === "Processing" && it.Id);
+        const handleFocus = () => {
+            if (!items.some((it) => isArkAssetPending(it.Status))) return;
+            void fetchList(true).catch(() => undefined);
+        };
+        window.addEventListener("focus", handleFocus);
+        return () => window.removeEventListener("focus", handleFocus);
+    }, [authenticated, unauthenticated, items, fetchList]);
+
+    useEffect(() => {
+        if (!authenticated || unauthenticated) return;
+        const processingItems = items.filter((it) => isArkAssetPending(it.Status) && it.Id);
         if (processingItems.length === 0) {
             resetPollWindow();
             return;
@@ -93,10 +117,8 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
         pollTimerRef.current = window.setTimeout(async () => {
             pollStepRef.current += 1;
             try {
-                await Promise.all(processingItems.map((it) => getYundashiArkAssetStatus(it.Id).catch(() => null)));
                 if (!cancelled) {
-                    const refreshed = await listYundashiArkAssets(1, 50);
-                    if (!cancelled) setItems(refreshed);
+                    await fetchList(true);
                 }
             } catch {
                 // ignore transient poll failure
@@ -110,7 +132,7 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                 pollTimerRef.current = null;
             }
         };
-    }, [authenticated, unauthenticated, items, resetPollWindow]);
+    }, [authenticated, unauthenticated, items, fetchList, resetPollWindow]);
 
     const handleSyncUrl = async () => {
         if (submitting) return;
@@ -231,7 +253,7 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                 <Button loading={submitting} onClick={() => void handleSyncUrl()}>
                     提交审核
                 </Button>
-                <Button icon={<RefreshCw className="w-3.5 h-3.5" />} loading={loading} onClick={() => { resetPollWindow(); void load(); }}>
+                <Button icon={<RefreshCw className="w-3.5 h-3.5" />} loading={loading} onClick={() => { resetPollWindow(); void load(true); }}>
                     刷新
                 </Button>
             </div>

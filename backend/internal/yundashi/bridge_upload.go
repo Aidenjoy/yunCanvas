@@ -114,12 +114,11 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 			"上传字节数与声明不一致（声明 %d，实际 %d），已拒绝上传", ticket.Bytes, len(data))))
 		return
 	}
-	if ticket.SHA256 != "" {
-		sum := sha256.Sum256(data)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), ticket.SHA256) {
-			writeJSON(w, http.StatusBadRequest, uploadIncompleteFailure("上传内容摘要与声明不一致，已拒绝上传"))
-			return
-		}
+	sum := sha256.Sum256(data)
+	actualSHA := hex.EncodeToString(sum[:])
+	if ticket.SHA256 != "" && !strings.EqualFold(actualSHA, ticket.SHA256) {
+		writeJSON(w, http.StatusBadRequest, uploadIncompleteFailure("上传内容摘要与声明不一致，已拒绝上传"))
+		return
 	}
 
 	var buf bytes.Buffer
@@ -198,8 +197,12 @@ func (b *Bridge) handleUploadData(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	if live := b.uploads[id]; live != nil && live.Token == ticket.Token {
 		live.ContentURL = upResp.ContentURL
+		if live.SHA256 == "" {
+			live.SHA256 = actualSHA
+		}
 	}
 	b.mu.Unlock()
+	b.rememberUploadURLSHA256(upResp.ContentURL, actualSHA)
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

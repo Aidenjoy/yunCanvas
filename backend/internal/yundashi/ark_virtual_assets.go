@@ -25,6 +25,7 @@ const (
 	arkVirtualAssetsFileName = "yundashi-ark-assets.json"
 	arkDefaultVideoModel     = "doubao-seedance-2.0"
 	arkLazyRefreshTimeout    = 3 * time.Second
+	arkStatusRefreshThrottle = 4 * time.Second
 )
 
 var (
@@ -36,6 +37,7 @@ type arkVirtualAssetRecord struct {
 	UserID        int    `json:"userId"`
 	Model         string `json:"model,omitempty"`
 	Key           string `json:"key"`
+	SHA256        string `json:"sha256,omitempty"`
 	SourceAssetID string `json:"sourceAssetId,omitempty"`
 	SourceURL     string `json:"sourceUrl"`
 	ArkAssetID    string `json:"arkAssetId"`
@@ -63,11 +65,16 @@ type arkSyncInFlight struct {
 	err  error
 }
 
+const maxArkSHACacheEntries = 512
+
 type arkVirtualAssetStore struct {
-	mu       sync.Mutex
-	loaded   bool
-	records  map[string]arkVirtualAssetRecord
-	inFlight map[string]*arkSyncInFlight
+	mu             sync.Mutex
+	loaded         bool
+	records        map[string]arkVirtualAssetRecord
+	inFlight       map[string]*arkSyncInFlight
+	sourceAssetSHA map[string]string
+	uploadURLSHA   map[string]string
+	lastRefreshAt  map[string]time.Time
 }
 
 var (
@@ -81,12 +88,83 @@ func (b *Bridge) arkStore() *arkVirtualAssetStore {
 	st, ok := arkVirtualStores[b]
 	if !ok {
 		st = &arkVirtualAssetStore{
-			records:  make(map[string]arkVirtualAssetRecord),
-			inFlight: make(map[string]*arkSyncInFlight),
+			records:        make(map[string]arkVirtualAssetRecord),
+			inFlight:       make(map[string]*arkSyncInFlight),
+			sourceAssetSHA: make(map[string]string),
+			uploadURLSHA:   make(map[string]string),
+			lastRefreshAt:  make(map[string]time.Time),
 		}
 		arkVirtualStores[b] = st
 	}
 	return st
+}
+
+func arkUserScopedKey(userID int, key string) string {
+	return strconv.Itoa(userID) + ":" + key
+}
+
+func (b *Bridge) rememberSourceAssetSHA256(sourceAssetID, sha string) {
+	userID := b.currentUserID()
+	id := strings.TrimSpace(sourceAssetID)
+	s := strings.ToLower(strings.TrimSpace(sha))
+	if userID == 0 || id == "" || s == "" {
+		return
+	}
+	st := b.arkStore()
+	st.mu.Lock()
+	if st.sourceAssetSHA == nil {
+		st.sourceAssetSHA = make(map[string]string)
+	}
+	if len(st.sourceAssetSHA) >= maxArkSHACacheEntries {
+		clear(st.sourceAssetSHA)
+	}
+	st.sourceAssetSHA[arkUserScopedKey(userID, id)] = s
+	st.mu.Unlock()
+}
+
+func (b *Bridge) lookupSourceAssetSHA256(sourceAssetID string) string {
+	userID := b.currentUserID()
+	id := strings.TrimSpace(sourceAssetID)
+	if userID == 0 || id == "" {
+		return ""
+	}
+	st := b.arkStore()
+	st.mu.Lock()
+	s := st.sourceAssetSHA[arkUserScopedKey(userID, id)]
+	st.mu.Unlock()
+	return s
+}
+
+func (b *Bridge) rememberUploadURLSHA256(contentURL, sha string) {
+	userID := b.currentUserID()
+	norm := normalizeArkSourceURL(contentURL)
+	s := strings.ToLower(strings.TrimSpace(sha))
+	if userID == 0 || norm == "" || s == "" {
+		return
+	}
+	st := b.arkStore()
+	st.mu.Lock()
+	if st.uploadURLSHA == nil {
+		st.uploadURLSHA = make(map[string]string)
+	}
+	if len(st.uploadURLSHA) >= maxArkSHACacheEntries {
+		clear(st.uploadURLSHA)
+	}
+	st.uploadURLSHA[arkUserScopedKey(userID, norm)] = s
+	st.mu.Unlock()
+}
+
+func (b *Bridge) lookupUploadURLSHA256(rawURL string) string {
+	userID := b.currentUserID()
+	norm := normalizeArkSourceURL(rawURL)
+	if userID == 0 || norm == "" {
+		return ""
+	}
+	st := b.arkStore()
+	st.mu.Lock()
+	s := st.uploadURLSHA[arkUserScopedKey(userID, norm)]
+	st.mu.Unlock()
+	return s
 }
 
 func (b *Bridge) currentUserID() int {
@@ -368,7 +446,11 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	}
 	normURL := normalizeArkSourceURL(sourceURL)
 	sourceAssetID := strings.TrimSpace(req.SourceAssetID)
-	key := strings.TrimSpace(req.SHA256)
+	sha := strings.ToLower(strings.TrimSpace(req.SHA256))
+	if sha == "" && sourceAssetID != "" {
+		sha = b.lookupSourceAssetSHA256(sourceAssetID)
+	}
+	key := sha
 	if key == "" && sourceAssetID != "" {
 		key = "src:" + sourceAssetID
 	}
@@ -388,6 +470,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 				continue
 			}
 			if (sourceAssetID != "" && rec.SourceAssetID == sourceAssetID) ||
+				(sha != "" && strings.EqualFold(rec.SHA256, sha)) ||
 				(normURL != "" && normalizeArkSourceURL(rec.SourceURL) == normURL) {
 				existing = rec
 				hasExisting = true
@@ -400,8 +483,16 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 		}
 	}
 	if hasExisting && existing.ArkAssetID != "" {
+		changed := false
 		if sourceAssetID != "" && existing.SourceAssetID == "" {
 			existing.SourceAssetID = sourceAssetID
+			changed = true
+		}
+		if sha != "" && existing.SHA256 == "" {
+			existing.SHA256 = sha
+			changed = true
+		}
+		if changed {
 			existing.UpdatedAt = time.Now().Unix()
 			st.records[mapKey] = existing
 			if err := b.persistArkStoreLocked(st); err != nil {
@@ -485,6 +576,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 		UserID:        userID,
 		Model:         model,
 		Key:           key,
+		SHA256:        sha,
 		SourceAssetID: sourceAssetID,
 		SourceURL:     sourceURL,
 		ArkAssetID:    assetID,
@@ -588,6 +680,68 @@ func (b *Bridge) GetArkVirtualAssetStatus(ctx context.Context, arkAssetID string
 	return matched, nil
 }
 
+func (b *Bridge) RefreshProcessingArkVirtualAssets(ctx context.Context) error {
+	if !b.isAuthenticated() {
+		return errArkUnauthenticated
+	}
+	userID := b.currentUserID()
+	userPrefix := strconv.Itoa(userID) + ":"
+	now := time.Now()
+	st := b.arkStore()
+	st.mu.Lock()
+	b.ensureArkStoreLoadedLocked(st)
+	if st.lastRefreshAt == nil {
+		st.lastRefreshAt = make(map[string]time.Time)
+	}
+	processingKeys := make(map[string]struct{})
+	var ids []string
+	for _, rec := range st.records {
+		if rec.UserID != userID || normalizeArkAssetStatus(rec.Status) != "Processing" {
+			continue
+		}
+		id := strings.TrimSpace(rec.ArkAssetID)
+		if id == "" {
+			continue
+		}
+		scoped := arkUserScopedKey(userID, id)
+		processingKeys[scoped] = struct{}{}
+		if last, ok := st.lastRefreshAt[scoped]; ok && now.Sub(last) < arkStatusRefreshThrottle {
+			continue
+		}
+		st.lastRefreshAt[scoped] = now
+		ids = append(ids, id)
+	}
+	for k := range st.lastRefreshAt {
+		if strings.HasPrefix(k, userPrefix) {
+			if _, ok := processingKeys[k]; !ok {
+				delete(st.lastRefreshAt, k)
+			}
+		}
+	}
+	st.mu.Unlock()
+
+	if len(ids) == 0 {
+		return nil
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(assetID string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if updated, err := b.GetArkVirtualAssetStatus(ctx, assetID); err == nil && updated != nil && updated.Status != "Processing" {
+				st.mu.Lock()
+				delete(st.lastRefreshAt, arkUserScopedKey(userID, assetID))
+				st.mu.Unlock()
+			}
+		}(id)
+	}
+	wg.Wait()
+	return nil
+}
+
 func (b *Bridge) ListArkVirtualAssets(_ context.Context, pageNumber, pageSize int) ([]map[string]any, error) {
 	if !b.isAuthenticated() {
 		return nil, errArkUnauthenticated
@@ -656,6 +810,7 @@ func (b *Bridge) ResolveActiveArkAssetURI(model, rawURL string) string {
 		return trimmed
 	}
 	normTarget := normalizeArkSourceURL(trimmed)
+	uploadSHA := b.lookupUploadURLSHA256(trimmed)
 	userID := b.currentUserID()
 	st := b.arkStore()
 	st.mu.Lock()
@@ -666,7 +821,9 @@ func (b *Bridge) ResolveActiveArkAssetURI(model, rawURL string) string {
 		if rec.UserID != userID || strings.TrimSpace(rec.ArkAssetID) == "" {
 			continue
 		}
-		if rec.SourceURL != trimmed && (normTarget == "" || normalizeArkSourceURL(rec.SourceURL) != normTarget) {
+		urlMatched := rec.SourceURL == trimmed || (normTarget != "" && normalizeArkSourceURL(rec.SourceURL) == normTarget)
+		shaMatched := uploadSHA != "" && strings.EqualFold(rec.SHA256, uploadSHA)
+		if !urlMatched && !shaMatched {
 			continue
 		}
 		if rec.Status == "Active" {
@@ -753,6 +910,10 @@ func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
 	api.GET("/yundashi/ark/assets/list", func(c *gin.Context) {
 		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 		pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "50"))
+		refresh := strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true") || c.Query("refresh") == "1"
+		if refresh {
+			_ = b.RefreshProcessingArkVirtualAssets(c.Request.Context())
+		}
 		items, err := b.ListArkVirtualAssets(c.Request.Context(), page, pageSize)
 		if err != nil {
 			status := arkHTTPStatusForError(err)

@@ -95,9 +95,14 @@ export async function getYundashiArkAssetStatus(id: string): Promise<ArkVirtualA
     return http.get<ArkVirtualAssetRecord>(`/yundashi/ark/assets/status?id=${encodeURIComponent(id)}`);
 }
 
-export async function listYundashiArkAssets(page = 1, pageSize = 50): Promise<ArkListedAssetItem[]> {
+export async function listYundashiArkAssets(
+    page = 1,
+    pageSize = 50,
+    options?: { refresh?: boolean },
+): Promise<ArkListedAssetItem[]> {
+    const refreshParam = options?.refresh ? "&refresh=true" : "";
     const res = await http.get<{ items?: ArkListedAssetItem[] }>(
-        `/yundashi/ark/assets/list?page=${page}&pageSize=${pageSize}`,
+        `/yundashi/ark/assets/list?page=${page}&pageSize=${pageSize}${refreshParam}`,
     );
     return Array.isArray(res?.items) ? res.items : [];
 }
