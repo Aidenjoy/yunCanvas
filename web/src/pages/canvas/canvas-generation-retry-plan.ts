@@ -282,7 +282,12 @@ export async function resolveRetrySubmissionContext(params: {
     if (!storedVideoFallbackError && !skipStoredVideoRetry && !requiresFreshSubmission && primaryTarget.metadata?.taskId && isRegenerateAllowed(outcome)) {
         return createGenerationRetryContext(primaryTarget.metadata.taskId, primaryTarget.metadata.attemptGroupId);
     }
-    if (primaryTarget.metadata?.taskClientOperationId && !primaryTarget.metadata?.taskId) {
+    const submissionState = primaryTarget.metadata?.generationSubmissionState;
+    if (
+        primaryTarget.metadata?.taskClientOperationId &&
+        !primaryTarget.metadata?.taskId &&
+        (submissionState === "submitting" || submissionState === "unknown")
+    ) {
         return { clientOperationId: primaryTarget.metadata.taskClientOperationId };
     }
     return { clientOperationId: createClientId() };

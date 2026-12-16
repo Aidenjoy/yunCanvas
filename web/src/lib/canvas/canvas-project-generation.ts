@@ -113,6 +113,13 @@ export function runGenerationOperationOnce<T>(clientOperationId: string | undefi
     return running;
 }
 
+function isIdempotencyConflictError(error: unknown): boolean {
+    if (!error || typeof error !== "object") return false;
+    const status = (error as { status?: number }).status;
+    const code = (error as { code?: number }).code;
+    return status === 409 || code === 409;
+}
+
 export async function runCanvasGenerationTaskToConsumer(
     input: Parameters<typeof runBackendCanvasGenerationTask>[0],
     dependencies: {
@@ -127,9 +134,16 @@ export async function runCanvasGenerationTaskToConsumer(
     input = { ...input, clientOperationId: input.clientOperationId || createClientId() };
     return runGenerationOperationOnce(input.clientOperationId, async () => {
         const isCurrent = () => !input.signal?.aborted && (dependencies.isCurrent ? dependencies.isCurrent() : true);
-        const submission = (state: NonNullable<CanvasNodeMetadata["generationSubmissionState"]>) => {
+        const submission = (
+            state: NonNullable<CanvasNodeMetadata["generationSubmissionState"]>,
+            options?: { clearClientOperationId?: boolean },
+        ) => {
             if (!isCurrent()) return;
-            const metadata = { taskClientOperationId: input.clientOperationId, generationSubmissionState: state, taskStage: state === "submitting" ? "正在提交生成任务" : state === "unknown" ? "提交结果待确认，请查询原任务" : undefined };
+            const metadata = {
+                taskClientOperationId: options?.clearClientOperationId ? undefined : input.clientOperationId,
+                generationSubmissionState: state,
+                taskStage: state === "submitting" ? "正在提交生成任务" : state === "unknown" ? "提交结果待确认，请查询原任务" : undefined,
+            };
             // Editor and store are one writer here. Advance the editor's live
             // refs before publishing the store change can trigger persistence.
             dependencies.onSubmission?.(metadata);
@@ -164,7 +178,12 @@ export async function runCanvasGenerationTaskToConsumer(
                 if (boundTask.status === "succeeded") completedTask = boundTask;
             },
         }); } catch (error) {
-            if (!accepted) submission(error instanceof GenerationSubmissionUnknownError ? "unknown" : "rejected");
+            if (!accepted) {
+                submission(
+                    error instanceof GenerationSubmissionUnknownError ? "unknown" : "rejected",
+                    { clearClientOperationId: isIdempotencyConflictError(error) },
+                );
+            }
             throw error;
         }
         if (input.signal?.aborted) throw new DOMException("The operation was aborted", "AbortError");
