@@ -761,6 +761,15 @@ func buildBridgeCatalogItem(m bridgeCatalogModel, pricing *pricingEntry, overrid
 			item[k] = v
 		}
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.ID)), "doubao-seedance-2.5") {
+		if vc, ok := item["videoCapabilities"].(map[string]any); ok {
+			if _, exists := vc["taskTypeConstraints"]; !exists {
+				vc["taskTypeConstraints"] = true
+			}
+		} else {
+			item["videoCapabilities"] = map[string]any{"taskTypeConstraints": true}
+		}
+	}
 	syncBridgeCatalogAliases(item)
 	return item
 }

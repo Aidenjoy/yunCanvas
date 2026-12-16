@@ -3,6 +3,7 @@ package generation
 import (
 	"testing"
 
+	"infinite-canvas/backend/internal/beeftv"
 	"infinite-canvas/backend/internal/modelcatalog"
 )
 
@@ -26,5 +27,24 @@ func TestManagedVideoOnlySendsControlsDeclaredByServer(t *testing.T) {
 	}
 	if taskInputFromCanvas(input).Config.VideoCapabilitiesVersion == nil {
 		t.Fatal("generation validator lost the server capability version")
+	}
+}
+
+func TestApplyManagedVideoTaskTypeConstraintsForcesAdaptiveForFrameRoles(t *testing.T) {
+	var ref beeftv.LocalMediaReference
+	ref.Kind = "image"
+	ref.Role = "first_frame"
+	refs := []beeftv.LocalMediaReference{ref}
+	for _, profile := range []*modelcatalog.VideoCapabilityConfig{nil, {TaskTypeConstraints: false}} {
+		options := map[string]any{"aspect_ratio": "16:9"}
+		applyManagedVideoTaskTypeConstraints(profile, "image_to_video", refs, options)
+		if options["aspect_ratio"] != "adaptive" {
+			t.Fatalf("expected aspect_ratio=adaptive for image_to_video with frame role, got %v", options["aspect_ratio"])
+		}
+	}
+	refOptions := map[string]any{"aspect_ratio": "16:9"}
+	applyManagedVideoTaskTypeConstraints(&modelcatalog.VideoCapabilityConfig{TaskTypeConstraints: false}, "reference_to_video", refs, refOptions)
+	if refOptions["aspect_ratio"] != "16:9" {
+		t.Fatalf("expected reference_to_video without TaskTypeConstraints to keep 16:9, got %v", refOptions["aspect_ratio"])
 	}
 }

@@ -75,6 +75,10 @@
 | `web/src/lib/canvas/canvas-image-history-tasks.ts` | 跳过已删除资产的历史任务并兜底解析异常，避免预览白屏 | 纯防御性容错，正常资产与任务行为完全不变 |
 | `web/test/canvas-image-history.test.tsx` | 已删除资产与异常解析兜底单测 | 仅测试文件，不影响运行时 |
 | `web/src/components/canvas/canvas-context-menu.tsx` | 图片节点右键菜单挂载「存入云端素材库」与「提交方舟审核」 | 仅在 `brand` 激活且存在图片内容时渲染，无品牌契约完全不渲染 |
+| `web/src/services/api/task-center.ts` | 为 `queryGenerationTask` 与 `listGenerationTasks` 显式设置 15s 超时，并将 `waitForGenerationTask` 连续失败容忍上限从 5 次放宽至 15 次 | 防止 4s 默认超时与瞬时抖动导致轮询提前中断、画布节点卡死在生成中 |
+| `backend/internal/generation/managed_video_media.go` | `image_to_video` 解析出首帧/尾帧角色时无条件将 `aspect_ratio` 设为 `adaptive` | 防止历史快照未携带 `TaskTypeConstraints` 时透传 `16:9` 触发 `InvalidParameter.TaskTypeConstraint` |
+| `backend/internal/generation/managed_video_capability_test.go` | 补充首尾帧模式下强制归一化 `aspect_ratio=adaptive` 的单测 | 仅测试文件，不影响运行时 |
+| `web/src/components/video-settings-panel.tsx` | 切换到首帧或首尾帧模式时同步将 `config.size` 回写为 `adaptive` | 保证前端配置与受约束模式一致 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 
