@@ -66,6 +66,11 @@
 | `web/src/components/layout/workspace-sidebar-update.tsx` | 品牌态隐藏上游禁用更新按钮（由 `YundashiUpdateBadge` 接管） | 无契约时保持原版更新按钮 |
 | `web/src/components/model-provider-menu.tsx` | 未选过供应商或已选供应商不存在时，合成「全部供应商」分组（`groups.flatMap`），并在弹层顶部提供该选项；`groups.length > 1` 时才出现 | 单供应商或已显式选过供应商时行为不变；供应商偏好按原 `rememberModelProvider` 通道存储 |
 | `web/src/pages/canvas/canvas-generation-orchestration.ts` | `resolveVideoEditNodeDraft` 的候选模型改用 `selectableModelsByCapability(..., "video")` 白名单过滤，兜底取目录内首个可用视频模型 | 候选仍在目录内时结果与原逻辑一致；仅剔除已下线/停用渠道的旧模型 |
+| `web/src/pages/canvas/canvas-generation-retry-plan.ts` | 收紧 `resolveRetrySubmissionContext` 复用旧 `taskClientOperationId` 的条件，仅在 `submitting`/`unknown` 时复用，`rejected` 强制生成新 ID | 仅修复 `rejected` 状态重试 409 幂等冲突，不影响正常提交与查询 |
+| `web/src/pages/canvas/canvas-generation-retry-plan.test.ts` | `resolveRetrySubmissionContext` 幂等键复用/刷新单测 | 仅测试文件，不影响运行时 |
+| `web/src/lib/canvas/canvas-project-generation.ts` | `runCanvasGenerationTaskToConsumer` 在 HTTP `409` 幂等冲突时清理节点 metadata 上残留的 `taskClientOperationId` | 非 `409` 错误行为完全不变 |
+| `web/src/pages/assets/assets-grid-cards.tsx` | 个人资产库图片卡片操作区挂载 `<SyncToCloudAssetButton />` | 仅在 `brand` 激活且 `asset.kind === "image"` 时渲染，无品牌契约返回 `null` |
+| `web/src/pages/assets/assets-generation-history.tsx` | 生成历史库图片卡片悬停操作栏挂载 `<SyncToCloudAssetButton />` | 仅在 `brand` 激活且 `asset.kind === "image"` 时渲染，无品牌契约返回 `null` |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

@@ -327,6 +327,143 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 		})
 	})
 
+	api.POST("/yundashi/source-assets/import-local", func(c *gin.Context) {
+		if !b.isAuthenticated() {
+			c.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "msg": "请先登录账号后再存入云端素材库"})
+			return
+		}
+		var req struct {
+			URL        string `json:"url"`
+			StorageKey string `json:"storageKey"`
+			Name       string `json:"name"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "请求参数格式错误"})
+			return
+		}
+		rawURL := strings.TrimSpace(req.URL)
+		storageKey := strings.TrimSpace(req.StorageKey)
+
+		var data []byte
+		var contentType string
+		var filename string
+		var err error
+
+		switch {
+		case strings.HasPrefix(strings.ToLower(rawURL), "data:"):
+			commaIdx := strings.IndexByte(rawURL, ',')
+			if commaIdx < 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "无效的 data URL"})
+				return
+			}
+			meta := rawURL[5:commaIdx]
+			if semiIdx := strings.IndexByte(meta, ';'); semiIdx >= 0 {
+				contentType = strings.TrimSpace(meta[:semiIdx])
+			} else {
+				contentType = strings.TrimSpace(meta)
+			}
+			data, err = base64.StdEncoding.DecodeString(rawURL[commaIdx+1:])
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "图片 Base64 解码失败"})
+				return
+			}
+			filename = strings.TrimSpace(req.Name)
+		case strings.HasPrefix(strings.ToLower(rawURL), "http://") || strings.HasPrefix(strings.ToLower(rawURL), "https://"):
+			data, contentType, filename, err = b.DownloadSourceAsset(c.Request.Context(), rawURL, req.Name)
+			if err != nil {
+				c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "读取图片失败：" + err.Error()})
+				return
+			}
+		case strings.HasPrefix(rawURL, "/") || strings.HasPrefix(storageKey, "resource:"):
+			relPath := rawURL
+			if !strings.HasPrefix(relPath, "/") {
+				resID := strings.TrimPrefix(storageKey, "resource:")
+				relPath = "/api/resources/" + url.PathEscape(resID) + "/file"
+			}
+			host := strings.TrimSpace(c.Request.Host)
+			hostname := host
+			if colonIdx := strings.LastIndex(host, ":"); colonIdx > 0 {
+				hostname = host[:colonIdx]
+			}
+			if hostname != "127.0.0.1" && hostname != "localhost" {
+				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持从本地服务读取资源"})
+				return
+			}
+			localReq, reqErr := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, "http://"+host+relPath, nil)
+			if reqErr != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "构建本地资源请求失败"})
+				return
+			}
+			for _, h := range []string{"Authorization", "Cookie", "X-Owner-Token", "Origin"} {
+				if v := c.Request.Header.Get(h); v != "" {
+					localReq.Header.Set(h, v)
+				}
+			}
+			localResp, doErr := b.tokenHTTPClient().Do(localReq)
+			if doErr != nil {
+				c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "读取本地图片失败：" + doErr.Error()})
+				return
+			}
+			defer localResp.Body.Close()
+			if localResp.StatusCode < 200 || localResp.StatusCode >= 300 {
+				c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": fmt.Sprintf("读取本地图片失败（HTTP %d）", localResp.StatusCode)})
+				return
+			}
+			data, err = io.ReadAll(io.LimitReader(localResp.Body, maxSourceAssetUpload+1))
+			if err != nil {
+				c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "读取本地图片流失败"})
+				return
+			}
+			contentType = strings.TrimSpace(localResp.Header.Get("Content-Type"))
+			filename = strings.TrimSpace(req.Name)
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "缺少有效的图片地址或本地资源标识"})
+			return
+		}
+
+		if len(data) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "图片内容为空"})
+			return
+		}
+		if len(data) > maxSourceAssetUpload {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "图片大小超过 100MB 限制"})
+			return
+		}
+		if contentType == "" || strings.EqualFold(contentType, "application/octet-stream") {
+			contentType = http.DetectContentType(data)
+		}
+		if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持将图片存入云端素材库"})
+			return
+		}
+		if filename == "" {
+			filename = "image"
+		}
+		if path.Ext(filename) == "" {
+			exts, _ := mime.ExtensionsByType(contentType)
+			if len(exts) > 0 {
+				filename += exts[0]
+			} else {
+				filename += ".png"
+			}
+		}
+
+		item, err := b.UploadSourceAsset(c.Request.Context(), filename, "image", req.Name, data)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "上传到云端素材库失败：" + err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"data": gin.H{
+				"sourceAssetId": item.ID,
+				"url":           item.SourceURL,
+				"item":          item,
+			},
+			"msg": "ok",
+		})
+	})
+
 	api.POST("/yundashi/source-assets/upload", func(c *gin.Context) {
 		file, header, err := c.Request.FormFile("file")
 		if err != nil {
