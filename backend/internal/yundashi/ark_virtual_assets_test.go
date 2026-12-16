@@ -851,6 +851,58 @@ func TestVerifyActiveReconcilesAgainstSourceAssets(t *testing.T) {
 	}
 }
 
+func TestSyncVirtualArkAssetReturnsLatestFailedAndStatus404Chinese(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-now-failed":
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-now-failed","status":"Failed","error_message":"image rejected"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-deleted-404":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"NotFound","message":"asset not found"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       232,
+		Username:     "u232",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     232,
+		Model:      "doubao-seedance-2.0",
+		Origin:     arkOriginDesktopUpload,
+		Key:        "k-failed",
+		SourceURL:  "https://tos.example.com/failed.png",
+		ArkAssetID: "ark-now-failed",
+		Status:     "Active",
+	})
+
+	rec, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL: "https://tos.example.com/failed.png",
+	})
+	if err != nil || rec.Status != "Failed" || rec.Error != "image rejected" {
+		t.Fatalf("expected latest Failed status, got %+v, err=%v", rec, err)
+	}
+
+	router := gin.New()
+	registerArkVirtualAssetRoutes(router.Group("/api"), b)
+	req := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/status?id=ark-deleted-404", nil)
+	httpRec := httptest.NewRecorder()
+	router.ServeHTTP(httpRec, req)
+	if httpRec.Code != http.StatusNotFound || !strings.Contains(httpRec.Body.String(), "方舟素材不存在，请重新提交审核") {
+		t.Fatalf("expected 404 with Chinese message, got (%d, %s)", httpRec.Code, httpRec.Body.String())
+	}
+}
+
 func TestSyncVirtualArkAssetAutoComputesSHA256FromSourceURL(t *testing.T) {
 	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
 

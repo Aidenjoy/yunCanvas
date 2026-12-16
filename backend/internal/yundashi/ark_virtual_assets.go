@@ -379,7 +379,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 		case "Active":
 			st.mu.Unlock()
 			checked, checkErr := b.GetArkVirtualAssetStatus(ctx, existing.ArkAssetID)
-			if checkErr == nil && checked != nil && checked.Status == "Active" {
+			if checkErr == nil && checked != nil {
 				return checked, nil
 			}
 			if !errors.Is(checkErr, errArkNotFound) {
@@ -577,6 +577,7 @@ func (b *Bridge) reconcileArkStoreAgainstSourceAssets(ctx context.Context) error
 	validSourceIDs := make(map[string]struct{})
 	validArkIDs := make(map[string]struct{})
 	const maxPages = 20
+	incomplete := false
 	for page := 0; page < maxPages; page++ {
 		startIdx := page * sourceAssetsPageSize
 		reqPath := "/pg/source-assets?start_idx=" + strconv.Itoa(startIdx)
@@ -609,6 +610,13 @@ func (b *Bridge) reconcileArkStoreAgainstSourceAssets(ctx context.Context) error
 		if len(parsed.Assets) < sourceAssetsPageSize {
 			break
 		}
+		if page == maxPages-1 {
+			incomplete = true
+		}
+	}
+	if incomplete {
+		log.Printf("[yundashi] source-assets reconciliation reached maxPages=%d; skipping local pruning", maxPages)
+		return nil
 	}
 
 	st := b.arkStore()
@@ -855,6 +863,8 @@ func arkHTTPStatusForError(err error) int {
 	switch {
 	case errors.Is(err, errArkUnauthenticated):
 		return http.StatusUnauthorized
+	case errors.Is(err, errArkNotFound):
+		return http.StatusNotFound
 	case errors.Is(err, errArkBadRequest):
 		return http.StatusBadRequest
 	default:
@@ -868,6 +878,9 @@ func arkErrorMessage(err error) string {
 	}
 	if errors.Is(err, errArkUnauthenticated) {
 		return "请先登录账号后再使用方舟素材库"
+	}
+	if errors.Is(err, errArkNotFound) {
+		return "方舟素材不存在，请重新提交审核"
 	}
 	msg := strings.TrimSpace(err.Error())
 	lower := strings.ToLower(msg)

@@ -240,14 +240,21 @@ func (b *Bridge) reconcileSourceAssetArkChannel(userID int, sourceAssetID, sourc
 		if recSHA == "" {
 			recSHA = st.sourceAssetSHA[arkUserScopedKey(userID, sid)]
 		}
+		if existingKey != "" && (existing.Origin == "" || existing.Origin == arkOriginDesktopUpload) && existing.Status == "Active" && existing.ArkAssetID != "" && existing.ArkAssetID != arkAssetID {
+			return
+		}
+		nextOrigin := arkOriginServerChannel
+		if existingKey != "" && (existing.Origin == "" || existing.Origin == arkOriginDesktopUpload) {
+			nextOrigin = existing.Origin
+		}
 		mapKey := existingKey
 		if mapKey == "" {
 			mapKey = arkRecordMapKey(userID, recModel, recKey)
 		}
-		st.records[mapKey] = arkVirtualAssetRecord{
+		nextRec := arkVirtualAssetRecord{
 			UserID:        userID,
 			Model:         recModel,
-			Origin:        arkOriginServerChannel,
+			Origin:        nextOrigin,
 			Key:           recKey,
 			SHA256:        recSHA,
 			SourceAssetID: sid,
@@ -259,6 +266,17 @@ func (b *Bridge) reconcileSourceAssetArkChannel(userID int, sourceAssetID, sourc
 			Error:         arkError,
 			UpdatedAt:     time.Now().Unix(),
 		}
+		if existingKey != "" &&
+			existing.ArkAssetID == nextRec.ArkAssetID &&
+			existing.Status == nextRec.Status &&
+			existing.Error == nextRec.Error &&
+			existing.SourceURL == nextRec.SourceURL &&
+			existing.Origin == nextRec.Origin &&
+			existing.SourceAssetID == nextRec.SourceAssetID &&
+			existing.SHA256 == nextRec.SHA256 {
+			return
+		}
+		st.records[mapKey] = nextRec
 		if err := b.persistArkStoreLocked(st); err != nil {
 			log.Printf("[yundashi] persist ark virtual assets failed: %v", err)
 		}
