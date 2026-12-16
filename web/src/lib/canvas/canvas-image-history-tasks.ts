@@ -56,8 +56,19 @@ function historyItemsFromTask(task: GenerationTask, nodeId: string, resetEpochMs
         || (outputIds.length === 1 && outputIds[0] === nodeId)
         || (outputIds.length === 0 && meta?.sourceNodeId === nodeId);
     if (!matchesNode) return [];
+    const outputs = task.outputs || [];
+    const onlyDeletedOutputs = outputs.length > 0 && outputs.every((output) => output.materializationErrorCode === "asset_deleted");
+    if (onlyDeletedOutputs) return [];
+    if (!task.resultJson?.trim() && !outputs.some((output) => Boolean(output.resourceId?.trim()))) return [];
 
-    const parsed = parseBackendGenerationResult(task);
+    let parsed: ReturnType<typeof parseBackendGenerationResult>;
+    try {
+        parsed = parseBackendGenerationResult(task);
+    } catch {
+        // List summaries omit resultJson and deleted/unmaterialized outputs carry no
+        // resourceId; a tombstoned task must not crash viewer render/history backfill.
+        return [];
+    }
     let config: Record<string, unknown> | undefined;
     if (task.inputJson?.trim()) {
         try {
