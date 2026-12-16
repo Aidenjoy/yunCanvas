@@ -41,7 +41,7 @@
 | `web/src/pages/plugins/index.tsx` | 插件卡片描述将 `BeefTV` 动态替换为 `brand.productName` | 无品牌契约时保留原描述 |
 | `web/vite.config.ts` | 开发代理 `/api` 与 `/api/ops` 设为 `changeOrigin: false` 保持同源并按 `VITE_OWNER_TOKEN_FILE` 注入 `X-Beeftv-Owner` | 仅作用于 `vite dev` 代理，生产包不受影响 |
 | `web/src/hooks/use-external-asset-sources.ts` | 品牌态下接入 `useYundashiSourceAssets` 云端源素材 | `brand === null` 时返回原版 `createLocalExternalAssetSourceState()` |
-| `web/src/pages/assets/index.tsx` | 品牌态下展示「云端源素材」切换按钮与面板 | `brand === null` 时保持原版个人资产库 |
+| `web/src/pages/assets/index.tsx` | 品牌态下展示「云端源素材」切换按钮与面板，切入云端素材库视图时隐藏顶部本地类型筛选栏并同步标题为「云端素材库」 | `brand === null` 时保持原版个人资产库 |
 | `web/src/pages/settings/prompt-preferences-pane.tsx` | 品牌态下展示「云端 Prompt 模板库」面板 | `brand === null` 时保持原版提示词设置 |
 | `backend/internal/modelcatalog/admission.go` | `yundashi.IsUtokenOnly()` 下放行内置托管渠道 `beeftv` | 未激活时保持原版校验 |
 | `web/src/services/api/web-search.ts` | 联网搜索默认提示读 `brand.productName` | 默认回退 `"BeefTV"` |

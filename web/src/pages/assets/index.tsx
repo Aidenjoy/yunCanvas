@@ -38,6 +38,7 @@ export function buildAssetsCreateMenuItems(
 export default function AssetsPage() {
     const c = useAssetsPageController();
     const [showCloudSource, setShowCloudSource] = useState(false);
+    const isCloudSourceView = showCloudSource && Boolean(useUserStore.getState().brand);
 
     if (c.sourceTab === "history") {
         const localHistoryAssets = c.activeAssets;
@@ -138,7 +139,7 @@ export default function AssetsPage() {
             <WorkspacePage grid className="library-page assets-library-page canvas-library-page collection-page">
                 <CollectionHeader
                     className="assets-library-hero"
-                    title="个人资产库"
+                    title={isCloudSourceView ? "云端素材库" : "个人资产库"}
                     search={{ value: c.keyword, placeholder: "搜索资产", onChange: (value) => { c.setPage(1); c.setKeyword(value); } }}
                     actions={<>
                         <button type="button" className={cn("assets-header-compact-button assets-filter-toggle-button", c.filtersOpen && "is-active")} aria-label="筛选资产" title="筛选资产" aria-pressed={c.filtersOpen} onClick={() => c.setFiltersOpen((open) => !open)}><SlidersHorizontal className="size-4" /></button>
@@ -153,10 +154,10 @@ export default function AssetsPage() {
                         () => c.assetArchiveInputRef.current?.click(),
                     )}
                     navigationLabel="资产类型"
-                    tabs={kindOptions.map((option) => ({ ...option, count: c.kindCounts.get(option.value) ?? 0 }))}
+                    tabs={isCloudSourceView ? [] : kindOptions.map((option) => ({ ...option, count: c.kindCounts.get(option.value) ?? 0 }))}
                     value={c.kindFilter}
                     onChange={(value) => { c.setKindFilter(value as AssetKind | "all"); c.setPage(1); }}
-                    trailing={<>
+                    trailing={isCloudSourceView ? undefined : (<>
                         <div className="assets-view-toggle" role="group" aria-label="资产视图">
                             <button type="button" className={c.assetViewMode === "grid" ? "is-active" : ""} aria-pressed={c.assetViewMode === "grid"} title="网格视图" onClick={() => c.setAssetViewMode("grid")}><LayoutGrid className="size-3.5" /><span className="sr-only">网格视图</span></button>
                             <button type="button" className={c.assetViewMode === "list" ? "is-active" : ""} aria-pressed={c.assetViewMode === "list"} title="列表视图" onClick={() => c.setAssetViewMode("list")}><List className="size-3.5" /><span className="sr-only">列表视图</span></button>
@@ -166,7 +167,7 @@ export default function AssetsPage() {
                                 options={[{ label: "时间倒序", value: "updated_desc" }, { label: "时间正序", value: "updated_asc" }, { label: "名称排序", value: "name_asc" }]}
                                 onChange={(value) => c.setSortOrder(value as AssetSortOrder)} />
                         </label>
-                    </>}
+                    </>)}
                 />
 
                 <div className="collection-content assets-collection-content">
