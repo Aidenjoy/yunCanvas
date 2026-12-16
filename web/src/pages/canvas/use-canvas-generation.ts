@@ -14,6 +14,7 @@ import { useTaskDetails } from "@/hooks/use-task-details";
 import { readNodeLiveTaskTelemetry } from "@/stores/use-generation-task-telemetry";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { resolveCanvasWorkspaceProjectTitle } from "@/lib/canvas/canvas-workspace-project";
+import { useCanvasLoadingNodeReconciler } from "@/components/yundashi/use-canvas-loading-node-reconciler";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { CANVAS_LEAVE_ABORT_REASON } from "./canvas-generation-executor-types";
 import { isLocalWorkspaceMode } from "@/services/workspace-mode";
@@ -723,7 +724,9 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                 const metadata = node.metadata;
                 if (!metadata || metadata.status !== NODE_STATUS_LOADING || metadata.content || metadata.taskId || metadata.taskClientOperationId || metadata.agentGenerationContinuation?.status === "pending" || generationRequestsRef.current.has(node.id)) return node;
                 changed = true;
-                return {
+                useCanvasLoadingNodeReconciler({ projectId, projectLoaded, localMode, nodes, nodesRef, setNodes, applyGenerationTaskResult });
+
+    return {
                     ...node,
                     metadata: {
                         ...metadata,
@@ -771,6 +774,8 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
             });
         });
     }, [domainProjectId, localMode, message, nodes, projectId, projectLoaded, saveGeneratedAsset]);
+
+    useCanvasLoadingNodeReconciler({ projectId, projectLoaded, localMode, nodes, nodesRef, setNodes, applyGenerationTaskResult });
 
     return {
         applyGenerationTaskResult,

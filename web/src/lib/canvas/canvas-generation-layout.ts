@@ -1,5 +1,5 @@
 import { CanvasNodeType, type CanvasNodeData, type Position } from "@/types/canvas";
-import { canvasMediaNodeOrigin, canvasMediaNodeRole, isSeedreamLayerOutput } from "@/lib/canvas/canvas-node-semantics";
+import { isSeedreamLayerOutput } from "@/lib/canvas/canvas-node-semantics";
 
 type Size = {
     width: number;
@@ -18,11 +18,7 @@ export function canGenerateImageInPlace(sourceNode: CanvasNodeData | undefined) 
 export function canGenerateMediaInPlace(sourceNode: CanvasNodeData | undefined, mediaType: typeof CanvasNodeType.Image | typeof CanvasNodeType.Video | typeof CanvasNodeType.Audio) {
     if (sourceNode?.type !== mediaType) return false;
     if (sourceNode.metadata?.generationResultPlacement) return sourceNode.metadata.generationResultPlacement === "replace-node";
-    if (!sourceNode.metadata?.content) return true;
-    if (canvasMediaNodeRole(sourceNode) === "generator") return true;
-    if (canvasMediaNodeOrigin(sourceNode) === "generated" && Boolean((sourceNode.metadata?.composerContent || sourceNode.metadata?.prompt)?.trim())) return true;
-    // 兼容显式落点字段引入前创建的复制节点和版本节点。
-    return Boolean(sourceNode.metadata?.copiedFromNodeId || sourceNode.metadata?.versionOfNodeId);
+    return !sourceNode.metadata?.content;
 }
 
 export function canGenerateTextInPlace(sourceNode: CanvasNodeData | undefined) {

@@ -36,8 +36,8 @@ describe("canGenerateImageInPlace", () => {
     test("生成器首次生成和再生成都复用原节点", () => {
         expect(canGenerateImageInPlace(node("empty", 0, 0))).toBe(true);
         expect(canGenerateImageInPlace({ ...node("generator", 0, 0), metadata: { nodeRole: "generator" } })).toBe(true);
-        expect(canGenerateImageInPlace({ ...node("generator-result", 0, 0), metadata: { nodeRole: "generator", content: "image-url" } })).toBe(true);
-        expect(canGenerateImageInPlace({ ...node("generated-result", 0, 0), metadata: { nodeRole: "result", resultOrigin: "generated", generationType: "generation", prompt: "revise", content: "image-url" } })).toBe(true);
+        expect(canGenerateImageInPlace({ ...node("generator-result", 0, 0), metadata: { nodeRole: "generator", content: "image-url" } })).toBe(false);
+        expect(canGenerateImageInPlace({ ...node("generated-result", 0, 0), metadata: { nodeRole: "result", resultOrigin: "generated", generationType: "generation", prompt: "revise", content: "image-url" } })).toBe(false);
         expect(canGenerateImageInPlace({ ...node("result", 0, 0), metadata: { content: "image-url" } })).toBe(false);
         expect(canGenerateImageInPlace({ ...node("derived-result", 0, 0), metadata: { nodeRole: "result", resultOrigin: "derived", prompt: "source", content: "image-url" } })).toBe(false);
         expect(canGenerateImageInPlace({ ...node("copy", 0, 0), metadata: { nodeRole: "result", content: "image-url", generationResultPlacement: "replace-node" } })).toBe(true);
