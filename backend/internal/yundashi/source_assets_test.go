@@ -2,6 +2,7 @@ package yundashi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -173,7 +174,7 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	req2.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()
 	rAuth.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusBadRequest || !strings.Contains(rec2.Body.String(), "仅支持将图片存入云端素材库") {
+	if rec2.Code != http.StatusBadRequest || !strings.Contains(rec2.Body.String(), "仅支持 PNG、JPEG、WebP、GIF 格式图片存入云端素材库") {
 		t.Fatalf("non-image = (%d, %s)", rec2.Code, rec2.Body.String())
 	}
 
@@ -184,5 +185,55 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	rAuth.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusOK || !strings.Contains(rec3.Body.String(), `"sourceAssetId":"321"`) || !strings.Contains(rec3.Body.String(), `"url":"https://cdn.example.com/321.png"`) {
 		t.Fatalf("valid image = (%d, %s)", rec3.Code, rec3.Body.String())
+	}
+
+	// 2c. data:image/png;base64,... -> 200
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	req4 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+dataURL+`","name":"inline.png"}`))
+	req4.Header.Set("Content-Type", "application/json")
+	rec4 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK || !strings.Contains(rec4.Body.String(), `"sourceAssetId":"321"`) {
+		t.Fatalf("data url = (%d, %s)", rec4.Code, rec4.Body.String())
+	}
+
+	// 2d. storageKey: "resource:abc" with loopback server -> 200
+	localResSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/resources/abc/file" {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer localResSrv.Close()
+	localHost := strings.TrimPrefix(localResSrv.URL, "http://")
+	req5 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"storageKey":"resource:abc","name":"local.png"}`))
+	req5.Host = localHost
+	req5.Header.Set("Content-Type", "application/json")
+	rec5 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusOK || !strings.Contains(rec5.Body.String(), `"sourceAssetId":"321"`) {
+		t.Fatalf("storageKey = (%d, %s)", rec5.Code, rec5.Body.String())
+	}
+
+	// 2e. Illegal local path -> 400
+	req6 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"/api/settings"}`))
+	req6.Host = localHost
+	req6.Header.Set("Content-Type", "application/json")
+	rec6 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec6, req6)
+	if rec6.Code != http.StatusBadRequest {
+		t.Fatalf("illegal local path = (%d, %s)", rec6.Code, rec6.Body.String())
+	}
+
+	// 2f. Non-loopback host -> 400
+	req7 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"/api/resources/abc/file"}`))
+	req7.Host = "evil.example.com"
+	req7.Header.Set("Content-Type", "application/json")
+	rec7 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec7, req7)
+	if rec7.Code != http.StatusBadRequest {
+		t.Fatalf("non-loopback host = (%d, %s)", rec7.Code, rec7.Body.String())
 	}
 }

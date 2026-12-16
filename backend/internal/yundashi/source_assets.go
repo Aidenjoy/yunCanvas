@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -286,6 +287,31 @@ func (b *Bridge) DownloadSourceAsset(ctx context.Context, sourceURL, preferredNa
 	return data, contentType, filename, nil
 }
 
+func isLoopbackHost(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return false
+	}
+	hostname, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		hostname = strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "[")
+	}
+	if strings.EqualFold(hostname, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(hostname)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isAllowedSourceImageMediaType(mediaType string) bool {
+	switch mediaType {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
 // RegisterSourceAssetRoutes mounts /api/yundashi/source-assets/* routes when yundashi.Active() is true.
 func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 	if b == nil {
@@ -332,6 +358,7 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			c.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "msg": "请先登录账号后再存入云端素材库"})
 			return
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(base64.StdEncoding.EncodedLen(maxSourceAssetUpload))+1<<20)
 		var req struct {
 			URL        string `json:"url"`
 			StorageKey string `json:"storageKey"`
@@ -362,7 +389,12 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			} else {
 				contentType = strings.TrimSpace(meta)
 			}
-			data, err = base64.StdEncoding.DecodeString(rawURL[commaIdx+1:])
+			payload := rawURL[commaIdx+1:]
+			if len(payload) > base64.StdEncoding.EncodedLen(maxSourceAssetUpload) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "图片大小超过 100MB 限制"})
+				return
+			}
+			data, err = base64.StdEncoding.DecodeString(payload)
 			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "图片 Base64 解码失败"})
 				return
@@ -376,20 +408,22 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			}
 		case strings.HasPrefix(rawURL, "/") || strings.HasPrefix(storageKey, "resource:"):
 			relPath := rawURL
-			if !strings.HasPrefix(relPath, "/") {
+			if strings.HasPrefix(relPath, "/") {
+				cleaned := path.Clean(relPath)
+				if !strings.HasPrefix(cleaned, "/api/resources/") || strings.Contains(relPath, "..") {
+					c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持读取 /api/resources/ 本地资源"})
+					return
+				}
+				relPath = cleaned
+			} else {
 				resID := strings.TrimPrefix(storageKey, "resource:")
 				relPath = "/api/resources/" + url.PathEscape(resID) + "/file"
 			}
-			host := strings.TrimSpace(c.Request.Host)
-			hostname := host
-			if colonIdx := strings.LastIndex(host, ":"); colonIdx > 0 {
-				hostname = host[:colonIdx]
-			}
-			if hostname != "127.0.0.1" && hostname != "localhost" {
+			if !isLoopbackHost(c.Request.Host) {
 				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持从本地服务读取资源"})
 				return
 			}
-			localReq, reqErr := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, "http://"+host+relPath, nil)
+			localReq, reqErr := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, "http://"+c.Request.Host+relPath, nil)
 			if reqErr != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "构建本地资源请求失败"})
 				return
@@ -429,11 +463,20 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "图片大小超过 100MB 限制"})
 			return
 		}
-		if contentType == "" || strings.EqualFold(contentType, "application/octet-stream") {
-			contentType = http.DetectContentType(data)
+		mediaType, _, parseErr := mime.ParseMediaType(contentType)
+		if parseErr != nil {
+			mediaType = strings.ToLower(strings.TrimSpace(contentType))
 		}
-		if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
-			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持将图片存入云端素材库"})
+		if mediaType == "" || mediaType == "application/octet-stream" {
+			detected := http.DetectContentType(data)
+			if parsed, _, err := mime.ParseMediaType(detected); err == nil {
+				mediaType = parsed
+			} else {
+				mediaType = strings.ToLower(strings.TrimSpace(detected))
+			}
+		}
+		if !isAllowedSourceImageMediaType(mediaType) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持 PNG、JPEG、WebP、GIF 格式图片存入云端素材库"})
 			return
 		}
 		if filename == "" {
