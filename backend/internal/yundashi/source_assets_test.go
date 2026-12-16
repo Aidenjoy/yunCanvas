@@ -134,10 +134,10 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/img/ok.png":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resources/ok.png":
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(pngBytes)
-		case r.Method == http.MethodGet && r.URL.Path == "/txt/not-image.txt":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resources/not-image.txt":
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("hello plain text"))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/session":
@@ -170,7 +170,9 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	RegisterSourceAssetRoutes(rAuth.Group("/api"), authBridge)
 
 	// 2a. Non-image -> 400 with Chinese message
-	req2 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+srv.URL+`/txt/not-image.txt","name":"bad.txt"}`))
+	srvHost := strings.TrimPrefix(srv.URL, "http://")
+	req2 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+srv.URL+`/api/resources/not-image.txt","name":"bad.txt"}`))
+	req2.Host = srvHost
 	req2.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()
 	rAuth.ServeHTTP(rec2, req2)
@@ -179,7 +181,8 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	}
 
 	// 2b. Valid image -> 200 with sourceAssetId & url
-	req3 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+srv.URL+`/img/ok.png","name":"ok.png"}`))
+	req3 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+srv.URL+`/api/resources/ok.png","name":"ok.png"}`))
+	req3.Host = srvHost
 	req3.Header.Set("Content-Type", "application/json")
 	rec3 := httptest.NewRecorder()
 	rAuth.ServeHTTP(rec3, req3)
@@ -249,6 +252,23 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	rAuth.ServeHTTP(rec7, req7)
 	if rec7.Code != http.StatusBadRequest {
 		t.Fatalf("non-loopback host = (%d, %s)", rec7.Code, rec7.Body.String())
+	}
+
+	// 2g. Cross-port / non-resource loopback URL -> 400 without forwarding X-Desktop-Token
+	var secretHit atomic.Int32
+	secretSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secretHit.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer secretSrv.Close()
+	req8 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+secretSrv.URL+`/secret"}`))
+	req8.Host = localHost
+	req8.Header.Set("Content-Type", "application/json")
+	req8.Header.Set("X-Desktop-Token", "dt-secret")
+	rec8 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec8, req8)
+	if rec8.Code != http.StatusBadRequest || secretHit.Load() != 0 {
+		t.Fatalf("cross-port loopback = (%d, %s), secretHit=%d", rec8.Code, rec8.Body.String(), secretHit.Load())
 	}
 }
 

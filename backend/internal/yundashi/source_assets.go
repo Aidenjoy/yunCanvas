@@ -461,7 +461,16 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			filename = strings.TrimSpace(req.Name)
 		case strings.HasPrefix(strings.ToLower(rawURL), "http://") || strings.HasPrefix(strings.ToLower(rawURL), "https://"):
 			if parsed, parseErr := url.Parse(rawURL); parseErr == nil && isLoopbackHost(parsed.Host) {
-				localReq, reqErr := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, rawURL, nil)
+				normPath, pathOK := normalizeLocalResourcePath(parsed.Path)
+				if !strings.EqualFold(parsed.Host, strings.TrimSpace(c.Request.Host)) || !pathOK {
+					c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持读取同源 /api/resources/ 本地资源"})
+					return
+				}
+				targetURL := parsed.Scheme + "://" + parsed.Host + normPath
+				if parsed.RawQuery != "" {
+					targetURL += "?" + parsed.RawQuery
+				}
+				localReq, reqErr := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, targetURL, nil)
 				if reqErr != nil {
 					c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "构建本地资源请求失败"})
 					return
