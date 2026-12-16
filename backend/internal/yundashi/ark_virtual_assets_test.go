@@ -390,6 +390,11 @@ func TestVirtualArkAssetPreservesBusinessQueryParams(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{"id": id, "status": "Active"},
 			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/api/assets/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/api/assets/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"id": id, "status": "Active"},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -442,6 +447,10 @@ func TestVirtualArkAssetBackfillsSourceAssetIDOnURLFallback(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
 			uploadCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"id": "ark-legacy-1", "status": "Active"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-legacy-1":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{"id": "ark-legacy-1", "status": "Active"},
 			})
@@ -661,5 +670,87 @@ func TestVirtualArkAssetSHACacheUserIsolation(t *testing.T) {
 	b.mu.Unlock()
 	if got := b.lookupSourceAssetSHA256("same-id"); got != "" {
 		t.Fatalf("userB lookup = %q, want empty (isolated from userA)", got)
+	}
+}
+
+func TestVerifyActiveArkAssetsSelfHealAndPreserveOn500(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var uploadCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-deleted-404":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"NotFound","message":"asset not found"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-err-500":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream temporary error"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			n := uploadCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"id": fmt.Sprintf("ark-recreated-%d", n), "status": "Active"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       229,
+		Username:     "u229",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	ctx := context.Background()
+
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     229,
+		Model:      "doubao-seedance-2.0",
+		Key:        "k-404",
+		SourceURL:  "https://tos.example.com/deleted.png",
+		ArkAssetID: "ark-deleted-404",
+		Status:     "Active",
+	})
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     229,
+		Model:      "doubao-seedance-2.0",
+		Key:        "k-500",
+		SourceURL:  "https://tos.example.com/keep500.png",
+		ArkAssetID: "ark-err-500",
+		Status:     "Active",
+	})
+
+	router := gin.New()
+	registerArkVirtualAssetRoutes(router.Group("/api"), b)
+	req := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list?verifyActive=true", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list?verifyActive=true = (%d, %s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "ark-deleted-404") {
+		t.Fatalf("expected ark-deleted-404 to be removed, got %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "ark-err-500") {
+		t.Fatalf("expected ark-err-500 to be preserved on 500, got %s", rec.Body.String())
+	}
+
+	// SyncVirtualArkAsset hitting a stale 404 Active record deletes it and re-uploads
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     229,
+		Model:      "doubao-seedance-2.0",
+		Key:        "k-404-sync",
+		SourceURL:  "https://tos.example.com/resync.png",
+		ArkAssetID: "ark-deleted-404",
+		Status:     "Active",
+	})
+	resynced, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL: "https://tos.example.com/resync.png",
+	})
+	if err != nil || uploadCalls.Load() != 1 || resynced.ArkAssetID != "ark-recreated-1" {
+		t.Fatalf("expected resync to re-upload ark-recreated-1, got %+v, calls=%d, err=%v", resynced, uploadCalls.Load(), err)
 	}
 }
