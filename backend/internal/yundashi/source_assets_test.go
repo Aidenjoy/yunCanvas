@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 func newTestBridge(t *testing.T, serverURL string, sess *persistedSession) *Bridge {
@@ -122,5 +124,65 @@ func TestDownloadAndUploadSourceAsset(t *testing.T) {
 	uploaded, err := b.UploadSourceAsset(context.Background(), "sample.png", "image", "uploaded.png", data)
 	if err != nil || uploaded.ID != "99" || uploaded.MediaType != "image" {
 		t.Fatalf("UploadSourceAsset = (%+v, %v)", uploaded, err)
+	}
+}
+
+func TestImportLocalImageToCloudRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/img/ok.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case r.Method == http.MethodGet && r.URL.Path == "/txt/not-image.txt":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("hello plain text"))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/session":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/pg/source-assets/upload":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":321,"name":"ok.png","asset_type":"Image","source_url":"https://cdn.example.com/321.png","status":"active"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Unauthenticated -> 401 with Chinese message
+	unauthBridge := newTestBridge(t, srv.URL, nil)
+	rUnauth := gin.New()
+	RegisterSourceAssetRoutes(rUnauth.Group("/api"), unauthBridge)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+srv.URL+`/img/ok.png"}`))
+	req1.Header.Set("Content-Type", "application/json")
+	rec1 := httptest.NewRecorder()
+	rUnauth.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusUnauthorized || !strings.Contains(rec1.Body.String(), "请先登录账号后再存入云端素材库") {
+		t.Fatalf("unauthenticated = (%d, %s)", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Authenticated
+	authBridge := newTestBridge(t, srv.URL, &persistedSession{DesktopToken: "dt", UserID: 7, Username: "u7"})
+	rAuth := gin.New()
+	RegisterSourceAssetRoutes(rAuth.Group("/api"), authBridge)
+
+	// 2a. Non-image -> 400 with Chinese message
+	req2 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+srv.URL+`/txt/not-image.txt","name":"bad.txt"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusBadRequest || !strings.Contains(rec2.Body.String(), "仅支持将图片存入云端素材库") {
+		t.Fatalf("non-image = (%d, %s)", rec2.Code, rec2.Body.String())
+	}
+
+	// 2b. Valid image -> 200 with sourceAssetId & url
+	req3 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+srv.URL+`/img/ok.png","name":"ok.png"}`))
+	req3.Header.Set("Content-Type", "application/json")
+	rec3 := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK || !strings.Contains(rec3.Body.String(), `"sourceAssetId":"321"`) || !strings.Contains(rec3.Body.String(), `"url":"https://cdn.example.com/321.png"`) {
+		t.Fatalf("valid image = (%d, %s)", rec3.Code, rec3.Body.String())
 	}
 }

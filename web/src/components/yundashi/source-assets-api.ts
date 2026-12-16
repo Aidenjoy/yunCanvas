@@ -67,6 +67,19 @@ export async function importYundashiSourceAssetToLocal(
     return { id: resource.id, kind: item.mediaType, url: src, storageKey, prompt: item.name || file.name, createdAt: now, updatedAt: now } as unknown as Asset;
 }
 
+export type ImportLocalToCloudResponse = {
+    sourceAssetId: string;
+    url: string;
+    item?: YundashiSourceAssetItem;
+};
+
+export async function importLocalImageToYundashiCloud(
+    payload: { url?: string; storageKey?: string; name?: string },
+    signal?: AbortSignal,
+): Promise<ImportLocalToCloudResponse> {
+    return http.post<ImportLocalToCloudResponse>("/yundashi/source-assets/import-local", payload, { signal });
+}
+
 export async function uploadYundashiSourceAsset(
     file: File,
     mediaType?: "image" | "video" | "audio",

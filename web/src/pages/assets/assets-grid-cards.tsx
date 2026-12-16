@@ -6,6 +6,7 @@ import { AssetMediaPreview } from "@/components/asset-media-preview";
 import { AssetLibraryCard, AssetLibraryCardMedia } from "@/components/assets/asset-library-card";
 import { formatAssetClock } from "@/components/assets/asset-detail-drawer";
 import { usePluginSlot } from "@/lib/plugins/slot-registry";
+import { SyncToCloudAssetButton } from "@/components/yundashi/sync-to-cloud-asset-button";
 import type { Asset, AssetKind } from "@/stores/use-asset-store";
 import { assetKindIcons, audioWaveBars, formatAssetTime, type LibraryAsset } from "./assets-shared";
 
@@ -214,6 +215,15 @@ function AssetCover({
             </button>
             {clock ? <span className="assets-cover-clock">{clock}</span> : null}
             <input type="checkbox" checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelect(event.target.checked)} className="assets-select-check" aria-label={`选择 ${asset.title}`} />
+            {asset.kind === "image" ? (
+                <SyncToCloudAssetButton
+                    url={asset.data.dataUrl}
+                    storageKey={asset.data.storageKey}
+                    name={asset.title}
+                    className="assets-cover-more"
+                    style={{ right: 42 }}
+                />
+            ) : null}
             <Dropdown overlayClassName="asset-actions-menu" trigger={["click"]} open={menuOpen} onOpenChange={onMenuOpenChange} menu={{ items: menuItems, onClick: ({ key }) => onMenuAction(key) }}>
                 <button
                     type="button"
