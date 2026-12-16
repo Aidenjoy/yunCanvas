@@ -74,6 +74,7 @@
 | `web/src/pages/assets/assets-generation-history.tsx` | 生成历史库图片卡片悬停操作栏挂载 `<SyncToCloudAssetButton />` | 仅在 `brand` 激活且 `asset.kind === "image"` 时渲染，无品牌契约返回 `null` |
 | `web/src/lib/canvas/canvas-image-history-tasks.ts` | 跳过已删除资产的历史任务并兜底解析异常，避免预览白屏 | 纯防御性容错，正常资产与任务行为完全不变 |
 | `web/test/canvas-image-history.test.tsx` | 已删除资产与异常解析兜底单测 | 仅测试文件，不影响运行时 |
+| `web/src/components/canvas/canvas-context-menu.tsx` | 图片节点右键菜单挂载「存入云端素材库」与「提交方舟审核」 | 仅在 `brand` 激活且存在图片内容时渲染，无品牌契约完全不渲染 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 
