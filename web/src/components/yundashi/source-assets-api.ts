@@ -77,11 +77,31 @@ export type ImportLocalToCloudResponse = {
     item?: YundashiSourceAssetItem;
 };
 
+function rethrowWithFriendlyTimeout(err: unknown): never {
+    const code = (err as { code?: string } | null)?.code;
+    const msg = err instanceof Error ? err.message : "";
+    if (
+        code === "ECONNABORTED" ||
+        code === "ETIMEDOUT" ||
+        /timeout\s+of\s+.*exceeded|ECONNABORTED|ETIMEDOUT/i.test(msg)
+    ) {
+        throw new Error("上传或提交审核超时，请稍后重试");
+    }
+    throw err;
+}
+
 export async function importLocalImageToYundashiCloud(
     payload: { url?: string; storageKey?: string; name?: string },
     signal?: AbortSignal,
 ): Promise<ImportLocalToCloudResponse> {
-    return http.post<ImportLocalToCloudResponse>("/yundashi/source-assets/import-local", payload, { signal });
+    try {
+        return await http.post<ImportLocalToCloudResponse>("/yundashi/source-assets/import-local", payload, {
+            signal,
+            timeout: 120_000,
+        });
+    } catch (err) {
+        rethrowWithFriendlyTimeout(err);
+    }
 }
 
 export async function uploadYundashiSourceAsset(
@@ -93,5 +113,12 @@ export async function uploadYundashiSourceAsset(
     form.append("file", file);
     if (mediaType) form.append("asset_type", mediaType);
     form.append("name", file.name);
-    return http.post<YundashiSourceAssetItem>("/yundashi/source-assets/upload", form, { signal });
+    try {
+        return await http.post<YundashiSourceAssetItem>("/yundashi/source-assets/upload", form, {
+            signal,
+            timeout: 120_000,
+        });
+    } catch (err) {
+        rethrowWithFriendlyTimeout(err);
+    }
 }

@@ -79,6 +79,19 @@ export type ArkListedAssetItem = {
     };
 };
 
+function rethrowWithFriendlyTimeout(err: unknown): never {
+    const code = (err as { code?: string } | null)?.code;
+    const msg = err instanceof Error ? err.message : "";
+    if (
+        code === "ECONNABORTED" ||
+        code === "ETIMEDOUT" ||
+        /timeout\s+of\s+.*exceeded|ECONNABORTED|ETIMEDOUT/i.test(msg)
+    ) {
+        throw new Error("上传或提交审核超时，请稍后重试");
+    }
+    throw err;
+}
+
 export async function syncYundashiArkAsset(payload: {
     url: string;
     sha256?: string;
@@ -88,7 +101,11 @@ export async function syncYundashiArkAsset(payload: {
     model?: string;
     forceRetry?: boolean;
 }): Promise<ArkVirtualAssetRecord> {
-    return http.post<ArkVirtualAssetRecord>("/yundashi/ark/assets/sync", payload);
+    try {
+        return await http.post<ArkVirtualAssetRecord>("/yundashi/ark/assets/sync", payload, { timeout: 120_000 });
+    } catch (err) {
+        rethrowWithFriendlyTimeout(err);
+    }
 }
 
 export async function getYundashiArkAssetStatus(id: string): Promise<ArkVirtualAssetRecord> {
@@ -106,10 +123,15 @@ export async function listYundashiArkAssets(
     });
     if (options?.refresh) params.set("refresh", "true");
     if (options?.verifyActive) params.set("verifyActive", "true");
-    const res = await http.get<{ items?: ArkListedAssetItem[] }>(
-        `/yundashi/ark/assets/list?${params.toString()}`,
-    );
-    return Array.isArray(res?.items) ? res.items : [];
+    try {
+        const res = await http.get<{ items?: ArkListedAssetItem[] }>(
+            `/yundashi/ark/assets/list?${params.toString()}`,
+            { timeout: 60_000 },
+        );
+        return Array.isArray(res?.items) ? res.items : [];
+    } catch (err) {
+        rethrowWithFriendlyTimeout(err);
+    }
 }
 
 export async function removeLocalYundashiArkAsset(id: string): Promise<{ deleted: boolean }> {

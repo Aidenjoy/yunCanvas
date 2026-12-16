@@ -19,6 +19,24 @@ function isUnauthenticatedError(err: unknown): boolean {
     return status === 401 || msg.includes("401") || msg.includes("请先登录") || msg.toLowerCase().includes("unauthenticated");
 }
 
+function normalizeLoopbackResourceUrl(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    try {
+        const u = new URL(trimmed);
+        const host = u.hostname.toLowerCase();
+        if (host === "127.0.0.1" || host === "localhost" || host === "::1") {
+            const idx = u.pathname.indexOf("/api/resources/");
+            if (idx >= 0) {
+                return `${u.pathname.slice(idx)}${u.search}`;
+            }
+        }
+    } catch {
+        // not a full URL; keep as-is
+    }
+    return trimmed;
+}
+
 export function resolveCanvasImageNodeSource(node?: CanvasNodeData | null): {
     url: string;
     storageKey: string;
@@ -27,7 +45,8 @@ export function resolveCanvasImageNodeSource(node?: CanvasNodeData | null): {
     const meta = node?.metadata;
     const history = meta?.imageHistory;
     const fallbackHistory = Array.isArray(history) && history.length > 0 ? history[0] : undefined;
-    const url = meta?.content?.trim() || fallbackHistory?.content?.trim() || "";
+    const rawUrl = meta?.content?.trim() || fallbackHistory?.content?.trim() || "";
+    const url = normalizeLoopbackResourceUrl(rawUrl);
     const storageKey = meta?.storageKey?.trim() || fallbackHistory?.storageKey?.trim() || "";
     const name = node?.title?.trim() || "canvas-image";
     return { url, storageKey, name };

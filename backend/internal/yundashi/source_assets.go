@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -430,6 +432,7 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 		rawURL := strings.TrimSpace(req.URL)
 		storageKey := strings.TrimSpace(req.StorageKey)
 
+		readStart := time.Now()
 		var data []byte
 		var contentType string
 		var filename string
@@ -462,11 +465,11 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 		case strings.HasPrefix(strings.ToLower(rawURL), "http://") || strings.HasPrefix(strings.ToLower(rawURL), "https://"):
 			if parsed, parseErr := url.Parse(rawURL); parseErr == nil && isLoopbackHost(parsed.Host) {
 				normPath, pathOK := normalizeLocalResourcePath(parsed.Path)
-				if !strings.EqualFold(parsed.Host, strings.TrimSpace(c.Request.Host)) || !pathOK {
+				if !pathOK || !isLoopbackHost(c.Request.Host) {
 					c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "仅支持读取同源 /api/resources/ 本地资源"})
 					return
 				}
-				targetURL := parsed.Scheme + "://" + parsed.Host + normPath
+				targetURL := "http://" + c.Request.Host + normPath
 				if parsed.RawQuery != "" {
 					targetURL += "?" + parsed.RawQuery
 				}
@@ -592,14 +595,21 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			}
 		}
 
+		readDur := time.Since(readStart)
+		shaStart := time.Now()
 		sum := sha256.Sum256(data)
 		fileSHA256 := hex.EncodeToString(sum[:])
+		shaDur := time.Since(shaStart)
 
+		uploadStart := time.Now()
 		item, err := b.UploadSourceAsset(c.Request.Context(), filename, "image", req.Name, data)
+		uploadDur := time.Since(uploadStart)
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "上传到云端素材库失败：" + err.Error()})
 			return
 		}
+		log.Printf("[yundashi] import-local timing: read=%dms sha=%dms upload=%dms bytes=%d",
+			readDur.Milliseconds(), shaDur.Milliseconds(), uploadDur.Milliseconds(), len(data))
 		b.rememberSourceAssetSHA256(item.ID, fileSHA256)
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
