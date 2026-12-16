@@ -33,26 +33,28 @@ var (
 )
 
 type arkVirtualAssetRecord struct {
-	UserID     int    `json:"userId"`
-	Model      string `json:"model,omitempty"`
-	Key        string `json:"key"`
-	SourceURL  string `json:"sourceUrl"`
-	ArkAssetID string `json:"arkAssetId"`
-	GroupID    string `json:"groupId,omitempty"`
-	Name       string `json:"name"`
-	AssetType  string `json:"assetType"`
-	Status     string `json:"status"`
-	Error      string `json:"error,omitempty"`
-	UpdatedAt  int64  `json:"updatedAt"`
+	UserID        int    `json:"userId"`
+	Model         string `json:"model,omitempty"`
+	Key           string `json:"key"`
+	SourceAssetID string `json:"sourceAssetId,omitempty"`
+	SourceURL     string `json:"sourceUrl"`
+	ArkAssetID    string `json:"arkAssetId"`
+	GroupID       string `json:"groupId,omitempty"`
+	Name          string `json:"name"`
+	AssetType     string `json:"assetType"`
+	Status        string `json:"status"`
+	Error         string `json:"error,omitempty"`
+	UpdatedAt     int64  `json:"updatedAt"`
 }
 
 type syncVirtualArkAssetRequest struct {
-	URL        string `json:"url"`
-	SHA256     string `json:"sha256,omitempty"`
-	Name       string `json:"name,omitempty"`
-	AssetType  string `json:"assetType,omitempty"`
-	Model      string `json:"model,omitempty"`
-	ForceRetry bool   `json:"forceRetry,omitempty"`
+	URL           string `json:"url"`
+	SHA256        string `json:"sha256,omitempty"`
+	SourceAssetID string `json:"sourceAssetId,omitempty"`
+	Name          string `json:"name,omitempty"`
+	AssetType     string `json:"assetType,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ForceRetry    bool   `json:"forceRetry,omitempty"`
 }
 
 type arkSyncInFlight struct {
@@ -96,12 +98,51 @@ func (b *Bridge) currentUserID() int {
 	return b.session.UserID
 }
 
-func arkRecordMapKey(userID int, model, key string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if m == "" {
-		m = arkDefaultVideoModel
+func isArkSignatureQueryParam(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(lower, "x-tos-") ||
+		strings.HasPrefix(lower, "x-amz-") ||
+		strings.HasPrefix(lower, "x-oss-") ||
+		strings.HasPrefix(lower, "q-sign-") {
+		return true
 	}
-	return strconv.Itoa(userID) + ":" + m + ":" + strings.TrimSpace(key)
+	switch lower {
+	case "ossaccesskeyid", "expires", "signature", "security-token",
+		"q-ak", "q-key-time", "q-signature", "q-header-list", "q-url-param-list",
+		"token":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeArkSourceURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err == nil && u.Scheme != "" && u.Host != "" {
+		kept := url.Values{}
+		for k, vals := range u.Query() {
+			if isArkSignatureQueryParam(k) {
+				continue
+			}
+			for _, v := range vals {
+				kept.Add(k, v)
+			}
+		}
+		base := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + u.EscapedPath()
+		if encoded := kept.Encode(); encoded != "" {
+			return base + "?" + encoded
+		}
+		return base
+	}
+	return trimmed
+}
+
+func arkRecordMapKey(userID int, _ string, key string) string {
+	return strconv.Itoa(userID) + ":" + strings.TrimSpace(key)
 }
 
 func normalizeArkAssetStatus(raw string) string {
@@ -319,15 +360,20 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	}
 	sourceURL := strings.TrimSpace(req.URL)
 	if sourceURL == "" {
-		return nil, fmt.Errorf("%w: missing url", errArkBadRequest)
+		return nil, fmt.Errorf("%w: 请提供公网可访问的素材地址", errArkBadRequest)
 	}
 	videoKey, model, err := b.resolveArkVideoAPIKey(ctx, req.Model)
 	if err != nil {
 		return nil, err
 	}
+	normURL := normalizeArkSourceURL(sourceURL)
+	sourceAssetID := strings.TrimSpace(req.SourceAssetID)
 	key := strings.TrimSpace(req.SHA256)
+	if key == "" && sourceAssetID != "" {
+		key = "src:" + sourceAssetID
+	}
 	if key == "" {
-		key = sourceURL
+		key = normURL
 	}
 	userID := b.currentUserID()
 	mapKey := arkRecordMapKey(userID, model, key)
@@ -338,14 +384,30 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	existing, hasExisting := st.records[mapKey]
 	if !hasExisting {
 		for _, rec := range st.records {
-			if rec.UserID == userID && strings.EqualFold(rec.Model, model) && rec.SourceURL == sourceURL {
+			if rec.UserID != userID {
+				continue
+			}
+			if (sourceAssetID != "" && rec.SourceAssetID == sourceAssetID) ||
+				(normURL != "" && normalizeArkSourceURL(rec.SourceURL) == normURL) {
 				existing = rec
 				hasExisting = true
+				if strings.TrimSpace(rec.Key) != "" {
+					key = rec.Key
+					mapKey = arkRecordMapKey(userID, model, key)
+				}
 				break
 			}
 		}
 	}
 	if hasExisting && existing.ArkAssetID != "" {
+		if sourceAssetID != "" && existing.SourceAssetID == "" {
+			existing.SourceAssetID = sourceAssetID
+			existing.UpdatedAt = time.Now().Unix()
+			st.records[mapKey] = existing
+			if err := b.persistArkStoreLocked(st); err != nil {
+				log.Printf("[yundashi] persist ark virtual assets failed: %v", err)
+			}
+		}
 		switch existing.Status {
 		case "Active":
 			st.mu.Unlock()
@@ -420,14 +482,15 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	assetStatus := normalizeArkAssetStatus(arkStringField(data, "Status", "status"))
 
 	rec := arkVirtualAssetRecord{
-		UserID:     userID,
-		Model:      model,
-		Key:        key,
-		SourceURL:  sourceURL,
-		ArkAssetID: assetID,
-		Name:       name,
-		AssetType:  assetType,
-		Status:     assetStatus,
+		UserID:        userID,
+		Model:         model,
+		Key:           key,
+		SourceAssetID: sourceAssetID,
+		SourceURL:     sourceURL,
+		ArkAssetID:    assetID,
+		Name:          name,
+		AssetType:     assetType,
+		Status:        assetStatus,
 	}
 	b.upsertArkRecord(rec)
 	flight.rec = &rec
@@ -440,7 +503,7 @@ func (b *Bridge) GetArkVirtualAssetStatus(ctx context.Context, arkAssetID string
 	}
 	arkAssetID = strings.TrimSpace(arkAssetID)
 	if arkAssetID == "" {
-		return nil, fmt.Errorf("%w: missing id", errArkBadRequest)
+		return nil, fmt.Errorf("%w: 缺少方舟素材 ID", errArkBadRequest)
 	}
 
 	userID := b.currentUserID()
@@ -570,6 +633,9 @@ func (b *Bridge) ListArkVirtualAssets(_ context.Context, pageNumber, pageSize in
 			"Status":    rec.Status,
 			"UpdatedAt": rec.UpdatedAt,
 		}
+		if rec.SourceAssetID != "" {
+			item["SourceAssetId"] = rec.SourceAssetID
+		}
 		if rec.Error != "" {
 			item["Error"] = map[string]any{"Message": rec.Error}
 		}
@@ -589,6 +655,7 @@ func (b *Bridge) ResolveActiveArkAssetURI(model, rawURL string) string {
 	if strings.HasPrefix(trimmed, "asset://") {
 		return trimmed
 	}
+	normTarget := normalizeArkSourceURL(trimmed)
 	userID := b.currentUserID()
 	st := b.arkStore()
 	st.mu.Lock()
@@ -596,10 +663,10 @@ func (b *Bridge) ResolveActiveArkAssetURI(model, rawURL string) string {
 	var activeID string
 	var processingID string
 	for _, rec := range st.records {
-		if rec.UserID != userID || rec.SourceURL != trimmed || strings.TrimSpace(rec.ArkAssetID) == "" {
+		if rec.UserID != userID || strings.TrimSpace(rec.ArkAssetID) == "" {
 			continue
 		}
-		if rec.Model != "" && !strings.EqualFold(rec.Model, strings.TrimSpace(model)) {
+		if rec.SourceURL != trimmed && (normTarget == "" || normalizeArkSourceURL(rec.SourceURL) != normTarget) {
 			continue
 		}
 		if rec.Status == "Active" {
@@ -636,6 +703,27 @@ func arkHTTPStatusForError(err error) int {
 	}
 }
 
+func arkErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, errArkUnauthenticated) {
+		return "请先登录账号后再使用方舟素材库"
+	}
+	msg := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(msg)
+	for _, prefix := range []string{"bad request:", "bad request", "unauthenticated:", "unauthenticated"} {
+		if strings.HasPrefix(lower, prefix) {
+			msg = strings.TrimSpace(msg[len(prefix):])
+			break
+		}
+	}
+	if msg == "" {
+		return "请求参数有误"
+	}
+	return msg
+}
+
 func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
 	api.POST("/yundashi/ark/assets/sync", func(c *gin.Context) {
 		var req syncVirtualArkAssetRequest
@@ -646,7 +734,7 @@ func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
 		rec, err := b.SyncVirtualArkAsset(c.Request.Context(), req)
 		if err != nil {
 			status := arkHTTPStatusForError(err)
-			c.JSON(status, gin.H{"code": status, "msg": err.Error()})
+			c.JSON(status, gin.H{"code": status, "msg": arkErrorMessage(err)})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "data": rec, "msg": "ok"})
@@ -656,7 +744,7 @@ func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
 		rec, err := b.GetArkVirtualAssetStatus(c.Request.Context(), c.Query("id"))
 		if err != nil {
 			status := arkHTTPStatusForError(err)
-			c.JSON(status, gin.H{"code": status, "msg": err.Error()})
+			c.JSON(status, gin.H{"code": status, "msg": arkErrorMessage(err)})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "data": rec, "msg": "ok"})
@@ -668,7 +756,7 @@ func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
 		items, err := b.ListArkVirtualAssets(c.Request.Context(), page, pageSize)
 		if err != nil {
 			status := arkHTTPStatusForError(err)
-			c.JSON(status, gin.H{"code": status, "msg": err.Error()})
+			c.JSON(status, gin.H{"code": status, "msg": arkErrorMessage(err)})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"items": items}, "msg": "ok"})
