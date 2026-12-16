@@ -35,15 +35,29 @@ func TestApplyManagedVideoTaskTypeConstraintsForcesAdaptiveForFrameRoles(t *test
 	ref.Kind = "image"
 	ref.Role = "first_frame"
 	refs := []beeftv.LocalMediaReference{ref}
-	for _, profile := range []*modelcatalog.VideoCapabilityConfig{nil, {TaskTypeConstraints: false}} {
-		options := map[string]any{"aspect_ratio": "16:9"}
-		applyManagedVideoTaskTypeConstraints(profile, "image_to_video", refs, options)
-		if options["aspect_ratio"] != "adaptive" {
-			t.Fatalf("expected aspect_ratio=adaptive for image_to_video with frame role, got %v", options["aspect_ratio"])
+	for _, model := range []string{"doubao-seedance-2.5", "doubao-seedance-2.5-flash"} {
+		for _, profile := range []*modelcatalog.VideoCapabilityConfig{nil, {TaskTypeConstraints: false}} {
+			options := map[string]any{"aspect_ratio": "16:9"}
+			applyManagedVideoTaskTypeConstraints(model, profile, "image_to_video", refs, options)
+			if options["aspect_ratio"] != "adaptive" {
+				t.Fatalf("expected aspect_ratio=adaptive for %s, got %v", model, options["aspect_ratio"])
+			}
 		}
 	}
+	for _, profile := range []*modelcatalog.VideoCapabilityConfig{nil, {TaskTypeConstraints: false}} {
+		options := map[string]any{"aspect_ratio": "16:9"}
+		applyManagedVideoTaskTypeConstraints("wan3.0-video", profile, "image_to_video", refs, options)
+		if options["aspect_ratio"] != "16:9" {
+			t.Fatalf("expected wan3.0-video without TaskTypeConstraints to keep 16:9, got %v", options["aspect_ratio"])
+		}
+	}
+	constrainedOptions := map[string]any{"aspect_ratio": "16:9"}
+	applyManagedVideoTaskTypeConstraints("wan3.0-video", &modelcatalog.VideoCapabilityConfig{TaskTypeConstraints: true}, "image_to_video", refs, constrainedOptions)
+	if constrainedOptions["aspect_ratio"] != "adaptive" {
+		t.Fatalf("expected wan3.0-video with TaskTypeConstraints=true to use adaptive, got %v", constrainedOptions["aspect_ratio"])
+	}
 	refOptions := map[string]any{"aspect_ratio": "16:9"}
-	applyManagedVideoTaskTypeConstraints(&modelcatalog.VideoCapabilityConfig{TaskTypeConstraints: false}, "reference_to_video", refs, refOptions)
+	applyManagedVideoTaskTypeConstraints("doubao-seedance-2.5", &modelcatalog.VideoCapabilityConfig{TaskTypeConstraints: false}, "reference_to_video", refs, refOptions)
 	if refOptions["aspect_ratio"] != "16:9" {
 		t.Fatalf("expected reference_to_video without TaskTypeConstraints to keep 16:9, got %v", refOptions["aspect_ratio"])
 	}
