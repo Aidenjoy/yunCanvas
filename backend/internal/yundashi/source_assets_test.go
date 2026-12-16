@@ -197,9 +197,11 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 		t.Fatalf("data url = (%d, %s)", rec4.Code, rec4.Body.String())
 	}
 
-	// 2d. storageKey: "resource:abc" with loopback server -> 200
+	// 2d. storageKey: "resource:abc" and /beeftv/app/api/resources/abc/file with loopback server -> 200 and forwards X-Desktop-Token
+	var gotDesktopToken string
 	localResSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/resources/abc/file" {
+			gotDesktopToken = r.Header.Get("X-Desktop-Token")
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(pngBytes)
 			return
@@ -211,10 +213,22 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	req5 := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"storageKey":"resource:abc","name":"local.png"}`))
 	req5.Host = localHost
 	req5.Header.Set("Content-Type", "application/json")
+	req5.Header.Set("X-Desktop-Token", "dt-loopback-1")
 	rec5 := httptest.NewRecorder()
 	rAuth.ServeHTTP(rec5, req5)
-	if rec5.Code != http.StatusOK || !strings.Contains(rec5.Body.String(), `"sourceAssetId":"321"`) {
-		t.Fatalf("storageKey = (%d, %s)", rec5.Code, rec5.Body.String())
+	if rec5.Code != http.StatusOK || !strings.Contains(rec5.Body.String(), `"sourceAssetId":"321"`) || gotDesktopToken != "dt-loopback-1" {
+		t.Fatalf("storageKey = (%d, %s), token=%q", rec5.Code, rec5.Body.String(), gotDesktopToken)
+	}
+
+	gotDesktopToken = ""
+	req5b := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"/beeftv/app/api/resources/abc/file","name":"desktop.png"}`))
+	req5b.Host = localHost
+	req5b.Header.Set("Content-Type", "application/json")
+	req5b.Header.Set("X-Desktop-Token", "dt-loopback-2")
+	rec5b := httptest.NewRecorder()
+	rAuth.ServeHTTP(rec5b, req5b)
+	if rec5b.Code != http.StatusOK || gotDesktopToken != "dt-loopback-2" {
+		t.Fatalf("/beeftv/app/api/resources = (%d, %s), token=%q", rec5b.Code, rec5b.Body.String(), gotDesktopToken)
 	}
 
 	// 2e. Illegal local path -> 400
@@ -235,5 +249,46 @@ func TestImportLocalImageToCloudRoute(t *testing.T) {
 	rAuth.ServeHTTP(rec7, req7)
 	if rec7.Code != http.StatusBadRequest {
 		t.Fatalf("non-loopback host = (%d, %s)", rec7.Code, rec7.Body.String())
+	}
+}
+
+func TestListSourceAssetsReconcilesArkChannels(t *testing.T) {
+	var channelsJSON atomic.Value
+	channelsJSON.Store(`[{"channel_id":1,"asset_id":"asset-server-1","status":"active"}]`)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/session":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/pg/source-assets":
+			w.Header().Set("Content-Type", "application/json")
+			ch, _ := channelsJSON.Load().(string)
+			_, _ = w.Write([]byte(`{"assets":[{"id":55,"name":"server.jpg","asset_type":"Image","source_url":"https://tos.example.com/server.jpg","status":"active","channels":` + ch + `}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{DesktopToken: "dt", UserID: 224, Username: "u224"})
+
+	// 1. Server returns active ark channel -> ListSourceAssets returns Active and ResolveActiveArkAssetURI hits asset://
+	res1, err := b.ListSourceAssets(context.Background(), 0, "", "")
+	if err != nil || len(res1.Items) != 1 || res1.Items[0].ArkStatus != "Active" || res1.Items[0].ArkAssetID != "asset-server-1" {
+		t.Fatalf("ListSourceAssets(active) = (%+v, err=%v)", res1, err)
+	}
+	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.0", "https://tos.example.com/server.jpg"); got != "asset://asset-server-1" {
+		t.Fatalf("ResolveActiveArkAssetURI = %q, want asset://asset-server-1", got)
+	}
+
+	// 2. Server clears channels -> ListSourceAssets clears stale local Active record
+	channelsJSON.Store(`[]`)
+	res2, err := b.ListSourceAssets(context.Background(), 0, "", "")
+	if err != nil || len(res2.Items) != 1 || res2.Items[0].ArkStatus != "" {
+		t.Fatalf("ListSourceAssets(cleared) = (%+v, err=%v)", res2, err)
+	}
+	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.0", "https://tos.example.com/server.jpg"); got != "" {
+		t.Fatalf("ResolveActiveArkAssetURI after clear = %q, want empty", got)
 	}
 }

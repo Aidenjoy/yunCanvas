@@ -140,7 +140,7 @@ export function GenerationHistorySurface({
                                                 <div className="generation-history-hover-actions" aria-label="生成结果操作">
                                                     {asset.kind === "image" ? (
                                                         <SyncToCloudAssetButton
-                                                            url={asset.data.dataUrl}
+                                                            url={asset.data.dataUrl || asset.coverUrl}
                                                             storageKey={asset.data.storageKey}
                                                             name={asset.title}
                                                         />
