@@ -1,5 +1,5 @@
 import { App, Button, Tooltip } from "antd";
-import { CloudUpload } from "lucide-react";
+import { CloudUpload, Loader2 } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { useUserStore } from "@/stores/use-user-store";
@@ -25,12 +25,23 @@ export function SyncToCloudAssetButton({ url, storageKey, name, className, style
     }
 
     const handleClick = async (event: React.MouseEvent) => {
+        event.preventDefault();
         event.stopPropagation();
         if (inFlightRef.current || submitting) return;
+        const trimmedUrl = url?.trim() || "";
+        const trimmedKey = storageKey?.trim() || "";
+        if (!trimmedUrl && !trimmedKey) {
+            message.warning("当前图片缺少可上传的源文件地址");
+            return;
+        }
         inFlightRef.current = true;
         setSubmitting(true);
         try {
-            const res = await importLocalImageToYundashiCloud({ url, storageKey, name });
+            const res = await importLocalImageToYundashiCloud({
+                url: trimmedUrl || undefined,
+                storageKey: trimmedKey || undefined,
+                name,
+            });
             const key = `cloud-sync-${res.sourceAssetId || Date.now()}`;
             notification.success({
                 key,
@@ -85,12 +96,14 @@ export function SyncToCloudAssetButton({ url, storageKey, name, className, style
             <button
                 type="button"
                 className={className}
-                style={style}
+                style={{ zIndex: 5, pointerEvents: "auto", ...style }}
                 disabled={submitting}
                 aria-label={`存入云端素材库 ${name || ""}`.trim()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => void handleClick(event)}
             >
-                <CloudUpload className={`size-4 ${submitting ? "animate-pulse" : ""}`} />
+                {submitting ? <Loader2 className="size-4 animate-spin" /> : <CloudUpload className="size-4" />}
             </button>
         </Tooltip>
     );

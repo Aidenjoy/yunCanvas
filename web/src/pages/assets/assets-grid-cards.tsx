@@ -217,7 +217,7 @@ function AssetCover({
             <input type="checkbox" checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelect(event.target.checked)} className="assets-select-check" aria-label={`选择 ${asset.title}`} />
             {asset.kind === "image" ? (
                 <SyncToCloudAssetButton
-                    url={asset.data.dataUrl}
+                    url={asset.data.dataUrl || asset.coverUrl}
                     storageKey={asset.data.storageKey}
                     name={asset.title}
                     className="assets-cover-more"

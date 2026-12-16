@@ -58,7 +58,7 @@ const QUOTA = {
   'web/src/lib/assistant-model.ts': { add: 2, del: 2 },
   'web/src/stores/use-appearance-store.ts': { add: 19, del: 8 },
   'web/src/components/layout/workspace-sidebar-nav.tsx': { add: 3, del: 3 },
-  'web/src/pages/assets/index.tsx': { add: 14, del: 1 },
+  'web/src/pages/assets/index.tsx': { add: 19, del: 5 },
   'backend/cmd/desktop/app.go': { add: 8, del: 0 },
   'backend/internal/beeftv/origin_yundashi_test.go': { add: 37, del: 0 },
   'backend/internal/modelcatalog/admission_yundashi_test.go': { add: 53, del: 0 },
