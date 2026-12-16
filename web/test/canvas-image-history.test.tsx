@@ -422,6 +422,24 @@ describe("canvas image node history stack & viewer workbench", () => {
         expect(syncedBadgeHtml).toContain("2/2");
     });
 
+    test("skips succeeded tasks whose materialized asset was deleted instead of throwing during render", () => {
+        const node = makeImageNode();
+        const deletedTask: GenerationTask = {
+            id: "task-deleted-asset",
+            projectId: "proj-1",
+            type: "canvas_image",
+            status: "succeeded",
+            attempts: 1,
+            createdAt: "2026-12-16T07:17:44.000Z",
+            completedAt: "2026-12-16T07:18:55.000Z",
+            clientContext: { nodeId: node.id, source: "canvas" },
+            inputJson: JSON.stringify({ mode: "image", metadata: { nodeId: node.id } }),
+            outputs: [{ outputIndex: 0, mediaType: "image", materializationErrorCode: "asset_deleted" }],
+        };
+        expect(() => discoverNodeImageHistoryFromTasks(node.id, [deletedTask])).not.toThrow();
+        expect(discoverNodeImageHistoryFromTasks(node.id, [deletedTask])).toEqual([]);
+    });
+
     test("keeps composer prompt/model when switching to an archived entry lacking optional fields, and hides error restore in readOnly mode", async () => {
         const assets: Asset[] = [makeAsset("asset-upload", "res-upload"), makeAsset("asset-gen", "res-gen")];
         const nodeWithUploadHistory = makeImageNode({

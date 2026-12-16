@@ -72,6 +72,8 @@
 | `web/src/lib/canvas/canvas-project-generation.ts` | `runCanvasGenerationTaskToConsumer` 在 HTTP `409` 幂等冲突时清理节点 metadata 上残留的 `taskClientOperationId` | 非 `409` 错误行为完全不变 |
 | `web/src/pages/assets/assets-grid-cards.tsx` | 个人资产库图片卡片操作区挂载 `<SyncToCloudAssetButton />` | 仅在 `brand` 激活且 `asset.kind === "image"` 时渲染，无品牌契约返回 `null` |
 | `web/src/pages/assets/assets-generation-history.tsx` | 生成历史库图片卡片悬停操作栏挂载 `<SyncToCloudAssetButton />` | 仅在 `brand` 激活且 `asset.kind === "image"` 时渲染，无品牌契约返回 `null` |
+| `web/src/lib/canvas/canvas-image-history-tasks.ts` | 跳过已删除资产的历史任务并兜底解析异常，避免预览白屏 | 纯防御性容错，正常资产与任务行为完全不变 |
+| `web/test/canvas-image-history.test.tsx` | 已删除资产与异常解析兜底单测 | 仅测试文件，不影响运行时 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 
