@@ -1,3 +1,4 @@
+import { App } from "antd";
 import { AnimatePresence } from "motion/react";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
@@ -7,6 +8,7 @@ import {
     ChevronRight,
     Clapperboard,
     Clipboard,
+    CloudUpload,
     Copy,
     Download,
     FolderOpen,
@@ -21,6 +23,7 @@ import {
     Pencil,
     Plus,
     Redo2,
+    ShieldCheck,
     Tags,
     Trash2,
     Undo2,
@@ -30,6 +33,8 @@ import {
 
 import { CanvasCreateMenu, type CanvasCreateCommand } from "@/components/canvas/canvas-create-menu";
 import { CanvasStoryboardBindSubmenu, type CanvasStoryboardMenuTarget } from "@/components/canvas/canvas-context-menu-storyboard";
+import { importCanvasNodeToCloudSource, resolveCanvasImageNodeSource, submitCanvasNodeToArkReview } from "@/components/yundashi/canvas-node-cloud-actions";
+import { useUserStore } from "@/stores/use-user-store";
 import { ASSET_CATEGORY_OPTIONS } from "@/lib/asset-category";
 import { aceternityMotion } from "@/lib/aceternity-motion";
 import { SpotlightSurface } from "@/components/ui/aceternity/spotlight-surface";
@@ -152,6 +157,7 @@ export function CanvasNodeContextMenu({
     onExtractAudio,
     onExtractAudioNode,
 }: CanvasNodeContextMenuProps) {
+    const { message, notification } = App.useApp();
     const theme = canvasThemes[useActiveTheme()];
     const [addOpen, setAddOpen] = useState(false);
     const [categoryOpen, setCategoryOpen] = useState(false);
@@ -324,6 +330,12 @@ export function CanvasNodeContextMenu({
                                             {onNodeInfo ? <MenuButton icon={<Tags />} label="节点信息与标签" onClick={() => runAction(onNodeInfo)} /> : null}
                                             {onSetAssetCategory ? <MenuButton icon={<Tags />} label="资产分类" chevron onClick={() => setCategoryOpen(true)} /> : null}
                                             <MenuButton icon={<Clipboard />} label="复制图片" disabled={!hasNodeContent && !node?.metadata?.storageKey} onClick={() => runAction(onCopyContent)} />
+                                            {Boolean(useUserStore.getState().brand) && (hasNodeContent || Boolean(node?.metadata?.storageKey)) ? (
+                                                <>
+                                                    <MenuButton icon={<CloudUpload />} label="存入云端素材库" onClick={() => runAction(() => void importCanvasNodeToCloudSource({ ...resolveCanvasImageNodeSource(node), message, notification }))} />
+                                                    <MenuButton icon={<ShieldCheck />} label="提交方舟审核" onClick={() => runAction(() => void submitCanvasNodeToArkReview({ ...resolveCanvasImageNodeSource(node), message, notification }))} />
+                                                </>
+                                            ) : null}
                                             <MenuButton icon={<Copy />} label="复制节点" shortcut="⌘C" onClick={() => runAction(onCopyNode)} />
                                         </>
                                     ) : (

@@ -1,0 +1,138 @@
+import { App, Button } from "antd";
+import { createElement } from "react";
+
+import type { CanvasNodeData } from "@/types/canvas";
+import { syncYundashiArkAsset } from "./ark-assets-api";
+import { importLocalImageToYundashiCloud } from "./source-assets-api";
+
+type AppFeedback = Pick<ReturnType<typeof App.useApp>, "message" | "notification">;
+
+export type CanvasNodeCloudActionInput = AppFeedback & {
+    url?: string;
+    storageKey?: string;
+    name?: string;
+};
+
+function isUnauthenticatedError(err: unknown): boolean {
+    const status = (err as { status?: number } | null)?.status;
+    const msg = err instanceof Error ? err.message : "";
+    return status === 401 || msg.includes("401") || msg.includes("请先登录") || msg.toLowerCase().includes("unauthenticated");
+}
+
+export function resolveCanvasImageNodeSource(node?: CanvasNodeData | null): {
+    url: string;
+    storageKey: string;
+    name: string;
+} {
+    const meta = node?.metadata;
+    const history = meta?.imageHistory;
+    const fallbackHistory = Array.isArray(history) && history.length > 0 ? history[0] : undefined;
+    const url = meta?.content?.trim() || fallbackHistory?.content?.trim() || "";
+    const storageKey = meta?.storageKey?.trim() || fallbackHistory?.storageKey?.trim() || "";
+    const name = node?.title?.trim() || "canvas-image";
+    return { url, storageKey, name };
+}
+
+export async function importCanvasNodeToCloudSource({
+    url,
+    storageKey,
+    name,
+    message,
+    notification,
+}: CanvasNodeCloudActionInput): Promise<void> {
+    const trimmedUrl = url?.trim() || "";
+    const trimmedKey = storageKey?.trim() || "";
+    if (!trimmedUrl && !trimmedKey) {
+        message.warning("当前图片缺少可上传的源文件地址");
+        return;
+    }
+    try {
+        const res = await importLocalImageToYundashiCloud({
+            url: trimmedUrl || undefined,
+            storageKey: trimmedKey || undefined,
+            name,
+        });
+        const key = `cloud-sync-${res.sourceAssetId || Date.now()}`;
+        notification.success({
+            key,
+            message: "已存入云端素材库",
+            description: "可直接用于云端素材引用，或立即提交方舟审核。",
+            btn: createElement(
+                Button,
+                {
+                    type: "primary",
+                    size: "small",
+                    onClick: async () => {
+                        notification.destroy(key);
+                        try {
+                            const rec = await syncYundashiArkAsset({
+                                url: res.url,
+                                sourceAssetId: res.sourceAssetId,
+                                ...(res.sha256 ? { sha256: res.sha256 } : {}),
+                                name,
+                                assetType: "Image",
+                            });
+                            if (rec.status === "Active") {
+                                message.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
+                            } else if (rec.status === "Failed") {
+                                message.error(`方舟审核失败：${rec.error || "审核未通过"}`);
+                            } else {
+                                message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
+                            }
+                        } catch (err) {
+                            message.error(err instanceof Error ? err.message : "提交方舟审核失败");
+                        }
+                    },
+                },
+                "提交方舟审核",
+            ),
+        });
+    } catch (err) {
+        if (isUnauthenticatedError(err)) {
+            message.warning("请先登录账号后再存入云端素材库");
+        } else {
+            message.error(err instanceof Error ? err.message : "存入云端素材库失败");
+        }
+    }
+}
+
+export async function submitCanvasNodeToArkReview({
+    url,
+    storageKey,
+    name,
+    message,
+}: CanvasNodeCloudActionInput): Promise<void> {
+    const trimmedUrl = url?.trim() || "";
+    const trimmedKey = storageKey?.trim() || "";
+    if (!trimmedUrl && !trimmedKey) {
+        message.warning("当前图片缺少可上传的源文件地址");
+        return;
+    }
+    try {
+        const res = await importLocalImageToYundashiCloud({
+            url: trimmedUrl || undefined,
+            storageKey: trimmedKey || undefined,
+            name,
+        });
+        const rec = await syncYundashiArkAsset({
+            url: res.url,
+            sourceAssetId: res.sourceAssetId,
+            ...(res.sha256 ? { sha256: res.sha256 } : {}),
+            name,
+            assetType: "Image",
+        });
+        if (rec.status === "Active") {
+            message.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
+        } else if (rec.status === "Failed") {
+            message.error(`方舟审核失败：${rec.error || "审核未通过"}`);
+        } else {
+            message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
+        }
+    } catch (err) {
+        if (isUnauthenticatedError(err)) {
+            message.warning("请先登录账号后再提交方舟审核");
+        } else {
+            message.error(err instanceof Error ? err.message : "提交方舟审核失败");
+        }
+    }
+}

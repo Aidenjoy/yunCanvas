@@ -86,6 +86,7 @@ const QUOTA = {
   'web/src/pages/assets/assets-generation-history.tsx': { add: 10, del: 0 },
   'web/src/lib/canvas/canvas-image-history-tasks.ts': { add: 14, del: 2 },
   'web/test/canvas-image-history.test.tsx': { add: 20, del: 0 },
+  'web/src/components/canvas/canvas-context-menu.tsx': { add: 14, del: 0 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']
