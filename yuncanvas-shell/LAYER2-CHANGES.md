@@ -79,6 +79,9 @@
 | `backend/internal/generation/managed_video_media.go` | `image_to_video` 解析出首帧/尾帧角色时无条件将 `aspect_ratio` 设为 `adaptive` | 防止历史快照未携带 `TaskTypeConstraints` 时透传 `16:9` 触发 `InvalidParameter.TaskTypeConstraint` |
 | `backend/internal/generation/managed_video_capability_test.go` | 补充首尾帧模式下强制归一化 `aspect_ratio=adaptive` 的单测 | 仅测试文件，不影响运行时 |
 | `web/src/components/video-settings-panel.tsx` | 切换到首帧或首尾帧模式时同步将 `config.size` 回写为 `adaptive` | 保证前端配置与受约束模式一致 |
+| `web/src/pages/canvas/use-canvas-generation.ts` | 挂载 Layer 1 `useCanvasLoadingNodeReconciler` 自动对账恢复 `loading` 节点 | 仅存在 `loading` 节点时触发，无空闲开销 |
+| `web/src/lib/canvas/canvas-generation-layout.ts` | `canGenerateMediaInPlace` 仅空占位节点或显式 `replace-node` 才原地替换，已有图片节点再生成默认新建节点 | 避免再生成或批量生成原地覆盖旧图 |
+| `web/test/canvas-generation-layout.test.ts` | 同步更新已有图片节点再生成默认新建节点的单测断言 | 仅测试文件，不影响运行时 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 
