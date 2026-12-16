@@ -1,9 +1,9 @@
-import { App, Button, Empty, Input, Segmented, Spin } from "antd";
+import { App, Button, Empty, Input, Segmented, Spin, Tooltip } from "antd";
 import { CloudDownload, Search, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
-import { listYundashiArkAssets, syncYundashiArkAsset, type ArkVirtualAssetStatus } from "./ark-assets-api";
+import { listYundashiArkAssets, normalizeArkSourceUrl, syncYundashiArkAsset, type ArkVirtualAssetStatus } from "./ark-assets-api";
 import { YundashiArkAssetsPanel } from "./yundashi-ark-assets-panel";
 import { YundashiDirectorAssetsPanel } from "./yundashi-director-assets-panel";
 import {
@@ -34,8 +34,14 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
             const list = await listYundashiArkAssets(1, 100);
             const next: Record<string, { status: ArkVirtualAssetStatus; error?: string }> = {};
             for (const it of list) {
-                if (it.URL) {
-                    next[it.URL] = { status: it.Status, error: it.Error?.Message };
+                const entry = { status: it.Status, error: it.Error?.Message };
+                if (it.SourceAssetId) {
+                    const idKey = `id:${it.SourceAssetId}`;
+                    if (!next[idKey]) next[idKey] = entry;
+                }
+                const norm = normalizeArkSourceUrl(it.URL);
+                if (norm && !next[norm]) {
+                    next[norm] = entry;
                 }
             }
             setArkStatusByUrl(next);
@@ -61,8 +67,13 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
 
     useEffect(() => {
         void load(0, false);
-        void loadArkStatuses();
-    }, [load, loadArkStatuses]);
+    }, [load]);
+
+    useEffect(() => {
+        if (activeTab === "source") {
+            void loadArkStatuses();
+        }
+    }, [activeTab, loadArkStatuses]);
 
     const handleImport = async (item: YundashiSourceAssetItem) => {
         setImportingId(item.id);
@@ -83,21 +94,29 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         try {
             const rec = await syncYundashiArkAsset({
                 url: item.sourceUrl,
+                sourceAssetId: item.id,
                 name: item.name,
                 assetType: "Image",
                 ...(forceRetry ? { forceRetry: true } : {}),
             });
-            setArkStatusByUrl((prev) => ({
-                ...prev,
-                [item.sourceUrl]: { status: rec.status, error: rec.error },
-            }));
+            setArkStatusByUrl((prev) => {
+                const next = { ...prev };
+                const entry = { status: rec.status, error: rec.error };
+                next[`id:${item.id}`] = entry;
+                const norm = normalizeArkSourceUrl(item.sourceUrl);
+                if (norm) {
+                    next[norm] = entry;
+                }
+                return next;
+            });
             if (rec.status === "Active") {
-                message.success("已通过方舟审核，Seedance 生视频时将自动复用");
+                message.success("该素材已通过方舟审核，无需重复提交");
             } else if (rec.status === "Failed") {
                 message.error(`方舟审核提交失败：${rec.error || "审核未通过"}`);
             } else {
                 message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
             }
+            void loadArkStatuses();
         } catch (err) {
             message.error(`方舟审核提交失败：${err instanceof Error ? err.message : "未知错误"}`);
         } finally {
@@ -138,7 +157,7 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         return (
             <div className="flex flex-col gap-4 pt-2">
                 {tabHeader}
-                <YundashiArkAssetsPanel />
+                <YundashiArkAssetsPanel authenticated={authenticated} />
             </div>
         );
     }
@@ -225,7 +244,7 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                                 <span className="truncate text-xs font-medium" title={item.name}>{item.name}</span>
                                 <div className="flex shrink-0 items-center gap-1">
                                     {item.mediaType === "image" && item.sourceUrl ? (() => {
-                                        const arkInfo = arkStatusByUrl[item.sourceUrl];
+                                        const arkInfo = arkStatusByUrl[`id:${item.id}`] ?? arkStatusByUrl[normalizeArkSourceUrl(item.sourceUrl)];
                                         const isSubmitting = Boolean(submittingIds[item.id]);
                                         const isDone = arkInfo?.status === "Active" || arkInfo?.status === "Processing";
                                         const isFailed = arkInfo?.status === "Failed";
@@ -238,7 +257,7 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                                                     : isFailed
                                                         ? "重新审核"
                                                         : "方舟审核";
-                                        return (
+                                        const btn = (
                                             <Button
                                                 size="small"
                                                 type="link"
@@ -249,6 +268,11 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                                                 {label}
                                             </Button>
                                         );
+                                        return isFailed ? (
+                                            <Tooltip title={arkInfo?.error || "审核未通过"}>
+                                                {btn}
+                                            </Tooltip>
+                                        ) : btn;
                                     })() : null}
                                     <Button
                                         size="small"

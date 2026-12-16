@@ -2,6 +2,7 @@ import { App, Button, Empty, Input, Spin, Tag, Tooltip } from "antd";
 import { Copy, RefreshCw, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import {
     getYundashiArkAssetStatus,
     listYundashiArkAssets,
@@ -10,41 +11,87 @@ import {
 } from "./ark-assets-api";
 import { uploadYundashiSourceAsset } from "./source-assets-api";
 
+const ARK_POLL_INTERVALS_MS = [3000, 5000, 10000] as const;
+const ARK_POLL_MAX_DURATION_MS = 10 * 60 * 1000;
+
+function isArkUnauthenticatedError(err: unknown): boolean {
+    if (!err || typeof err !== "object") return false;
+    const status = (err as { status?: number }).status;
+    if (status === 401) return true;
+    const msg = err instanceof Error ? err.message : "";
+    return msg.includes("401") || msg.includes("请先登录") || msg.toLowerCase().includes("unauthenticated");
+}
+
 type YundashiArkAssetsPanelProps = {
+    authenticated?: boolean;
     onSelectArkAsset?: (uri: string, item: ArkListedAssetItem) => void;
 };
 
-export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPanelProps) {
+export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset }: YundashiArkAssetsPanelProps) {
     const { message, modal } = App.useApp();
+    const { connect } = useBeefTVConnection();
     const [items, setItems] = useState<ArkListedAssetItem[]>([]);
+    const [unauthenticated, setUnauthenticated] = useState(false);
     const [loading, setLoading] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [urlInput, setUrlInput] = useState("");
+    const [pollTimedOut, setPollTimedOut] = useState(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const pollTimerRef = useRef<number | null>(null);
+    const pollStartedAtRef = useRef<number | null>(null);
+    const pollStepRef = useRef(0);
+
+    const resetPollWindow = useCallback(() => {
+        pollStartedAtRef.current = null;
+        pollStepRef.current = 0;
+        setPollTimedOut(false);
+    }, []);
 
     const load = useCallback(async () => {
         setLoading(true);
         try {
             const list = await listYundashiArkAssets(1, 50);
+            setUnauthenticated(false);
             setItems(list);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "加载方舟素材库失败");
+            if (isArkUnauthenticatedError(err)) {
+                setUnauthenticated(true);
+                setItems([]);
+            } else {
+                message.error(err instanceof Error ? err.message : "加载方舟素材库失败");
+            }
         } finally {
             setLoading(false);
         }
     }, [message]);
 
     useEffect(() => {
+        if (!authenticated) return;
         void load();
-    }, [load]);
+    }, [authenticated, load]);
 
     useEffect(() => {
+        if (!authenticated || unauthenticated) return;
         const processingItems = items.filter((it) => it.Status === "Processing" && it.Id);
-        if (processingItems.length === 0) return;
+        if (processingItems.length === 0) {
+            resetPollWindow();
+            return;
+        }
 
+        if (pollStartedAtRef.current === null) {
+            pollStartedAtRef.current = Date.now();
+            pollStepRef.current = 0;
+        }
+        const elapsed = Date.now() - pollStartedAtRef.current;
+        if (elapsed >= ARK_POLL_MAX_DURATION_MS) {
+            setPollTimedOut(true);
+            return;
+        }
+
+        const delay = ARK_POLL_INTERVALS_MS[Math.min(pollStepRef.current, ARK_POLL_INTERVALS_MS.length - 1)];
         let cancelled = false;
         pollTimerRef.current = window.setTimeout(async () => {
+            pollStepRef.current += 1;
             try {
                 await Promise.all(processingItems.map((it) => getYundashiArkAssetStatus(it.Id).catch(() => null)));
                 if (!cancelled) {
@@ -54,7 +101,7 @@ export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPa
             } catch {
                 // ignore transient poll failure
             }
-        }, 3500);
+        }, delay);
 
         return () => {
             cancelled = true;
@@ -63,7 +110,7 @@ export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPa
                 pollTimerRef.current = null;
             }
         };
-    }, [items]);
+    }, [authenticated, unauthenticated, items, resetPollWindow]);
 
     const handleSyncUrl = async () => {
         if (submitting) return;
@@ -77,6 +124,7 @@ export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPa
             await syncYundashiArkAsset({ url: trimmed, assetType: "Image" });
             message.success("已提交方舟素材审核");
             setUrlInput("");
+            resetPollWindow();
             await load();
         } catch (err) {
             message.error(err instanceof Error ? err.message : "提交方舟素材失败");
@@ -100,10 +148,12 @@ export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPa
                     }
                     await syncYundashiArkAsset({
                         url: uploaded.sourceUrl,
+                        sourceAssetId: uploaded.id,
                         name: file.name,
                         assetType: "Image",
                     });
                     message.success(`已提交「${file.name}」进行方舟素材审核`);
+                    resetPollWindow();
                     await load();
                 } catch (err) {
                     message.error(err instanceof Error ? err.message : "上传到方舟素材库失败");
@@ -140,6 +190,15 @@ export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPa
         return <Tag color="processing">审核中</Tag>;
     };
 
+    if (!authenticated || unauthenticated) {
+        return (
+            <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+                <Empty description="登录后即可查看并管理方舟素材库" />
+                <Button type="primary" onClick={() => void connect()}>立即登录</Button>
+            </div>
+        );
+    }
+
     return (
         <div className="flex flex-col gap-4">
             <div className="flex flex-wrap items-center gap-3">
@@ -172,10 +231,16 @@ export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPa
                 <Button loading={submitting} onClick={() => void handleSyncUrl()}>
                     提交审核
                 </Button>
-                <Button icon={<RefreshCw className="w-3.5 h-3.5" />} loading={loading} onClick={() => void load()}>
+                <Button icon={<RefreshCw className="w-3.5 h-3.5" />} loading={loading} onClick={() => { resetPollWindow(); void load(); }}>
                     刷新
                 </Button>
             </div>
+
+            {pollTimedOut && items.some((it) => it.Status === "Processing") ? (
+                <div className="text-xs text-foreground/60">
+                    部分素材审核耗时较长，已暂停自动刷新，可点击上方「刷新」手动查看最新状态。
+                </div>
+            ) : null}
 
             {loading && items.length === 0 ? (
                 <div className="py-10 flex justify-center">
@@ -224,12 +289,14 @@ export function YundashiArkAssetsPanel({ onSelectArkAsset }: YundashiArkAssetsPa
                                             try {
                                                 await syncYundashiArkAsset({
                                                     url: item.URL,
+                                                    ...(item.SourceAssetId ? { sourceAssetId: item.SourceAssetId } : {}),
                                                     name: item.Name,
                                                     assetType: item.AssetType || "Image",
                                                     ...(item.Model ? { model: item.Model } : {}),
                                                     forceRetry: true,
                                                 });
                                                 message.success("已重新提交方舟素材审核");
+                                                resetPollWindow();
                                                 await load();
                                             } catch (err) {
                                                 message.error(err instanceof Error ? err.message : "重新提交审核失败");

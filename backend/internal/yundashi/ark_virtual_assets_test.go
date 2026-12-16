@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -140,9 +141,9 @@ func TestVirtualArkAssetLifecycleAndSeedanceRewrite(t *testing.T) {
 		t.Fatalf("unsynced image url = %v, want original url", img2["url"])
 	}
 
-	// 6. Model mismatch must NOT rewrite to another model's asset:// (returns "")
-	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.5", "https://tos.example.com/portrait.png"); got != "" {
-		t.Fatalf("mismatched model ResolveActiveArkAssetURI = %q, want empty", got)
+	// 6. Cross-Seedance model reuse: doubao-seedance-2.0 asset is reused by doubao-seedance-2.5
+	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.5", "https://tos.example.com/portrait.png"); got != "asset://ark-asset-99" {
+		t.Fatalf("cross-Seedance ResolveActiveArkAssetURI = %q, want asset://ark-asset-99", got)
 	}
 	// Non-Seedance model returns ""
 	if got := b.ResolveActiveArkAssetURI("wan3.0-video", "https://tos.example.com/portrait.png"); got != "" {
@@ -297,5 +298,183 @@ func TestVirtualArkAssetSeedanceOnlyAndLazyRefresh(t *testing.T) {
 	// ResolveActiveArkAssetURI lazy-refreshes Processing -> Active and returns asset://ark-lazy-1
 	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.5", "https://tos.example.com/lazy.png"); got != "asset://ark-lazy-1" {
 		t.Fatalf("lazy-refreshed ResolveActiveArkAssetURI = %q, want asset://ark-lazy-1", got)
+	}
+}
+
+func TestVirtualArkAssetSignedURLNormalizationAndSourceAssetID(t *testing.T) {
+	var uploadCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			uploadCalls.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-signed-1","status":"Pending"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-signed-1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-signed-1","status":"Active","url":"https://tos.example.com/224_source_assets/a.png?X-Tos-Expires=1000&X-Tos-Signature=aaa"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       224,
+		Username:     "u224",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	ctx := context.Background()
+
+	rec, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/224_source_assets/a.png?X-Tos-Expires=1000&X-Tos-Signature=aaa",
+		SourceAssetID: "42",
+		Name:          "a.png",
+	})
+	if err != nil {
+		t.Fatalf("SyncVirtualArkAsset failed: %v", err)
+	}
+	if rec.ArkAssetID != "ark-signed-1" || rec.SourceAssetID != "42" {
+		t.Fatalf("unexpected record: %+v", rec)
+	}
+
+	if _, err := b.GetArkVirtualAssetStatus(ctx, "ark-signed-1"); err != nil {
+		t.Fatalf("GetArkVirtualAssetStatus failed: %v", err)
+	}
+
+	// Re-sync with refreshed signature + SourceAssetID
+	dedupWithID, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/224_source_assets/a.png?X-Tos-Expires=9999&X-Tos-Signature=bbb",
+		SourceAssetID: "42",
+	})
+	if err != nil || dedupWithID.Status != "Active" || uploadCalls.Load() != 1 {
+		t.Fatalf("expected dedup with SourceAssetID, got %+v, calls=%d, err=%v", dedupWithID, uploadCalls.Load(), err)
+	}
+
+	// Re-sync with refreshed signature without SourceAssetID (falls back to normalized URL)
+	dedupWithoutID, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL: "https://tos.example.com/224_source_assets/a.png?X-Tos-Expires=8888&X-Tos-Signature=ccc",
+	})
+	if err != nil || dedupWithoutID.Status != "Active" || uploadCalls.Load() != 1 {
+		t.Fatalf("expected dedup without SourceAssetID, got %+v, calls=%d, err=%v", dedupWithoutID, uploadCalls.Load(), err)
+	}
+
+	// ResolveActiveArkAssetURI matches across different X-Tos-Expires signatures
+	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.0", "https://tos.example.com/224_source_assets/a.png?X-Tos-Expires=7777&X-Tos-Signature=ddd"); got != "asset://ark-signed-1" {
+		t.Fatalf("ResolveActiveArkAssetURI = %q, want asset://ark-signed-1", got)
+	}
+
+	// Error normalization checks
+	if got := arkErrorMessage(errArkUnauthenticated); got != "请先登录账号后再使用方舟素材库" {
+		t.Fatalf("arkErrorMessage(unauthenticated) = %q", got)
+	}
+	if got := arkErrorMessage(fmt.Errorf("%w: 方舟素材库仅支持 Seedance 系列视频模型", errArkBadRequest)); got != "方舟素材库仅支持 Seedance 系列视频模型" {
+		t.Fatalf("arkErrorMessage(badRequest) = %q", got)
+	}
+}
+
+func TestVirtualArkAssetPreservesBusinessQueryParams(t *testing.T) {
+	var uploadCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			n := uploadCalls.Add(1)
+			id := fmt.Sprintf("ark-qp-%d", n)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"id": id, "status": "Active"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       225,
+		Username:     "u225",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	ctx := context.Background()
+
+	rec1, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL: "https://cdn.example.com/img?id=1&X-Tos-Expires=100&X-Tos-Signature=aaa",
+	})
+	if err != nil {
+		t.Fatalf("sync id=1 failed: %v", err)
+	}
+	rec2, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL: "https://cdn.example.com/img?id=2&X-Tos-Expires=100&X-Tos-Signature=bbb",
+	})
+	if err != nil {
+		t.Fatalf("sync id=2 failed: %v", err)
+	}
+	if uploadCalls.Load() != 2 || rec1.ArkAssetID == rec2.ArkAssetID {
+		t.Fatalf("expected ?id=1 and ?id=2 to be distinct, calls=%d rec1=%+v rec2=%+v", uploadCalls.Load(), rec1, rec2)
+	}
+
+	// Same ?id=1 with different X-Tos-Expires and param order must deduplicate to rec1
+	dedup, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL: "https://cdn.example.com/img?X-Tos-Expires=999&id=1&X-Tos-Signature=ccc",
+	})
+	if err != nil || uploadCalls.Load() != 2 || dedup.ArkAssetID != rec1.ArkAssetID {
+		t.Fatalf("expected ?id=1 with refreshed signature to dedup to %s, got %+v, calls=%d, err=%v", rec1.ArkAssetID, dedup, uploadCalls.Load(), err)
+	}
+
+	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.0", "https://cdn.example.com/img?X-Tos-Expires=555&id=1"); got != "asset://"+rec1.ArkAssetID {
+		t.Fatalf("ResolveActiveArkAssetURI = %q, want asset://%s", got, rec1.ArkAssetID)
+	}
+}
+
+func TestVirtualArkAssetBackfillsSourceAssetIDOnURLFallback(t *testing.T) {
+	var uploadCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			uploadCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"id": "ark-legacy-1", "status": "Active"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       226,
+		Username:     "u226",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	ctx := context.Background()
+
+	// Legacy record without SourceAssetID
+	first, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL: "https://tos.example.com/226_source_assets/legacy.png?X-Tos-Expires=100",
+	})
+	if err != nil || first.SourceAssetID != "" {
+		t.Fatalf("unexpected first sync: %+v, err=%v", first, err)
+	}
+
+	// Fallback hit with refreshed URL + SourceAssetID must backfill SourceAssetID without re-uploading
+	second, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/226_source_assets/legacy.png?X-Tos-Expires=999",
+		SourceAssetID: "99",
+	})
+	if err != nil || uploadCalls.Load() != 1 || second.Status != "Active" || second.SourceAssetID != "99" {
+		t.Fatalf("expected backfilled SourceAssetID=99 without re-upload, got %+v, calls=%d, err=%v", second, uploadCalls.Load(), err)
+	}
+
+	listed, err := b.ListArkVirtualAssets(ctx, 1, 50)
+	if err != nil || len(listed) != 1 || listed[0]["SourceAssetId"] != "99" {
+		t.Fatalf("expected ListArkVirtualAssets to return SourceAssetId=99, got %+v, err=%v", listed, err)
 	}
 }
