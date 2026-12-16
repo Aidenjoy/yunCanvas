@@ -3,7 +3,9 @@ package yundashi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -494,16 +496,21 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			}
 		}
 
+		sum := sha256.Sum256(data)
+		fileSHA256 := hex.EncodeToString(sum[:])
+
 		item, err := b.UploadSourceAsset(c.Request.Context(), filename, "image", req.Name, data)
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "上传到云端素材库失败：" + err.Error()})
 			return
 		}
+		b.rememberSourceAssetSHA256(item.ID, fileSHA256)
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"data": gin.H{
 				"sourceAssetId": item.ID,
 				"url":           item.SourceURL,
+				"sha256":        fileSHA256,
 				"item":          item,
 			},
 			"msg": "ok",
@@ -527,6 +534,8 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": err.Error()})
 			return
 		}
+		sum := sha256.Sum256(data)
+		b.rememberSourceAssetSHA256(item.ID, hex.EncodeToString(sum[:]))
 		c.JSON(http.StatusOK, gin.H{"code": 0, "data": item, "msg": "ok"})
 	})
 

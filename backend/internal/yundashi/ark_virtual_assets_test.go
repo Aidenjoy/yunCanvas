@@ -3,13 +3,17 @@ package yundashi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestVirtualArkAssetLifecycleAndSeedanceRewrite(t *testing.T) {
@@ -476,5 +480,186 @@ func TestVirtualArkAssetBackfillsSourceAssetIDOnURLFallback(t *testing.T) {
 	listed, err := b.ListArkVirtualAssets(ctx, 1, 50)
 	if err != nil || len(listed) != 1 || listed[0]["SourceAssetId"] != "99" {
 		t.Fatalf("expected ListArkVirtualAssets to return SourceAssetId=99, got %+v, err=%v", listed, err)
+	}
+}
+
+func TestVirtualArkAssetAutoMatchViaUploadSHA256(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/session":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/pg/source-assets/upload":
+			_, _ = w.Write([]byte(`{"id":701,"name":"canvas.png","asset_type":"Image","source_url":"https://tos.example.com/source/701.png","status":"active"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-sha-1","status":"Active"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/pg/files/upload":
+			_, _ = w.Write([]byte(`{"id":"file-999","content_url":"https://tos.example.com/tmp/upload-999.png?X-Tos-Expires=123"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       227,
+		Username:     "u227",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	ctx := context.Background()
+
+	// 1. import-local uploads canvas image -> returns sourceAssetId & sha256
+	router := gin.New()
+	RegisterSourceAssetRoutes(router.Group("/api"), b)
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	impReq := httptest.NewRequest(http.MethodPost, "/api/yundashi/source-assets/import-local", strings.NewReader(`{"url":"`+dataURL+`","name":"canvas.png"}`))
+	impReq.Header.Set("Content-Type", "application/json")
+	impRec := httptest.NewRecorder()
+	router.ServeHTTP(impRec, impReq)
+	if impRec.Code != http.StatusOK || !strings.Contains(impRec.Body.String(), `"sourceAssetId":"701"`) || !strings.Contains(impRec.Body.String(), `"sha256":"`) {
+		t.Fatalf("import-local = (%d, %s)", impRec.Code, impRec.Body.String())
+	}
+
+	// 2. SyncVirtualArkAsset without explicit sha256 (resolved via sourceAssetId->sha256)
+	arkRec, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/source/701.png",
+		SourceAssetID: "701",
+		Name:          "canvas.png",
+	})
+	if err != nil || arkRec.Status != "Active" || arkRec.SHA256 == "" {
+		t.Fatalf("SyncVirtualArkAsset = (%+v, err=%v)", arkRec, err)
+	}
+
+	// 3. Same PNG uploaded via bridge_upload -> gets a brand new temp TOS URL
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/media/uploads", strings.NewReader(`{"kind":"image","mime":"image/png"}`))
+	createRec := httptest.NewRecorder()
+	b.handleUploadCreate(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("handleUploadCreate = %d, %s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		Ticket string `json:"ticket"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	id, token, _ := strings.Cut(createResp.Ticket, ".")
+
+	dataReq := httptest.NewRequest(http.MethodPut, "/v1/media/uploads/"+id+"/data?token="+token, bytes.NewReader(pngBytes))
+	dataReq.SetPathValue("id", id)
+	dataRec := httptest.NewRecorder()
+	b.handleUploadData(dataRec, dataReq)
+	if dataRec.Code != http.StatusOK {
+		t.Fatalf("handleUploadData = %d, %s", dataRec.Code, dataRec.Body.String())
+	}
+
+	// 4. ResolveActiveArkAssetURI with the new temp TOS URL (even with different signature) hits asset://ark-sha-1 via SHA256
+	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.0", "https://tos.example.com/tmp/upload-999.png?X-Tos-Expires=456"); got != "asset://ark-sha-1" {
+		t.Fatalf("ResolveActiveArkAssetURI = %q, want asset://ark-sha-1", got)
+	}
+}
+
+func TestListArkVirtualAssetsRefreshUpdatesProcessingAndThrottles(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var refreshCalls atomic.Int32
+	var activeCalls atomic.Int32
+	var throttleCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-refresh-1","status":"Pending"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-refresh-1":
+			refreshCalls.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-refresh-1","status":"Active","url":"https://tos.example.com/refresh.png"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-active-1":
+			activeCalls.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-active-1","status":"Active"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-throttle-1":
+			throttleCalls.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-throttle-1","status":"Pending"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       228,
+		Username:     "u228",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	ctx := context.Background()
+
+	// Seed one Active and one Processing record
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     228,
+		Model:      "doubao-seedance-2.0",
+		Key:        "active-key",
+		SourceURL:  "https://tos.example.com/active.png",
+		ArkAssetID: "ark-active-1",
+		Status:     "Active",
+	})
+	if _, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
+		URL: "https://tos.example.com/refresh.png",
+	}); err != nil {
+		t.Fatalf("SyncVirtualArkAsset failed: %v", err)
+	}
+
+	router := gin.New()
+	registerArkVirtualAssetRoutes(router.Group("/api"), b)
+	req := httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list?refresh=true", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list?refresh=true = (%d, %s)", rec.Code, rec.Body.String())
+	}
+	if refreshCalls.Load() != 1 || activeCalls.Load() != 0 {
+		t.Fatalf("expected refreshCalls=1, activeCalls=0, got %d, %d", refreshCalls.Load(), activeCalls.Load())
+	}
+
+	// Verify persisted as Active
+	b2 := &Bridge{dataDir: b.dataDir, session: &persistedSession{DesktopToken: "dt-test", UserID: 228, Username: "u228"}}
+	if got := b2.ResolveActiveArkAssetURI("doubao-seedance-2.0", "https://tos.example.com/refresh.png"); got != "asset://ark-refresh-1" {
+		t.Fatalf("reloaded ResolveActiveArkAssetURI = %q, want asset://ark-refresh-1", got)
+	}
+
+	// Throttle check: another Processing record refreshed twice within 4s only hits upstream once
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     228,
+		Model:      "doubao-seedance-2.0",
+		Key:        "throttle-key",
+		SourceURL:  "https://tos.example.com/throttle.png",
+		ArkAssetID: "ark-throttle-1",
+		Status:     "Processing",
+	})
+	_ = b.RefreshProcessingArkVirtualAssets(ctx)
+	_ = b.RefreshProcessingArkVirtualAssets(ctx)
+	if throttleCalls.Load() != 1 {
+		t.Fatalf("expected throttleCalls=1 within 4s window, got %d", throttleCalls.Load())
+	}
+}
+
+func TestVirtualArkAssetSHACacheUserIsolation(t *testing.T) {
+	b := &Bridge{
+		session: &persistedSession{DesktopToken: "dt-a", UserID: 301, Username: "userA"},
+	}
+	b.rememberSourceAssetSHA256("same-id", "sha-user-a")
+	if got := b.lookupSourceAssetSHA256("same-id"); got != "sha-user-a" {
+		t.Fatalf("userA lookup = %q, want sha-user-a", got)
+	}
+
+	b.mu.Lock()
+	b.session = &persistedSession{DesktopToken: "dt-b", UserID: 302, Username: "userB"}
+	b.mu.Unlock()
+	if got := b.lookupSourceAssetSHA256("same-id"); got != "" {
+		t.Fatalf("userB lookup = %q, want empty (isolated from userA)", got)
 	}
 }

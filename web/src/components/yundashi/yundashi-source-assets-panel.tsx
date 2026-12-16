@@ -29,11 +29,17 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
     const [arkStatusByUrl, setArkStatusByUrl] = useState<Record<string, { status: ArkVirtualAssetStatus; error?: string }>>({});
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-    const loadArkStatuses = useCallback(async () => {
+    const arkStatusSeqRef = useRef(0);
+
+    const loadArkStatuses = useCallback(async (refresh = false) => {
+        const seq = ++arkStatusSeqRef.current;
         try {
-            const list = await listYundashiArkAssets(1, 100);
+            const list = await listYundashiArkAssets(1, 100, { refresh });
+            if (seq !== arkStatusSeqRef.current) return;
             const next: Record<string, { status: ArkVirtualAssetStatus; error?: string }> = {};
+            let hasProcessing = false;
             for (const it of list) {
+                if (it.Status === "Processing") hasProcessing = true;
                 const entry = { status: it.Status, error: it.Error?.Message };
                 if (it.SourceAssetId) {
                     const idKey = `id:${it.SourceAssetId}`;
@@ -45,6 +51,9 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                 }
             }
             setArkStatusByUrl(next);
+            if (!refresh && hasProcessing) {
+                void loadArkStatuses(true);
+            }
         } catch {
             // ignore when unauthenticated or transient error
         }

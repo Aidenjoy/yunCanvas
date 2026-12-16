@@ -46,6 +46,7 @@ export function SyncToCloudAssetButton({ url, storageKey, name, className, style
                                 const rec = await syncYundashiArkAsset({
                                     url: res.url,
                                     sourceAssetId: res.sourceAssetId,
+                                    ...(res.sha256 ? { sha256: res.sha256 } : {}),
                                     name,
                                     assetType: "Image",
                                 });
