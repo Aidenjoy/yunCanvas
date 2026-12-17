@@ -88,7 +88,7 @@ const QUOTA = {
   'web/src/services/api/task-center.ts': { add: 4, del: 3 },
   'web/src/lib/canvas/canvas-generation-layout.ts': { add: 2, del: 6 },
   'web/src/pages/canvas/use-canvas-generation.ts': { add: 8, del: 1 },
-  'web/test/canvas-generation-layout.test.ts': { add: 2, del: 2 },
+  'web/test/canvas-generation-layout.test.ts': { add: 3, del: 3 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']

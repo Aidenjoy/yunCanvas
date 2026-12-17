@@ -1,5 +1,7 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
+import { canCanvasNodeAcceptGenerationTask } from "@/lib/canvas/canvas-generation-task-sync";
+import { notChargedTaskOutcome, readTaskOutcome } from "@/lib/task-outcome";
 import { listGenerationTasks, queryGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -48,6 +50,9 @@ export function useCanvasLoadingNodeReconciler(params: {
                     let changed = false;
                     const next = current.map((item) => {
                         if (item.id !== node.id || item.metadata?.status !== "loading") return item;
+                        if (!canCanvasNodeAcceptGenerationTask(item, task)) return item;
+                        if (item.metadata?.taskId && item.metadata.taskId !== task.id) return item;
+                        if (item.metadata?.taskClientOperationId && task.clientOperationId && item.metadata.taskClientOperationId !== task.clientOperationId) return item;
                         changed = true;
                         return {
                             ...item,
@@ -56,6 +61,9 @@ export function useCanvasLoadingNodeReconciler(params: {
                                 status: "error" as const,
                                 taskId: task.id,
                                 taskStatus: task.status,
+                                taskOutcome: readTaskOutcome(task) || notChargedTaskOutcome(),
+                                taskStage: undefined,
+                                taskUpdatedAt: task.updatedAt || new Date().toISOString(),
                                 errorDetails: detail,
                             },
                         };
@@ -89,9 +97,10 @@ export function useCanvasLoadingNodeReconciler(params: {
                 if (!tasks?.length || disposed) return;
                 for (const node of remaining) {
                     if (disposed) return;
-                    const matched = tasks.find(
-                        (task) => task.clientContext?.nodeId === node.id || (node.metadata?.taskId && task.id === node.metadata.taskId),
-                    );
+                    const nodeTaskId = node.metadata?.taskId;
+                    const matched = nodeTaskId
+                        ? tasks.find((task) => task.id === nodeTaskId)
+                        : tasks.find((task) => task.clientContext?.nodeId === node.id);
                     if (matched && isTerminalTaskStatus(matched.status)) {
                         await applyTerminalTask(node, matched, resolvedIds);
                     }

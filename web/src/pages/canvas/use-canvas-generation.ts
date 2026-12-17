@@ -724,9 +724,7 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                 const metadata = node.metadata;
                 if (!metadata || metadata.status !== NODE_STATUS_LOADING || metadata.content || metadata.taskId || metadata.taskClientOperationId || metadata.agentGenerationContinuation?.status === "pending" || generationRequestsRef.current.has(node.id)) return node;
                 changed = true;
-                useCanvasLoadingNodeReconciler({ projectId, projectLoaded, localMode, nodes, nodesRef, setNodes, applyGenerationTaskResult });
-
-    return {
+                return {
                     ...node,
                     metadata: {
                         ...metadata,
