@@ -274,8 +274,11 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		refs := make([]mediaSubmitReference, len(req.Input.References))
 		copy(refs, req.Input.References)
 		for i := range refs {
-			uri := b.ResolveActiveArkAssetURI(req.Model, refs[i].URL)
-			log.Printf("[yundashi] seedance ref[%d] ark resolve: model=%s hit=%v", i, req.Model, uri != "")
+			uri, resolveErr := b.ResolveActiveArkAssetURIWithCheck(req.Model, refs[i].URL)
+			log.Printf("[yundashi] seedance ref[%d] ark resolve: model=%s hit=%v err=%v", i, req.Model, uri != "", resolveErr)
+			if resolveErr != nil {
+				return jsonMediaResult(http.StatusBadRequest, "ark_asset_review_failed", "client", resolveErr.Error()), nil
+			}
 			if uri != "" {
 				refs[i].URL = uri
 			}

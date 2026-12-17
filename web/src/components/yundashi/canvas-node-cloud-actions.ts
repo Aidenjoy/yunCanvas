@@ -133,13 +133,23 @@ export async function submitCanvasNodeToArkReview({
             storageKey: trimmedKey || undefined,
             name,
         });
-        const rec = await syncYundashiArkAsset({
+        let rec = await syncYundashiArkAsset({
             url: res.url,
             sourceAssetId: res.sourceAssetId,
             ...(res.sha256 ? { sha256: res.sha256 } : {}),
             name,
             assetType: "Image",
         });
+        if (rec.status === "Failed") {
+            rec = await syncYundashiArkAsset({
+                url: res.url,
+                sourceAssetId: res.sourceAssetId,
+                ...(res.sha256 ? { sha256: res.sha256 } : {}),
+                name,
+                assetType: "Image",
+                forceRetry: true,
+            });
+        }
         if (rec.status === "Active") {
             message.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
         } else if (rec.status === "Failed") {

@@ -26,8 +26,8 @@ func InitDesktopStderrLog(dataDir string) {
 		return
 	}
 	logPath := filepath.Join(logDir, "desktop-stderr.log")
-	if info, err := os.Stat(logPath); err == nil && info.Size() > maxDesktopStderrLogBytes {
-		prevPath := logPath + ".prev"
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 0 {
+		prevPath := filepath.Join(logDir, "desktop-stderr.prev.log")
 		_ = os.Remove(prevPath)
 		_ = os.Rename(logPath, prevPath)
 	}
