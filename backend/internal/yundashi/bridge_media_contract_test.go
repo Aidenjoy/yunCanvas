@@ -885,3 +885,48 @@ func TestMediaSubmitForwardsTaskRefAsIdempotencyKey(t *testing.T) {
 		t.Fatalf("Idempotency-Key = %q, want ref-idem-1", key)
 	}
 }
+
+func TestBuildSeedanceUpstreamSpecPassThrough(t *testing.T) {
+	options := map[string]any{
+		"resolution":        "720p",
+		"aspect_ratio":      "16:9",
+		"seconds":           float64(5),
+		"generate_audio":    true,
+		"watermark":         true,
+		"return_last_frame": true,
+		"draft":             true,
+		"draft_task_id":     "cgt-draft-123",
+		"service_tier":      "default",
+		"seed":              float64(42),
+	}
+	spec, err := buildSeedanceUpstreamSpec(mediaSubmitRequest{
+		MediaType: "video",
+		Model:     "doubao-seedance-2.5",
+		Options:   options,
+		Input: struct {
+			Prompt     string                 `json:"prompt"`
+			References []mediaSubmitReference `json:"references"`
+		}{Prompt: "test"},
+	}, options)
+	if err != nil {
+		t.Fatalf("buildSeedanceUpstreamSpec error: %v", err)
+	}
+	for _, key := range []string{"generate_audio", "watermark", "return_last_frame", "draft", "draft_task_id", "service_tier", "seed"} {
+		if _, ok := spec.Body[key]; !ok {
+			t.Fatalf("seedance upstream body missing %q: %+v", key, spec.Body)
+		}
+	}
+}
+
+func TestExtractLastFrameURL(t *testing.T) {
+	if got := extractLastFrameURL(map[string]any{
+		"content": map[string]any{"last_frame_url": "https://cdn/content-last.png"},
+	}); got != "https://cdn/content-last.png" {
+		t.Fatalf("content.last_frame_url = %q", got)
+	}
+	if got := extractLastFrameURL(map[string]any{
+		"last_frame_url": "https://cdn/top-last.png",
+	}); got != "https://cdn/top-last.png" {
+		t.Fatalf("top-level last_frame_url = %q", got)
+	}
+}
