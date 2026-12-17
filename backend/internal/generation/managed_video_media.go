@@ -181,7 +181,7 @@ func applyManagedVideoTaskTypeConstraints(model string, profile *modelcatalog.Vi
 		}
 	}
 	hasTaskTypeConstraints := profile != nil && profile.TaskTypeConstraints
-	if operation == "image_to_video" && hasFrameRole && (hasTaskTypeConstraints || strings.Contains(strings.ToLower(model), "seedance")) {
+	if operation == "image_to_video" && hasFrameRole && (hasTaskTypeConstraints || isSeedance25ModelID(model)) {
 		options["aspect_ratio"] = "adaptive"
 	}
 	if !hasTaskTypeConstraints {
@@ -288,4 +288,10 @@ func assignManagedVideoDefaultFrameRoles(refs []beeftv.LocalMediaReference, prof
 	if len(imageIndices) == 2 && frameMaxImages >= 2 {
 		refs[imageIndices[1]].Role = "last_frame"
 	}
+}
+
+func isSeedance25ModelID(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasSuffix(m, "seedance-2.5") || strings.Contains(m, "seedance-2.5-") ||
+		strings.HasSuffix(m, "seedance-2-5") || strings.Contains(m, "seedance-2-5-")
 }
