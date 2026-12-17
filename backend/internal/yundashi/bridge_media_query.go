@@ -293,15 +293,21 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	if videoURL := extractVideoURL(parsed); videoURL != "" && status == "completed" {
 		out["usage_state"] = "completed"
-		out["outputs"] = []map[string]any{
-			{
-				"kind": mediaType,
-				"url":  videoURL,
-			},
+		outputItem := map[string]any{
+			"kind": mediaType,
+			"url":  videoURL,
 		}
 		if lastFrameURL := extractLastFrameURL(parsed); lastFrameURL != "" {
 			out["last_frame_url"] = lastFrameURL
+			outputItem["metadata"] = map[string]any{"last_frame_url": lastFrameURL}
+			meta, _ := out["metadata"].(map[string]any)
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["last_frame_url"] = lastFrameURL
+			out["metadata"] = meta
 		}
+		out["outputs"] = []map[string]any{outputItem}
 	}
 	if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
 		code, _ := errObj["code"].(string)
