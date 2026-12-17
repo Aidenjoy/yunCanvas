@@ -29,14 +29,14 @@ function assistantSelection(config: AiConfig) {
 }
 
 describe("模型配置页的助手模型一行", () => {
-    test("排在默认文本模型之后、默认音频模型之前", () => {
+    test("排在默认文本模型之后，并隐藏默认音频模型行", () => {
         const markup = renderToStaticMarkup(<ModelDefaultGrid config={configWithTextChannel()} onChange={() => {}} />);
         const textIndex = markup.indexOf("默认文本模型");
         const assistantIndex = markup.indexOf("助手模型");
         const audioIndex = markup.indexOf("默认音频模型");
         expect(textIndex).toBeGreaterThan(-1);
         expect(assistantIndex).toBeGreaterThan(textIndex);
-        expect(audioIndex).toBeGreaterThan(assistantIndex);
+        expect(audioIndex).toBe(-1);
     });
 
     test("默认显示跟随默认文本模型，并提供可访问的助手模型选择框", () => {

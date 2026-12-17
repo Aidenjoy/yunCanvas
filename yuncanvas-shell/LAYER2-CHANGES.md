@@ -85,6 +85,7 @@
 | `web/src/pages/settings/model-default-grid.tsx` | 隐藏「默认音频模型」行 | 当前版本暂不支持独立音频模型，保留底层配置兼容 |
 | `web/src/pages/settings/channel-model-settings.tsx` | 移除渠道模型能力分段选择器中的「音频」选项，历史 `audio` 值回退显示为 `text` | 同上 |
 | `web/src/components/model-protocol-picker.tsx` | 在 `CapabilityCardPicker` 中过滤「音频」能力卡片 | 同上 |
+| `web/test/settings-assistant-model-row.test.tsx` | 更新默认模型行断言，确认「默认音频模型」行不再渲染 | 仅测试文件，不影响运行时 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 
