@@ -111,7 +111,13 @@ export async function importCanvasNodeToCloudSource({
                                 message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
                             }
                         } catch (err) {
-                            message.error(err instanceof Error ? err.message : "提交方舟审核失败");
+                            if (isUnauthenticatedError(err)) {
+                                message.warning("请先登录账号后再提交方舟审核");
+                            } else if (isTimeoutOrBadGatewayError(err)) {
+                                message.warning("提交方舟审核超时或响应异常，请稍后到「方舟素材库」确认状态，避免重复提交");
+                            } else {
+                                message.error(err instanceof Error ? err.message : "提交方舟审核失败");
+                            }
                         }
                     },
                 },
