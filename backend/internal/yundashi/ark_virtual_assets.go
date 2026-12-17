@@ -35,6 +35,7 @@ var (
 	errArkUnauthenticated = errors.New("unauthenticated")
 	errArkBadRequest      = errors.New("bad request")
 	errArkNotFound        = errors.New("ark asset not found")
+	errArkAssetFailed     = errors.New("参考图方舟审核未通过，请在方舟素材库重新审核或更换图片后再试")
 )
 
 type arkVirtualAssetRecord struct {
@@ -350,6 +351,19 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 			if (sourceAssetID != "" && rec.SourceAssetID == sourceAssetID) ||
 				(sha != "" && strings.EqualFold(rec.SHA256, sha)) ||
 				(normURL != "" && normalizeArkSourceURL(rec.SourceURL) == normURL) {
+				existing = rec
+				hasExisting = true
+				if strings.TrimSpace(rec.Key) != "" {
+					key = rec.Key
+					mapKey = arkRecordMapKey(userID, model, key)
+				}
+				break
+			}
+		}
+	}
+	if !hasExisting && !req.ForceRetry && sha != "" {
+		for _, rec := range st.records {
+			if rec.UserID == userID && rec.Status == "Active" && rec.ArkAssetID != "" && strings.EqualFold(rec.SHA256, sha) {
 				existing = rec
 				hasExisting = true
 				if strings.TrimSpace(rec.Key) != "" {
@@ -814,15 +828,20 @@ func (b *Bridge) ListArkVirtualAssets(_ context.Context, pageNumber, pageSize in
 }
 
 func (b *Bridge) ResolveActiveArkAssetURI(model, rawURL string) string {
+	uri, _ := b.ResolveActiveArkAssetURIWithCheck(model, rawURL)
+	return uri
+}
+
+func (b *Bridge) ResolveActiveArkAssetURIWithCheck(model, rawURL string) (string, error) {
 	if !isSeedanceVideoModel(model) {
-		return ""
+		return "", nil
 	}
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
-		return ""
+		return "", nil
 	}
 	if strings.HasPrefix(trimmed, "asset://") {
-		return trimmed
+		return trimmed, nil
 	}
 	normTarget := normalizeArkSourceURL(trimmed)
 	uploadSHA := b.lookupUploadURLSHA256(trimmed)
@@ -832,6 +851,7 @@ func (b *Bridge) ResolveActiveArkAssetURI(model, rawURL string) string {
 	b.ensureArkStoreLoadedLocked(st)
 	var activeID string
 	var processingID string
+	hasFailed := false
 	for _, rec := range st.records {
 		if rec.UserID != userID || strings.TrimSpace(rec.ArkAssetID) == "" {
 			continue
@@ -848,20 +868,31 @@ func (b *Bridge) ResolveActiveArkAssetURI(model, rawURL string) string {
 		if rec.Status == "Processing" && processingID == "" {
 			processingID = strings.TrimSpace(rec.ArkAssetID)
 		}
+		if rec.Status == "Failed" {
+			hasFailed = true
+		}
 	}
 	st.mu.Unlock()
 
 	if activeID != "" {
-		return "asset://" + activeID
+		return "asset://" + activeID, nil
 	}
 	if processingID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), arkLazyRefreshTimeout)
 		defer cancel()
-		if updated, err := b.GetArkVirtualAssetStatus(ctx, processingID); err == nil && updated != nil && updated.Status == "Active" && strings.TrimSpace(updated.ArkAssetID) != "" {
-			return "asset://" + strings.TrimSpace(updated.ArkAssetID)
+		if updated, err := b.GetArkVirtualAssetStatus(ctx, processingID); err == nil && updated != nil {
+			if updated.Status == "Active" && strings.TrimSpace(updated.ArkAssetID) != "" {
+				return "asset://" + strings.TrimSpace(updated.ArkAssetID), nil
+			}
+			if updated.Status == "Failed" {
+				return "", errArkAssetFailed
+			}
 		}
 	}
-	return ""
+	if hasFailed {
+		return "", errArkAssetFailed
+	}
+	return "", nil
 }
 
 func arkHTTPStatusForError(err error) int {

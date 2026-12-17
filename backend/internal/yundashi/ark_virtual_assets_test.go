@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -938,5 +939,126 @@ func TestSyncVirtualArkAssetAutoComputesSHA256FromSourceURL(t *testing.T) {
 	}
 	if got := b.lookupSourceAssetSHA256("88"); got != rec.SHA256 {
 		t.Fatalf("lookupSourceAssetSHA256(88) = %q, want %q", got, rec.SHA256)
+	}
+}
+
+func TestResolveActiveArkAssetURIBlocksFailedRecord(t *testing.T) {
+	var upstreamHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       240,
+		Username:     "u240",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     240,
+		Model:      "doubao-seedance-2.0",
+		Origin:     arkOriginDesktopUpload,
+		Key:        "src:240",
+		SHA256:     "deadbeef11112222333344445555666677778888999900001111222233334444",
+		SourceURL:  "https://tos.example.com/failed.png",
+		ArkAssetID: "ark-failed-1",
+		Status:     "Failed",
+		Error:      "审核未通过",
+	})
+
+	if _, err := b.ResolveActiveArkAssetURIWithCheck("doubao-seedance-2.0", "https://tos.example.com/failed.png?X-Tos-Expires=123"); !errors.Is(err, errArkAssetFailed) {
+		t.Fatalf("expected errArkAssetFailed by URL, got %v", err)
+	}
+
+	b.rememberUploadURLSHA256("https://tos.example.com/reupload.png", "deadbeef11112222333344445555666677778888999900001111222233334444")
+	if _, err := b.ResolveActiveArkAssetURIWithCheck("doubao-seedance-2.0", "https://tos.example.com/reupload.png"); !errors.Is(err, errArkAssetFailed) {
+		t.Fatalf("expected errArkAssetFailed by SHA256, got %v", err)
+	}
+
+	submitReq := mediaSubmitRequest{
+		MediaType: "video",
+		Model:     "doubao-seedance-2.0",
+		Operation: "image_to_video",
+		TaskRef:   "11111111-1111-1111-1111-111111111111",
+	}
+	submitReq.Input.Prompt = "test"
+	submitReq.Input.References = []mediaSubmitReference{{Role: "first_frame", Kind: "image", URL: "https://tos.example.com/failed.png"}}
+	res, err := b.submitMediaTask(context.Background(), submitReq)
+	if err != nil {
+		t.Fatalf("submitMediaTask unexpected err: %v", err)
+	}
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(res.Body), "参考图方舟审核未通过") {
+		t.Fatalf("expected 400 ark_asset_review_failed, got %d %s", res.StatusCode, string(res.Body))
+	}
+	if upstreamHits != 0 {
+		t.Fatalf("expected 0 upstream hits when blocked, got %d", upstreamHits)
+	}
+}
+
+func TestSyncVirtualArkAssetDeduplicatesBySHA256AndForceRetryFailed(t *testing.T) {
+	var uploadCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/api/assets/upload":
+			uploadCount++
+			_, _ = fmt.Fprintf(w, `{"AssetId":"ark-retry-%d","Status":"Processing"}`, uploadCount)
+		case "/v1/api/assets/ark-active-sha":
+			_, _ = w.Write([]byte(`{"AssetId":"ark-active-sha","Status":"Active"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       241,
+		Username:     "u241",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	const sameSHA = "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:        241,
+		Model:         "doubao-seedance-2.0",
+		Origin:        arkOriginDesktopUpload,
+		Key:           "src:35",
+		SourceAssetID: "35",
+		SHA256:        sameSHA,
+		SourceURL:     "https://tos.example.com/35.png",
+		ArkAssetID:    "ark-active-sha",
+		Status:        "Active",
+	})
+
+	rec, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/52.png",
+		SourceAssetID: "52",
+		SHA256:        sameSHA,
+		Name:          "镜头3 首帧",
+	})
+	if err != nil || rec.ArkAssetID != "ark-active-sha" || uploadCount != 0 {
+		t.Fatalf("expected SHA256 dedup reuse without upload, got rec=%+v err=%v uploadCount=%d", rec, err, uploadCount)
+	}
+
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:        241,
+		Model:         "doubao-seedance-2.0",
+		Origin:        arkOriginDesktopUpload,
+		Key:           "src:99",
+		SourceAssetID: "99",
+		SourceURL:     "https://tos.example.com/99.png",
+		ArkAssetID:    "ark-failed-99",
+		Status:        "Failed",
+	})
+	retried, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/99.png",
+		SourceAssetID: "99",
+		ForceRetry:    true,
+	})
+	if err != nil || retried.ArkAssetID != "ark-retry-1" || uploadCount != 1 {
+		t.Fatalf("expected forceRetry to re-upload Failed record, got rec=%+v err=%v uploadCount=%d", retried, err, uploadCount)
 	}
 }
