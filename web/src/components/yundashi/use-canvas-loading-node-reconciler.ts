@@ -1,6 +1,6 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import { canCanvasNodeAcceptGenerationTask } from "@/lib/canvas/canvas-generation-task-sync";
+import { canCanvasNodeAcceptGenerationTask, generationTaskInput, generationTaskNodeId } from "@/lib/canvas/canvas-generation-task-sync";
 import { syncDiscoveredCanvasNodeHistory } from "@/lib/canvas/canvas-image-history";
 import { discoverNodeImageHistoryFromTasks } from "@/lib/canvas/canvas-image-history-tasks";
 import { notChargedTaskOutcome, readTaskOutcome, readyTaskOutcome } from "@/lib/task-outcome";
@@ -18,6 +18,26 @@ function isLoadingMediaNode(node: CanvasNodeData): boolean {
 
 function isTerminalTaskStatus(status: GenerationTask["status"]): boolean {
     return status === "succeeded" || status === "failed" || status === "cancelled";
+}
+
+function taskMatchesLoadingNode(task: GenerationTask, node: CanvasNodeData): boolean {
+    const nodeTaskId = node.metadata?.taskId?.trim();
+    if (nodeTaskId) {
+        return task.id === nodeTaskId;
+    }
+    const nodeOpId = node.metadata?.taskClientOperationId?.trim();
+    if (nodeOpId && task.clientOperationId?.trim() === nodeOpId) {
+        return true;
+    }
+    const targetNodeId = task.clientContext?.nodeId || generationTaskNodeId(task);
+    const input = generationTaskInput(task);
+    const meta = input?.metadata && typeof input.metadata === "object" ? (input.metadata as Record<string, unknown>) : undefined;
+    const outputIds = Array.isArray(meta?.outputNodeIds) ? meta.outputNodeIds : [];
+    return (
+        targetNodeId === node.id ||
+        (outputIds.length === 1 && outputIds[0] === node.id) ||
+        (outputIds.length === 0 && meta?.sourceNodeId === node.id)
+    );
 }
 
 export function shouldEnableCanvasLoadingReconciler(params: {
@@ -148,12 +168,14 @@ export async function reconcileCanvasLoadingNodes(params: {
     if (!tasks?.length || isDisposed()) return;
     for (const node of remaining) {
         if (isDisposed()) return;
-        const nodeTaskId = node.metadata?.taskId;
-        const matched = nodeTaskId
-            ? tasks.find((task) => task.id === nodeTaskId)
-            : tasks.find((task) => task.clientContext?.nodeId === node.id);
+        const matched = tasks.find((task) => taskMatchesLoadingNode(task, node));
         if (matched && isTerminalTaskStatus(matched.status)) {
-            await applyTerminalTask(node, matched, resolvedIds);
+            if (matched.status === "succeeded" && !matched.resultJson?.trim()) {
+                const fullTask = await queryTask(matched.id).catch(() => null);
+                await applyTerminalTask(node, fullTask || matched, resolvedIds);
+            } else {
+                await applyTerminalTask(node, matched, resolvedIds);
+            }
         }
     }
 }
