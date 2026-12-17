@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { listGenerationTasks, type GenerationTask } from "@/services/api/task-center";
+import { reconcileActiveTaskReferenceProgress } from "@/services/task-reference-progress";
 
 export function shouldEnableCanvasActiveTaskQuery(enabled: boolean, projectId: string) {
     return enabled && Boolean(projectId);
@@ -12,7 +13,10 @@ export function useCanvasActiveTasks(projectId: string, enabled: boolean) {
         queryKey: ["canvas-active-tasks", projectId],
         // Agent 的持久化执行仍复用任务队列生命周期，但不应占据画布右上角的“生成任务”浮层。
         // 保留这页中的全部生成任务，面板支持滚动，数量与实际任务一致。
-        queryFn: ({ signal }) => listGenerationTasks(30, { projectId, activeOnly: true, allActive: true, orderBy: "createdAt" }, undefined, signal).then((tasks) => tasks.filter((task) => !isRetiredAgentTask(task))),
+        queryFn: ({ signal }) => listGenerationTasks(30, { projectId, activeOnly: true, allActive: true, orderBy: "createdAt" }, undefined, signal).then((tasks) => {
+            reconcileActiveTaskReferenceProgress(projectId, tasks.map((task) => task.id));
+            return tasks.filter((task) => !isRetiredAgentTask(task));
+        }),
         enabled: shouldEnableCanvasActiveTaskQuery(enabled, projectId),
         refetchInterval: (current) => (current.state.data?.some(task => task.status === "queued" || task.status === "running") ? 2_000 : 10_000),
         refetchOnWindowFocus: true,

@@ -6,6 +6,7 @@ import { discoverNodeImageHistoryFromTasks } from "@/lib/canvas/canvas-image-his
 import { notChargedTaskOutcome, readNodeTaskOutcome, readTaskOutcome, readyTaskOutcome } from "@/lib/task-outcome";
 import { clearGenerationTaskTelemetry } from "@/stores/use-generation-task-telemetry";
 import { listGenerationTasks, queryGenerationTask, type GenerationTask } from "@/services/api/task-center";
+import { dismissTaskReferenceProgress } from "@/services/task-reference-progress";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 const LOADING_RECONCILE_INTERVAL_MS = 5_000;
@@ -231,6 +232,19 @@ export function useCanvasLoadingNodeReconciler(params: {
     const { projectId, projectLoaded, nodes, nodesRef, setNodes, applyGenerationTaskResult } = params;
     const hasLoadingMediaNodes = nodes.some(isLoadingMediaNode);
     const inFlightRef = useRef(false);
+
+    useEffect(() => {
+        for (const node of nodes) {
+            if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) {
+                continue;
+            }
+            const status = node.metadata?.status;
+            const phase = readNodeTaskOutcome(node.metadata)?.phase;
+            if (status === "success" || status === "error" || phase === "ready" || phase === "failed") {
+                dismissTaskReferenceProgress({ taskId: node.metadata?.taskId });
+            }
+        }
+    }, [nodes]);
 
     useEffect(() => {
         if (!shouldEnableCanvasLoadingReconciler({ projectId, projectLoaded, hasLoadingMediaNodes })) {

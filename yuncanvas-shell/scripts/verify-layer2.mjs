@@ -91,6 +91,8 @@ const QUOTA = {
   'web/test/canvas-generation-layout.test.ts': { add: 3, del: 3 },
   'web/src/components/model-protocol-picker.tsx': { add: 2, del: 2 },
   'web/src/pages/settings/channel-model-settings.tsx': { add: 2, del: 2 },
+  'web/src/pages/canvas/use-canvas-active-tasks.ts': { add: 5, del: 1 },
+  'web/src/services/task-reference-progress.ts': { add: 48, del: 11 },
   'web/test/settings-assistant-model-row.test.tsx': { add: 2, del: 2 },
 }
 
