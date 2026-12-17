@@ -190,4 +190,36 @@ describe("useCanvasLoadingNodeReconciler", () => {
         expect(updated.metadata?.status).toBe("success");
         expect(updated.metadata?.content).toBe("https://example.com/result.png");
     });
+
+    test("status 非 loading 但 taskOutcome.phase 为 running 且带上传参考图中时仍触发对账并清理 taskStage", async () => {
+        const node: CanvasNodeData = {
+            ...makeLoadingImageNode("node-4", "task-4"),
+            metadata: {
+                status: "success",
+                taskId: "task-4",
+                taskStage: "上传参考图中",
+                taskOutcome: { phase: "running", regenerate: "blocked", reason: "in_progress" },
+                resultOrigin: "generated",
+            },
+        };
+        const task = makeSucceededImageTask("task-4", "node-4");
+        const { nodesRef, setNodes } = createStatePair([node]);
+
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new DOMException("The canvas operation was abandoned", "AbortError");
+            },
+            queryTask: async () => task,
+            listTasks: async () => [],
+        });
+
+        const updated = nodesRef.current[0]!;
+        expect(updated.metadata?.status).toBe("success");
+        expect(updated.metadata?.taskStage).toBeUndefined();
+        expect(updated.metadata?.taskOutcome?.phase).toBe("ready");
+        expect(updated.metadata?.content).toBe("https://example.com/result.png");
+    });
 });

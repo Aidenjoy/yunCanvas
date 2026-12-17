@@ -3,7 +3,8 @@ import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateA
 import { canCanvasNodeAcceptGenerationTask, generationTaskInput, generationTaskNodeId } from "@/lib/canvas/canvas-generation-task-sync";
 import { syncDiscoveredCanvasNodeHistory } from "@/lib/canvas/canvas-image-history";
 import { discoverNodeImageHistoryFromTasks } from "@/lib/canvas/canvas-image-history-tasks";
-import { notChargedTaskOutcome, readTaskOutcome, readyTaskOutcome } from "@/lib/task-outcome";
+import { notChargedTaskOutcome, readNodeTaskOutcome, readTaskOutcome, readyTaskOutcome } from "@/lib/task-outcome";
+import { clearGenerationTaskTelemetry } from "@/stores/use-generation-task-telemetry";
 import { listGenerationTasks, queryGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -13,7 +14,11 @@ function isLoadingMediaNode(node: CanvasNodeData): boolean {
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) {
         return false;
     }
-    return node.metadata?.status === "loading";
+    if (node.metadata?.status === "loading") {
+        return true;
+    }
+    const phase = readNodeTaskOutcome(node.metadata)?.phase;
+    return phase === "running" || phase === "fetching";
 }
 
 function isTerminalTaskStatus(status: GenerationTask["status"]): boolean {
@@ -74,12 +79,13 @@ export async function reconcileCanvasLoadingNodes(params: {
     const applyTerminalTask = async (node: CanvasNodeData, task: GenerationTask, resolvedIds: Set<string>) => {
         if (isDisposed()) return;
         if (task.status === "succeeded") {
+            clearGenerationTaskTelemetry(task.id);
             await applyGenerationTaskResult(node.id, task).catch(() => {});
             const liveNode = nodesRef.current.find((item) => item.id === node.id);
             if (
                 liveNode &&
                 liveNode.type === CanvasNodeType.Image &&
-                liveNode.metadata?.status === "loading" &&
+                isLoadingMediaNode(liveNode) &&
                 canCanvasNodeAcceptGenerationTask(liveNode, task) &&
                 (!liveNode.metadata?.taskId || liveNode.metadata.taskId === task.id)
             ) {
@@ -88,7 +94,7 @@ export async function reconcileCanvasLoadingNodes(params: {
                     setNodes((current) => {
                         let changed = false;
                         const next = current.map((item) => {
-                            if (item.id !== node.id || item.metadata?.status !== "loading") return item;
+                            if (item.id !== node.id || !isLoadingMediaNode(item)) return item;
                             if (!canCanvasNodeAcceptGenerationTask(item, task)) return item;
                             if (item.metadata?.taskId && item.metadata.taskId !== task.id) return item;
                             if (item.metadata?.taskClientOperationId && task.clientOperationId && item.metadata.taskClientOperationId !== task.clientOperationId) return item;
@@ -122,11 +128,12 @@ export async function reconcileCanvasLoadingNodes(params: {
             return;
         }
         if (task.status === "failed" || task.status === "cancelled") {
+            clearGenerationTaskTelemetry(task.id);
             const detail = task.error || (task.status === "cancelled" ? "任务已取消" : "生成失败");
             setNodes((current) => {
                 let changed = false;
                 const next = current.map((item) => {
-                    if (item.id !== node.id || item.metadata?.status !== "loading") return item;
+                    if (item.id !== node.id || !isLoadingMediaNode(item)) return item;
                     if (!canCanvasNodeAcceptGenerationTask(item, task)) return item;
                     if (item.metadata?.taskId && item.metadata.taskId !== task.id) return item;
                     if (item.metadata?.taskClientOperationId && task.clientOperationId && item.metadata.taskClientOperationId !== task.clientOperationId) return item;
