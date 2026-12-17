@@ -139,6 +139,8 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         },
     );
     const resolvedVquality = generationDefaults.vquality ?? requestedConfig.vquality;
+    const videoCap = mode === "video" && model ? modelCapabilityConfigFor(config, model).video : undefined;
+    const supportsBool = (cap?: { supported: boolean }) => !videoCap || cap?.supported === true;
     return {
         ...requestedConfig,
         model,
@@ -147,10 +149,10 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         transparentBackground: generationDefaults.transparentBackground || (requestedConfig.transparentBackground === "true" ? "true" : "false"),
         videoSeconds: generationDefaults.videoSeconds || requestedConfig.videoSeconds,
         vquality: resolvedVquality,
-        videoGenerateAudio: generationDefaults.videoGenerateAudio || requestedConfig.videoGenerateAudio,
-        videoWatermark: generationDefaults.videoWatermark || requestedConfig.videoWatermark,
-        videoDraft: requestedConfig.videoDraft === "true" && (!resolvedVquality || /^480p?$/i.test(String(resolvedVquality))) ? "true" : "false",
-        videoReturnLastFrame: requestedConfig.videoReturnLastFrame,
+        videoGenerateAudio: supportsBool(videoCap?.generateAudio) ? (generationDefaults.videoGenerateAudio || requestedConfig.videoGenerateAudio) : "",
+        videoWatermark: supportsBool(videoCap?.watermark) ? (generationDefaults.videoWatermark || requestedConfig.videoWatermark) : "",
+        videoDraft: supportsBool(videoCap?.draft) && requestedConfig.videoDraft === "true" && (!resolvedVquality || /^480p?$/i.test(String(resolvedVquality))) ? "true" : (supportsBool(videoCap?.draft) ? "false" : ""),
+        videoReturnLastFrame: supportsBool(videoCap?.returnLastFrame) ? requestedConfig.videoReturnLastFrame : "",
         videoArkPrivateAssetUpload: requestedConfig.videoArkPrivateAssetUpload,
         count: generationDefaults.count || requestedConfig.count,
     };

@@ -87,6 +87,10 @@
 | `web/src/components/model-protocol-picker.tsx` | 在 `CapabilityCardPicker` 中过滤「音频」能力卡片 | 同上 |
 | `web/src/services/task-reference-progress.ts` | 新增 `dismissTaskReferenceProgress` 与 `reconcileActiveTaskReferenceProgress` 清理上传参考素材进度遮罩 | 防止任务结束离开活跃列表后遮罩永久残留 |
 | `web/src/pages/canvas/use-canvas-active-tasks.ts` | 活跃任务列表刷新时同步调用 `reconcileActiveTaskReferenceProgress` | 从源头清理已不在活跃列表中的旧进度遮罩 |
+| `web/src/lib/canvas/canvas-generation-config.ts` | `buildGenerationConfig` 清理目标模型不支持的布尔视频能力参数（`generateAudio`/`watermark`/`draft`/`returnLastFrame`） | 防止跨模型切换时旧布尔残留透传到不支持的模型触发 400 |
+| `web/src/lib/canvas/canvas-generation-title.ts` | `buildImageGenerationNodeTitle` 优先继承源节点自定义标题，仅默认标题/空白时回退提示词前 32 字 | 避免再生成新建图片节点丢失源节点自定义命名 |
+| `web/src/lib/model-capabilities-video.ts` | `isSeedance2Family` 对 `openai-videos` 协议同步开启 `generateAudio: { supported: true, default: true }` | 恢复桌面端 Seedance 2.x 的「生成声音」开关并默认开启 |
+| `web/test/canvas-media-download.test.ts` | 普通节点标题断言改用类型默认标题「图片」 | 对齐自定义标题继承行为，仅测试文件 |
 | `web/test/settings-assistant-model-row.test.tsx` | 更新默认模型行断言，确认「默认音频模型」行不再渲染 | 仅测试文件，不影响运行时 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
