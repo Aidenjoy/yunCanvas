@@ -7,6 +7,18 @@ import { importLocalImageToYundashiCloud } from "./source-assets-api";
 
 type AppFeedback = Pick<ReturnType<typeof App.useApp>, "message" | "notification">;
 
+async function submitImportedSourceToArk(res: { url: string; sourceAssetId: string; sha256?: string }, name?: string) {
+    const payload = {
+        url: res.url,
+        sourceAssetId: res.sourceAssetId,
+        ...(res.sha256 ? { sha256: res.sha256 } : {}),
+        name,
+        assetType: "Image",
+    };
+    const rec = await syncYundashiArkAsset(payload);
+    return rec.status === "Failed" ? await syncYundashiArkAsset({ ...payload, forceRetry: true }) : rec;
+}
+
 export type CanvasNodeCloudActionInput = AppFeedback & {
     url?: string;
     storageKey?: string;
@@ -84,13 +96,7 @@ export async function importCanvasNodeToCloudSource({
                     onClick: async () => {
                         notification.destroy(key);
                         try {
-                            const rec = await syncYundashiArkAsset({
-                                url: res.url,
-                                sourceAssetId: res.sourceAssetId,
-                                ...(res.sha256 ? { sha256: res.sha256 } : {}),
-                                name,
-                                assetType: "Image",
-                            });
+                            const rec = await submitImportedSourceToArk(res, name);
                             if (rec.status === "Active") {
                                 message.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
                             } else if (rec.status === "Failed") {
@@ -133,23 +139,7 @@ export async function submitCanvasNodeToArkReview({
             storageKey: trimmedKey || undefined,
             name,
         });
-        let rec = await syncYundashiArkAsset({
-            url: res.url,
-            sourceAssetId: res.sourceAssetId,
-            ...(res.sha256 ? { sha256: res.sha256 } : {}),
-            name,
-            assetType: "Image",
-        });
-        if (rec.status === "Failed") {
-            rec = await syncYundashiArkAsset({
-                url: res.url,
-                sourceAssetId: res.sourceAssetId,
-                ...(res.sha256 ? { sha256: res.sha256 } : {}),
-                name,
-                assetType: "Image",
-                forceRetry: true,
-            });
-        }
+        const rec = await submitImportedSourceToArk(res, name);
         if (rec.status === "Active") {
             message.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
         } else if (rec.status === "Failed") {

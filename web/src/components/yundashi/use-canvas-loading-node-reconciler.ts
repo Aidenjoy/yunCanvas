@@ -60,16 +60,20 @@ export async function reconcileCanvasLoadingNodes(params: {
                 liveNode &&
                 liveNode.type === CanvasNodeType.Image &&
                 liveNode.metadata?.status === "loading" &&
+                canCanvasNodeAcceptGenerationTask(liveNode, task) &&
                 (!liveNode.metadata?.taskId || liveNode.metadata.taskId === task.id)
             ) {
                 const discovered = discoverNodeImageHistoryFromTasks(liveNode, [task]);
                 if (discovered.length > 0) {
-                    const latest = discovered[discovered.length - 1]!;
                     setNodes((current) => {
                         let changed = false;
                         const next = current.map((item) => {
                             if (item.id !== node.id || item.metadata?.status !== "loading") return item;
+                            if (!canCanvasNodeAcceptGenerationTask(item, task)) return item;
                             if (item.metadata?.taskId && item.metadata.taskId !== task.id) return item;
+                            if (item.metadata?.taskClientOperationId && task.clientOperationId && item.metadata.taskClientOperationId !== task.clientOperationId) return item;
+                            const outputIndex = typeof item.metadata?.taskOutputIndex === "number" ? item.metadata.taskOutputIndex : 0;
+                            const target = discovered.find((entry) => (entry.outputIndex ?? 0) === outputIndex) || discovered[0]!;
                             const synced = syncDiscoveredCanvasNodeHistory(item, discovered);
                             changed = true;
                             return {
@@ -77,9 +81,9 @@ export async function reconcileCanvasLoadingNodes(params: {
                                 metadata: {
                                     ...synced.metadata,
                                     status: "success" as const,
-                                    content: latest.content || synced.metadata?.content,
-                                    storageKey: latest.storageKey || synced.metadata?.storageKey,
-                                    assetId: latest.assetId || synced.metadata?.assetId,
+                                    content: target.content || synced.metadata?.content,
+                                    storageKey: target.storageKey || synced.metadata?.storageKey,
+                                    assetId: target.assetId || synced.metadata?.assetId,
                                     taskId: task.id,
                                     taskStatus: task.status,
                                     taskOutcome: readyTaskOutcome(),
