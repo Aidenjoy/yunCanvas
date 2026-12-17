@@ -33,7 +33,7 @@ describe("canGenerateImageInPlace", () => {
         expect(generationFailureNodeStatus(false)).toBe("error");
     });
 
-    test("生成器首次生成和再生成都复用原节点", () => {
+    test("空节点和显式 replace-node 复用原节点，已有内容节点默认新建节点", () => {
         expect(canGenerateImageInPlace(node("empty", 0, 0))).toBe(true);
         expect(canGenerateImageInPlace({ ...node("generator", 0, 0), metadata: { nodeRole: "generator" } })).toBe(true);
         expect(canGenerateImageInPlace({ ...node("generator-result", 0, 0), metadata: { nodeRole: "generator", content: "image-url" } })).toBe(false);
