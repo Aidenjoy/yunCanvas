@@ -1,11 +1,13 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
 import { canCanvasNodeAcceptGenerationTask } from "@/lib/canvas/canvas-generation-task-sync";
-import { notChargedTaskOutcome, readTaskOutcome } from "@/lib/task-outcome";
+import { syncDiscoveredCanvasNodeHistory } from "@/lib/canvas/canvas-image-history";
+import { discoverNodeImageHistoryFromTasks } from "@/lib/canvas/canvas-image-history-tasks";
+import { notChargedTaskOutcome, readTaskOutcome, readyTaskOutcome } from "@/lib/task-outcome";
 import { listGenerationTasks, queryGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-const LOADING_RECONCILE_INTERVAL_MS = 8_000;
+const LOADING_RECONCILE_INTERVAL_MS = 5_000;
 
 function isLoadingMediaNode(node: CanvasNodeData): boolean {
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) {
@@ -18,93 +20,170 @@ function isTerminalTaskStatus(status: GenerationTask["status"]): boolean {
     return status === "succeeded" || status === "failed" || status === "cancelled";
 }
 
+export function shouldEnableCanvasLoadingReconciler(params: {
+    projectId: string;
+    projectLoaded: boolean;
+    localMode?: boolean;
+    hasLoadingMediaNodes: boolean;
+}): boolean {
+    return Boolean(params.projectId && params.projectLoaded && params.hasLoadingMediaNodes);
+}
+
+export async function reconcileCanvasLoadingNodes(params: {
+    projectId: string;
+    nodesRef: MutableRefObject<CanvasNodeData[]>;
+    setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
+    applyGenerationTaskResult: (nodeId: string, task: GenerationTask) => Promise<void>;
+    isDisposed?: () => boolean;
+    queryTask?: (id: string) => Promise<GenerationTask>;
+    listTasks?: (limit: number, options?: { projectId?: string; activeOnly?: boolean }) => Promise<GenerationTask[]>;
+}) {
+    const {
+        projectId,
+        nodesRef,
+        setNodes,
+        applyGenerationTaskResult,
+        isDisposed = () => false,
+        queryTask = queryGenerationTask,
+        listTasks = listGenerationTasks,
+    } = params;
+
+    const loadingNodes = nodesRef.current.filter(isLoadingMediaNode);
+    if (!loadingNodes.length || isDisposed()) return;
+
+    const applyTerminalTask = async (node: CanvasNodeData, task: GenerationTask, resolvedIds: Set<string>) => {
+        if (isDisposed()) return;
+        if (task.status === "succeeded") {
+            await applyGenerationTaskResult(node.id, task).catch(() => {});
+            const liveNode = nodesRef.current.find((item) => item.id === node.id);
+            if (
+                liveNode &&
+                liveNode.type === CanvasNodeType.Image &&
+                liveNode.metadata?.status === "loading" &&
+                (!liveNode.metadata?.taskId || liveNode.metadata.taskId === task.id)
+            ) {
+                const discovered = discoverNodeImageHistoryFromTasks(liveNode, [task]);
+                if (discovered.length > 0) {
+                    const latest = discovered[discovered.length - 1]!;
+                    setNodes((current) => {
+                        let changed = false;
+                        const next = current.map((item) => {
+                            if (item.id !== node.id || item.metadata?.status !== "loading") return item;
+                            if (item.metadata?.taskId && item.metadata.taskId !== task.id) return item;
+                            const synced = syncDiscoveredCanvasNodeHistory(item, discovered);
+                            changed = true;
+                            return {
+                                ...synced,
+                                metadata: {
+                                    ...synced.metadata,
+                                    status: "success" as const,
+                                    content: latest.content || synced.metadata?.content,
+                                    storageKey: latest.storageKey || synced.metadata?.storageKey,
+                                    assetId: latest.assetId || synced.metadata?.assetId,
+                                    taskId: task.id,
+                                    taskStatus: task.status,
+                                    taskOutcome: readyTaskOutcome(),
+                                    taskStage: undefined,
+                                    taskUpdatedAt: task.updatedAt || new Date().toISOString(),
+                                    errorDetails: undefined,
+                                },
+                            };
+                        });
+                        if (changed) nodesRef.current = next;
+                        return changed ? next : current;
+                    });
+                }
+            }
+            resolvedIds.add(node.id);
+            return;
+        }
+        if (task.status === "failed" || task.status === "cancelled") {
+            const detail = task.error || (task.status === "cancelled" ? "任务已取消" : "生成失败");
+            setNodes((current) => {
+                let changed = false;
+                const next = current.map((item) => {
+                    if (item.id !== node.id || item.metadata?.status !== "loading") return item;
+                    if (!canCanvasNodeAcceptGenerationTask(item, task)) return item;
+                    if (item.metadata?.taskId && item.metadata.taskId !== task.id) return item;
+                    if (item.metadata?.taskClientOperationId && task.clientOperationId && item.metadata.taskClientOperationId !== task.clientOperationId) return item;
+                    changed = true;
+                    return {
+                        ...item,
+                        metadata: {
+                            ...item.metadata,
+                            status: "error" as const,
+                            taskId: task.id,
+                            taskStatus: task.status,
+                            taskOutcome: readTaskOutcome(task) || notChargedTaskOutcome(),
+                            taskStage: undefined,
+                            taskUpdatedAt: task.updatedAt || new Date().toISOString(),
+                            errorDetails: detail,
+                        },
+                    };
+                });
+                if (changed) nodesRef.current = next;
+                return changed ? next : current;
+            });
+            resolvedIds.add(node.id);
+        }
+    };
+
+    const resolvedIds = new Set<string>();
+    for (const node of loadingNodes) {
+        if (isDisposed()) return;
+        const taskId = node.metadata?.taskId;
+        if (!taskId) continue;
+        const task = await queryTask(taskId).catch(() => null);
+        if (task && isTerminalTaskStatus(task.status)) {
+            await applyTerminalTask(node, task, resolvedIds);
+        }
+    }
+    const remaining = loadingNodes.filter((node) => !resolvedIds.has(node.id));
+    if (!remaining.length || isDisposed()) return;
+    const tasks = await listTasks(50, { projectId, activeOnly: false }).catch(() => null);
+    if (!tasks?.length || isDisposed()) return;
+    for (const node of remaining) {
+        if (isDisposed()) return;
+        const nodeTaskId = node.metadata?.taskId;
+        const matched = nodeTaskId
+            ? tasks.find((task) => task.id === nodeTaskId)
+            : tasks.find((task) => task.clientContext?.nodeId === node.id);
+        if (matched && isTerminalTaskStatus(matched.status)) {
+            await applyTerminalTask(node, matched, resolvedIds);
+        }
+    }
+}
+
 export function useCanvasLoadingNodeReconciler(params: {
     projectId: string;
     projectLoaded: boolean;
-    localMode: boolean;
+    localMode?: boolean;
     nodes: CanvasNodeData[];
     nodesRef: MutableRefObject<CanvasNodeData[]>;
     setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
     applyGenerationTaskResult: (nodeId: string, task: GenerationTask) => Promise<void>;
 }) {
-    const { projectId, projectLoaded, localMode, nodes, nodesRef, setNodes, applyGenerationTaskResult } = params;
+    const { projectId, projectLoaded, nodes, nodesRef, setNodes, applyGenerationTaskResult } = params;
     const hasLoadingMediaNodes = nodes.some(isLoadingMediaNode);
     const inFlightRef = useRef(false);
 
     useEffect(() => {
-        if (!projectId || !projectLoaded || localMode || !hasLoadingMediaNodes) {
+        if (!shouldEnableCanvasLoadingReconciler({ projectId, projectLoaded, hasLoadingMediaNodes })) {
             return;
         }
         let disposed = false;
 
-        const applyTerminalTask = async (node: CanvasNodeData, task: GenerationTask, resolvedIds: Set<string>) => {
-            if (disposed) return;
-            if (task.status === "succeeded") {
-                await applyGenerationTaskResult(node.id, task).catch(() => {});
-                resolvedIds.add(node.id);
-                return;
-            }
-            if (task.status === "failed" || task.status === "cancelled") {
-                const detail = task.error || (task.status === "cancelled" ? "任务已取消" : "生成失败");
-                setNodes((current) => {
-                    let changed = false;
-                    const next = current.map((item) => {
-                        if (item.id !== node.id || item.metadata?.status !== "loading") return item;
-                        if (!canCanvasNodeAcceptGenerationTask(item, task)) return item;
-                        if (item.metadata?.taskId && item.metadata.taskId !== task.id) return item;
-                        if (item.metadata?.taskClientOperationId && task.clientOperationId && item.metadata.taskClientOperationId !== task.clientOperationId) return item;
-                        changed = true;
-                        return {
-                            ...item,
-                            metadata: {
-                                ...item.metadata,
-                                status: "error" as const,
-                                taskId: task.id,
-                                taskStatus: task.status,
-                                taskOutcome: readTaskOutcome(task) || notChargedTaskOutcome(),
-                                taskStage: undefined,
-                                taskUpdatedAt: task.updatedAt || new Date().toISOString(),
-                                errorDetails: detail,
-                            },
-                        };
-                    });
-                    if (changed) nodesRef.current = next;
-                    return changed ? next : current;
-                });
-                resolvedIds.add(node.id);
-            }
-        };
-
         const reconcile = async () => {
             if (disposed || inFlightRef.current) return;
-            const loadingNodes = nodesRef.current.filter(isLoadingMediaNode);
-            if (!loadingNodes.length) return;
             inFlightRef.current = true;
             try {
-                const resolvedIds = new Set<string>();
-                for (const node of loadingNodes) {
-                    if (disposed) return;
-                    const taskId = node.metadata?.taskId;
-                    if (!taskId) continue;
-                    const task = await queryGenerationTask(taskId).catch(() => null);
-                    if (task && isTerminalTaskStatus(task.status)) {
-                        await applyTerminalTask(node, task, resolvedIds);
-                    }
-                }
-                const remaining = loadingNodes.filter((node) => !resolvedIds.has(node.id));
-                if (!remaining.length || disposed) return;
-                const tasks = await listGenerationTasks(50, { projectId, activeOnly: false }).catch(() => null);
-                if (!tasks?.length || disposed) return;
-                for (const node of remaining) {
-                    if (disposed) return;
-                    const nodeTaskId = node.metadata?.taskId;
-                    const matched = nodeTaskId
-                        ? tasks.find((task) => task.id === nodeTaskId)
-                        : tasks.find((task) => task.clientContext?.nodeId === node.id);
-                    if (matched && isTerminalTaskStatus(matched.status)) {
-                        await applyTerminalTask(node, matched, resolvedIds);
-                    }
-                }
+                await reconcileCanvasLoadingNodes({
+                    projectId,
+                    nodesRef,
+                    setNodes,
+                    applyGenerationTaskResult,
+                    isDisposed: () => disposed,
+                });
             } finally {
                 inFlightRef.current = false;
             }
@@ -129,5 +208,5 @@ export function useCanvasLoadingNodeReconciler(params: {
             document.removeEventListener("visibilitychange", handleVisibilityChange);
             window.clearInterval(timer);
         };
-    }, [applyGenerationTaskResult, hasLoadingMediaNodes, localMode, nodesRef, projectId, projectLoaded, setNodes]);
+    }, [applyGenerationTaskResult, hasLoadingMediaNodes, nodesRef, projectId, projectLoaded, setNodes]);
 }
