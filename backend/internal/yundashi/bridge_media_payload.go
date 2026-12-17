@@ -557,7 +557,7 @@ func buildSeedanceUpstreamSpec(req mediaSubmitRequest, options map[string]any) (
 	if duration, ok := parseVideoDurationInt(options); ok {
 		body["duration"] = duration
 	}
-	for _, key := range []string{"generate_audio", "service_tier", "seed", "draft"} {
+	for _, key := range []string{"generate_audio", "service_tier", "seed", "draft", "watermark", "return_last_frame", "draft_task_id"} {
 		if val, exists := options[key]; exists && val != nil {
 			body[key] = val
 		}

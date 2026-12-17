@@ -299,6 +299,9 @@ func (b *Bridge) handleMediaTaskQuery(w http.ResponseWriter, r *http.Request) {
 				"url":  videoURL,
 			},
 		}
+		if lastFrameURL := extractLastFrameURL(parsed); lastFrameURL != "" {
+			out["last_frame_url"] = lastFrameURL
+		}
 	}
 	if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
 		code, _ := errObj["code"].(string)
@@ -363,4 +366,26 @@ func (b *Bridge) finishMediaTask(w http.ResponseWriter, taskRef string, binding 
 	result := mediaOKResult(out)
 	b.storeMediaResult(taskRef, result, true)
 	writeRawJSON(w, result.StatusCode, result.Body)
+}
+
+func extractLastFrameURL(parsed map[string]any) string {
+	if content, ok := parsed["content"].(map[string]any); ok {
+		if u, _ := content["last_frame_url"].(string); strings.TrimSpace(u) != "" {
+			return strings.TrimSpace(u)
+		}
+	}
+	if u, _ := parsed["last_frame_url"].(string); strings.TrimSpace(u) != "" {
+		return strings.TrimSpace(u)
+	}
+	if meta, ok := parsed["metadata"].(map[string]any); ok {
+		if u, _ := meta["last_frame_url"].(string); strings.TrimSpace(u) != "" {
+			return strings.TrimSpace(u)
+		}
+	}
+	if data, ok := parsed["data"].(map[string]any); ok {
+		if u, _ := data["last_frame_url"].(string); strings.TrimSpace(u) != "" {
+			return strings.TrimSpace(u)
+		}
+	}
+	return ""
 }
