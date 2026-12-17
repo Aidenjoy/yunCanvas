@@ -930,3 +930,60 @@ func TestExtractLastFrameURL(t *testing.T) {
 		t.Fatalf("top-level last_frame_url = %q", got)
 	}
 }
+
+func TestHandleMediaTaskQueryIncludesLastFrameURLForManagedEnvelope(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "cgt-lastframe-1",
+			"status": "succeeded",
+			"content": {
+				"video_url": "https://cdn/video.mp4",
+				"last_frame_url": "https://cdn/last-frame.png"
+			}
+		}`))
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+	b.saveMediaTaskBinding(mediaTaskBinding{
+		TaskRef:        "ref-lastframe-1",
+		UpstreamTaskID: "cgt-lastframe-1",
+		MediaType:      "video",
+		Model:          "doubao-seedance-2.5",
+		QueryPrefix:    "/api/v3/contents/generations/tasks/",
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-lastframe-1", nil)
+	req.SetPathValue("task_ref", "ref-lastframe-1")
+	rec := httptest.NewRecorder()
+	b.handleMediaTaskQuery(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("query status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var parsed struct {
+		LastFrameURL string         `json:"last_frame_url"`
+		Metadata     map[string]any `json:"metadata"`
+		Outputs      []struct {
+			Kind     string         `json:"kind"`
+			URL      string         `json:"url"`
+			Metadata map[string]any `json:"metadata"`
+		} `json:"outputs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal query response: %v", err)
+	}
+	if parsed.LastFrameURL != "https://cdn/last-frame.png" {
+		t.Fatalf("top-level last_frame_url = %q", parsed.LastFrameURL)
+	}
+	if got, _ := parsed.Metadata["last_frame_url"].(string); got != "https://cdn/last-frame.png" {
+		t.Fatalf("metadata.last_frame_url = %q", got)
+	}
+	if len(parsed.Outputs) != 1 || parsed.Outputs[0].URL != "https://cdn/video.mp4" {
+		t.Fatalf("outputs = %+v", parsed.Outputs)
+	}
+	if got, _ := parsed.Outputs[0].Metadata["last_frame_url"].(string); got != "https://cdn/last-frame.png" {
+		t.Fatalf("outputs[0].metadata.last_frame_url = %q", got)
+	}
+}
