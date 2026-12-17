@@ -31,6 +31,12 @@ function isUnauthenticatedError(err: unknown): boolean {
     return status === 401 || msg.includes("401") || msg.includes("请先登录") || msg.toLowerCase().includes("unauthenticated");
 }
 
+function isTimeoutOrBadGatewayError(err: unknown): boolean {
+    const status = (err as { status?: number } | null)?.status;
+    const msg = err instanceof Error ? err.message : "";
+    return status === 502 || status === 504 || /超时|timeout|502|deadline/i.test(msg);
+}
+
 function normalizeLoopbackResourceUrl(raw: string): string {
     const trimmed = raw.trim();
     if (!trimmed) return "";
@@ -115,6 +121,8 @@ export async function importCanvasNodeToCloudSource({
     } catch (err) {
         if (isUnauthenticatedError(err)) {
             message.warning("请先登录账号后再存入云端素材库");
+        } else if (isTimeoutOrBadGatewayError(err)) {
+            message.warning("上传到云端素材库超时或响应异常（云端可能已入库），请到云端源素材列表确认后再提交方舟审核，避免重复上传");
         } else {
             message.error(err instanceof Error ? err.message : "存入云端素材库失败");
         }
@@ -150,6 +158,8 @@ export async function submitCanvasNodeToArkReview({
     } catch (err) {
         if (isUnauthenticatedError(err)) {
             message.warning("请先登录账号后再提交方舟审核");
+        } else if (isTimeoutOrBadGatewayError(err)) {
+            message.warning("上传到云端素材库超时或响应异常（云端可能已入库），请到云端源素材列表确认后再提交方舟审核，避免重复上传");
         } else {
             message.error(err instanceof Error ? err.message : "提交方舟审核失败");
         }

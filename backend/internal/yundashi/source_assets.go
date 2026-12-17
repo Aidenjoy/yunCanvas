@@ -258,7 +258,7 @@ func (b *Bridge) UploadSourceAsset(ctx context.Context, filename, mediaType, nam
 		return nil, err
 	}
 
-	resp, err := b.doUserAuthRequest(ctx, http.MethodPost, "/pg/source-assets/upload", mw.FormDataContentType(), buf.Bytes())
+	resp, err := b.doUserAuthRequestWithClient(ctx, b.uploadHTTPClient(), http.MethodPost, "/pg/source-assets/upload", mw.FormDataContentType(), buf.Bytes())
 	if err != nil {
 		return nil, err
 	}

@@ -97,7 +97,7 @@ export async function importLocalImageToYundashiCloud(
     try {
         return await http.post<ImportLocalToCloudResponse>("/yundashi/source-assets/import-local", payload, {
             signal,
-            timeout: 120_000,
+            timeout: 180_000,
         });
     } catch (err) {
         rethrowWithFriendlyTimeout(err);
@@ -116,7 +116,7 @@ export async function uploadYundashiSourceAsset(
     try {
         return await http.post<YundashiSourceAssetItem>("/yundashi/source-assets/upload", form, {
             signal,
-            timeout: 120_000,
+            timeout: 180_000,
         });
     } catch (err) {
         rethrowWithFriendlyTimeout(err);

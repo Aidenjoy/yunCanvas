@@ -181,6 +181,10 @@ func (b *Bridge) resolveArkVideoAPIKey(ctx context.Context, model string) (strin
 }
 
 func (b *Bridge) doArkVideoKeyJSON(ctx context.Context, method, path, apiKey string, reqBody any) (int, map[string]any, error) {
+	return b.doArkVideoKeyJSONWithClient(ctx, nil, method, path, apiKey, reqBody)
+}
+
+func (b *Bridge) doArkVideoKeyJSONWithClient(ctx context.Context, client *http.Client, method, path, apiKey string, reqBody any) (int, map[string]any, error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -198,7 +202,10 @@ func (b *Bridge) doArkVideoKeyJSON(ctx context.Context, method, path, apiKey str
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := b.tokenHTTPClient().Do(req)
+	if client == nil {
+		client = b.tokenHTTPClient()
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -447,7 +454,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 	}
 
 	uploadStart := time.Now()
-	_, data, err := b.doArkVideoKeyJSON(ctx, http.MethodPost, "/v1/api/assets/upload", videoKey, map[string]any{
+	_, data, err := b.doArkVideoKeyJSONWithClient(ctx, b.uploadHTTPClient(), http.MethodPost, "/v1/api/assets/upload", videoKey, map[string]any{
 		"url":        sourceURL,
 		"asset_type": assetType,
 		"name":       name,
