@@ -59,7 +59,7 @@ export function ModelDefaultGrid({ config, onChange, onOpenChannels }: { config:
     const mediaReviewOptions = mediaReviewModelOptions(config);
     return (
         <div ref={rootRef} className="model-default-settings">
-            {rows.map((row) => {
+            {rows.filter((row) => row.id !== "audio").map((row) => {
                 const isAssistant = row.kind === "assistant";
                 const isMediaReview = row.kind === "media-review";
                 const models = row.kind === "capability" ? filterModelsByCapability(config.models, row.capability, config.channels) : isAssistant ? assistantOptions : mediaReviewOptions;
