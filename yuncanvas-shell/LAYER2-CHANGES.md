@@ -82,6 +82,9 @@
 | `web/src/pages/canvas/use-canvas-generation.ts` | 挂载 Layer 1 `useCanvasLoadingNodeReconciler` 自动对账恢复 `loading` 节点 | 仅存在 `loading` 节点时触发，无空闲开销 |
 | `web/src/lib/canvas/canvas-generation-layout.ts` | `canGenerateMediaInPlace` 仅空占位节点或显式 `replace-node` 才原地替换，已有图片节点再生成默认新建节点 | 避免再生成或批量生成原地覆盖旧图 |
 | `web/test/canvas-generation-layout.test.ts` | 同步更新已有图片节点再生成默认新建节点的单测断言 | 仅测试文件，不影响运行时 |
+| `web/src/pages/settings/model-default-grid.tsx` | 隐藏「默认音频模型」行 | 当前版本暂不支持独立音频模型，保留底层配置兼容 |
+| `web/src/pages/settings/channel-model-settings.tsx` | 移除渠道模型能力分段选择器中的「音频」选项，历史 `audio` 值回退显示为 `text` | 同上 |
+| `web/src/components/model-protocol-picker.tsx` | 在 `CapabilityCardPicker` 中过滤「音频」能力卡片 | 同上 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

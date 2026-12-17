@@ -25,8 +25,8 @@ type PickerDensity = "comfortable" | "compact";
 
 export function CapabilityCardPicker({ value, onChange, density = "comfortable" }: { value?: ModelCapabilityChoice; onChange?: (value: ModelCapabilityChoice) => void; density?: PickerDensity }) {
     return (
-        <div className={cn("grid grid-cols-2 gap-2 sm:grid-cols-4", density === "compact" && "gap-1.5")} role="radiogroup" aria-label="模型能力">
-            {capabilityChoices.map((item) => {
+        <div className={cn("grid grid-cols-2 gap-2 sm:grid-cols-3", density === "compact" && "gap-1.5")} role="radiogroup" aria-label="模型能力">
+            {capabilityChoices.filter((item) => item.value !== "audio").map((item) => {
                 const selected = value === item.value;
                 return (
                     <button

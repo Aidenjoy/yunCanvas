@@ -31,7 +31,7 @@ const QUOTA = {
   'web/src/pages/agents/index.tsx': { add: 4, del: 2 },
   'web/src/pages/skills/marketplace.tsx': { add: 3, del: 1 },
   'web/src/pages/settings/channel-settings-pane.tsx': { add: 22, del: 15 },
-  'web/src/pages/settings/model-default-grid.tsx': { add: 5, del: 2 },
+  'web/src/pages/settings/model-default-grid.tsx': { add: 6, del: 3 },
   'web/src/stores/use-config-store.ts': { add: 5, del: 3 },
   'web/src/pages/home/home-dashboard.tsx': { add: 13, del: 9 },
   'web/src/pages/canvas/canvas-assistant-sidebar.tsx': { add: 5, del: 3 },
@@ -89,6 +89,8 @@ const QUOTA = {
   'web/src/lib/canvas/canvas-generation-layout.ts': { add: 2, del: 6 },
   'web/src/pages/canvas/use-canvas-generation.ts': { add: 8, del: 1 },
   'web/test/canvas-generation-layout.test.ts': { add: 3, del: 3 },
+  'web/src/components/model-protocol-picker.tsx': { add: 2, del: 2 },
+  'web/src/pages/settings/channel-model-settings.tsx': { add: 2, del: 2 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']
