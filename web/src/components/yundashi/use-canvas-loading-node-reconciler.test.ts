@@ -103,4 +103,54 @@ describe("useCanvasLoadingNodeReconciler", () => {
         expect(updated.metadata?.storageKey).toBe("resource:res-1");
         expect(updated.metadata?.imageHistory?.length).toBeGreaterThan(0);
     });
+
+    test("兜底写回按节点 taskOutputIndex 选择对应输出图片", async () => {
+        const node = makeLoadingImageNode("node-3", "task-3");
+        node.metadata = { ...node.metadata, taskOutputIndex: 1 };
+        const task = makeSucceededImageTask("task-3", "node-3");
+        task.resultJson = JSON.stringify({
+            images: [
+                { url: "https://example.com/first.png", storageKey: "resource:res-a" },
+                { url: "https://example.com/second.png", storageKey: "resource:res-b" },
+            ],
+        });
+        const { nodesRef, setNodes } = createStatePair([node]);
+
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new DOMException("The canvas operation was abandoned", "AbortError");
+            },
+            queryTask: async () => task,
+            listTasks: async () => [],
+        });
+
+        const updated = nodesRef.current[0]!;
+        expect(updated.metadata?.content).toBe("https://example.com/second.png");
+        expect(updated.metadata?.storageKey).toBe("resource:res-b");
+    });
+
+    test("兜底写回不会覆盖非生成来源的上传/素材节点", async () => {
+        const node = makeLoadingImageNode("node-4", "task-4");
+        node.metadata = { ...node.metadata, resultOrigin: "upload" };
+        const task = makeSucceededImageTask("task-4", "node-4");
+        const { nodesRef, setNodes } = createStatePair([node]);
+
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new DOMException("The canvas operation was abandoned", "AbortError");
+            },
+            queryTask: async () => task,
+            listTasks: async () => [],
+        });
+
+        const updated = nodesRef.current[0]!;
+        expect(updated.metadata?.status).toBe("loading");
+        expect(updated.metadata?.content).toBeUndefined();
+    });
 });

@@ -889,7 +889,7 @@ func (b *Bridge) ResolveActiveArkAssetURIWithCheck(model, rawURL string) (string
 			}
 		}
 	}
-	if hasFailed {
+	if hasFailed && processingID == "" {
 		return "", errArkAssetFailed
 	}
 	return "", nil
