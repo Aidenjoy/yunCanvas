@@ -222,4 +222,39 @@ describe("useCanvasLoadingNodeReconciler", () => {
         expect(updated.metadata?.taskOutcome?.phase).toBe("ready");
         expect(updated.metadata?.content).toBe("https://example.com/result.png");
     });
+
+    test("taskClientOperationId 不匹配的旧任务不会抢占匹配并跳过当前任务", async () => {
+        const baseNode = makeLoadingImageNode("node-5");
+        const node: CanvasNodeData = {
+            ...baseNode,
+            metadata: { ...baseNode.metadata, taskClientOperationId: "op-current", resultOrigin: "generated" },
+        };
+        const staleTask: GenerationTask = {
+            ...makeSucceededImageTask("task-stale", "node-5"),
+            clientOperationId: "op-stale",
+            resultJson: JSON.stringify({ images: [{ url: "https://example.com/stale.png", storageKey: "resource:res-stale" }] }),
+        };
+        const currentTask: GenerationTask = {
+            ...makeSucceededImageTask("task-current", "node-5"),
+            clientOperationId: "op-current",
+        };
+        const { nodesRef, setNodes } = createStatePair([node]);
+
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new DOMException("The canvas operation was abandoned", "AbortError");
+            },
+            queryTask: async () => {
+                throw new Error("unexpected direct query");
+            },
+            listTasks: async () => [staleTask, currentTask],
+        });
+
+        const updated = nodesRef.current[0]!;
+        expect(updated.metadata?.content).toBe("https://example.com/result.png");
+        expect(updated.metadata?.status).toBe("success");
+    });
 });

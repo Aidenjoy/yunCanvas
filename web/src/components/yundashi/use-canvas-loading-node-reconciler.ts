@@ -31,8 +31,8 @@ function taskMatchesLoadingNode(task: GenerationTask, node: CanvasNodeData): boo
         return task.id === nodeTaskId;
     }
     const nodeOpId = node.metadata?.taskClientOperationId?.trim();
-    if (nodeOpId && task.clientOperationId?.trim() === nodeOpId) {
-        return true;
+    if (nodeOpId) {
+        return task.clientOperationId?.trim() === nodeOpId;
     }
     const targetNodeId = task.clientContext?.nodeId || generationTaskNodeId(task);
     const input = generationTaskInput(task);
