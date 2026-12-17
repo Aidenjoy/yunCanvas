@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -1060,5 +1061,57 @@ func TestSyncVirtualArkAssetDeduplicatesBySHA256AndForceRetryFailed(t *testing.T
 	})
 	if err != nil || retried.ArkAssetID != "ark-retry-1" || uploadCount != 1 {
 		t.Fatalf("expected forceRetry to re-upload Failed record, got rec=%+v err=%v uploadCount=%d", retried, err, uploadCount)
+	}
+}
+
+func TestSyncVirtualArkAssetUploadUsesLongTimeoutClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/api/assets/upload":
+			_, _ = w.Write([]byte(`{"AssetId":"ark-long-1","Status":"Processing"}`))
+		case "/v1/api/assets/ark-long-1":
+			_, _ = w.Write([]byte(`{"AssetId":"ark-long-1","Status":"Active"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-test",
+		UserID:       242,
+		Username:     "u242",
+		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+	})
+	b.keys = newKeyPool(b)
+	if b.uploadHTTPClient().Timeout < 120*time.Second {
+		t.Fatalf("expected uploadHTTPClient timeout >= 120s, got %v", b.uploadHTTPClient().Timeout)
+	}
+
+	var uploadClientHits int
+	b.uploadClient = &http.Client{
+		Timeout: 180 * time.Second,
+		Jar:     b.jar,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/api/assets/upload" {
+				uploadClientHits++
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		}),
+	}
+
+	rec, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/long.png",
+		SourceAssetID: "242",
+		SHA256:        "2222333344445555666677778888999900001111aaaabbbbccccddddeeeeffff",
+	})
+	if err != nil || rec.ArkAssetID != "ark-long-1" || uploadClientHits != 1 {
+		t.Fatalf("expected /v1/api/assets/upload to use uploadHTTPClient, got rec=%+v err=%v hits=%d", rec, err, uploadClientHits)
+	}
+	if _, err := b.GetArkVirtualAssetStatus(context.Background(), "ark-long-1"); err != nil {
+		t.Fatalf("GetArkVirtualAssetStatus failed: %v", err)
+	}
+	if uploadClientHits != 1 {
+		t.Fatalf("expected status query not to use uploadHTTPClient, got hits=%d", uploadClientHits)
 	}
 }

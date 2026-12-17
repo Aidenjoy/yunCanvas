@@ -102,7 +102,7 @@ export async function syncYundashiArkAsset(payload: {
     forceRetry?: boolean;
 }): Promise<ArkVirtualAssetRecord> {
     try {
-        return await http.post<ArkVirtualAssetRecord>("/yundashi/ark/assets/sync", payload, { timeout: 120_000 });
+        return await http.post<ArkVirtualAssetRecord>("/yundashi/ark/assets/sync", payload, { timeout: 180_000 });
     } catch (err) {
         rethrowWithFriendlyTimeout(err);
     }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -322,5 +323,51 @@ func TestListSourceAssetsReconcilesArkChannels(t *testing.T) {
 	}
 	if got := b.ResolveActiveArkAssetURI("doubao-seedance-2.0", "https://tos.example.com/server.jpg"); got != "" {
 		t.Fatalf("ResolveActiveArkAssetURI after clear = %q, want empty", got)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestUploadSourceAssetUsesLongTimeoutClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop-auth/session":
+			w.Header().Set("Set-Cookie", "session=s1; Path=/")
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case "/pg/source-assets/upload":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":1,"name":"a.png","asset_type":"image","source_url":"https://tos.example.com/1.png","status":"active"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{DesktopToken: "dt", UserID: 224, Username: "u224"})
+	if b.uploadHTTPClient().Timeout < 120*time.Second {
+		t.Fatalf("expected uploadHTTPClient timeout >= 120s, got %v", b.uploadHTTPClient().Timeout)
+	}
+
+	var uploadClientHits int
+	b.uploadClient = &http.Client{
+		Timeout: 180 * time.Second,
+		Jar:     b.jar,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/pg/source-assets/upload" {
+				uploadClientHits++
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		}),
+	}
+
+	if _, err := b.UploadSourceAsset(context.Background(), "a.png", "image", "a.png", []byte("png-data")); err != nil {
+		t.Fatalf("UploadSourceAsset failed: %v", err)
+	}
+	if uploadClientHits != 1 {
+		t.Fatalf("expected UploadSourceAsset to use uploadHTTPClient (hits=1), got %d", uploadClientHits)
 	}
 }
