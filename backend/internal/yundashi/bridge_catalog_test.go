@@ -348,3 +348,29 @@ func TestCatalogRefreshDoesNotFallbackOn500(t *testing.T) {
 		t.Fatalf("hitCanvas=%v hitFallback=%v, want hitCanvas=true hitFallback=false", hitCanvas, hitFallback)
 	}
 }
+
+func TestBuildBridgeCatalogItemSeedance2GenerateAudio(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "yuncanvas-shell", "catalog", "model-capabilities.json"))
+	if err != nil {
+		t.Fatalf("read model-capabilities.json: %v", err)
+	}
+	var overrides map[string]map[string]any
+	if err := json.Unmarshal(raw, &overrides); err != nil {
+		t.Fatalf("unmarshal model-capabilities.json: %v", err)
+	}
+	for _, modelID := range []string{"doubao-seedance-2.5", "doubao-seedance-2.5-flash", "doubao-seedance-2.0"} {
+		item := buildBridgeCatalogItem(bridgeCatalogModel{ID: modelID}, nil, overrides)
+		vc, ok := item["videoCapabilities"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s missing videoCapabilities: %v", modelID, item)
+		}
+		ga, ok := vc["generateAudio"].(map[string]any)
+		if !ok || ga["supported"] != true || ga["default"] != true {
+			t.Fatalf("%s generateAudio = %v, want {supported:true default:true}", modelID, vc["generateAudio"])
+		}
+		rlf, ok := vc["returnLastFrame"].(map[string]any)
+		if !ok || rlf["supported"] != false || rlf["default"] != false {
+			t.Fatalf("%s returnLastFrame = %v, want {supported:false default:false}", modelID, vc["returnLastFrame"])
+		}
+	}
+}

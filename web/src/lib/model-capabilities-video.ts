@@ -631,7 +631,7 @@ export function defaultVideoCapabilityConfig(protocol?: ModelProtocol, model = "
         video.operations.push("reference_to_video", "audio_to_video");
     }
     if (isSeedance2Family(protocol, model)) {
-        if (protocol === "newapi") video.generateAudio = { supported: true, default: true };
+        if (protocol === "newapi" || protocol === "openai-videos") video.generateAudio = { supported: true, default: true };
         video.returnLastFrame = { supported: true, default: false };
         video.references = overlayOfficialSeedance2References(video.references, isSeedance25Model(model));
         video.operations = Array.from(new Set([...video.operations, "reference_to_video", ...(isSeedance25Model(model) ? (["audio_to_video", "inpaint", "extend"] as const) : [])]));

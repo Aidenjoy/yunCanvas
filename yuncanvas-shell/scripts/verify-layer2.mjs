@@ -94,6 +94,10 @@ const QUOTA = {
   'web/src/pages/canvas/use-canvas-active-tasks.ts': { add: 5, del: 1 },
   'web/src/services/task-reference-progress.ts': { add: 48, del: 11 },
   'web/test/settings-assistant-model-row.test.tsx': { add: 2, del: 2 },
+  'web/src/lib/canvas/canvas-generation-config.ts': { add: 6, del: 4 },
+  'web/src/lib/canvas/canvas-generation-title.ts': { add: 4, del: 1 },
+  'web/src/lib/model-capabilities-video.ts': { add: 1, del: 1 },
+  'web/test/canvas-media-download.test.ts': { add: 1, del: 1 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']

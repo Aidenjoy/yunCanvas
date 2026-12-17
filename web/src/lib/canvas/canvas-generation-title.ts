@@ -6,7 +6,10 @@ const VERSION_SUFFIX = /\s*·\s*([A-Z])\s*$/;
 const PROMPT_TITLE_LENGTH = 32;
 
 export function buildImageGenerationNodeTitle(prompt: string, sourceNode?: CanvasNodeData, outputIndex?: number, outputCount = 1) {
-    let title = prompt.trim().slice(0, PROMPT_TITLE_LENGTH) || "Generated Image";
+    const defaultTitle = sourceNode ? (NODE_DEFAULT_SIZE as Record<string, { title?: string } | undefined>)[sourceNode.type]?.title : undefined;
+    const sourceBaseTitle = sourceNode?.title?.replace(VERSION_SUFFIX, "").replace(COPY_SUFFIX, "").trim() || "";
+    const hasCustomSourceTitle = Boolean(sourceBaseTitle) && sourceBaseTitle !== defaultTitle && sourceNode?.title?.trim() !== defaultTitle;
+    let title = hasCustomSourceTitle ? sourceBaseTitle : prompt.trim().slice(0, PROMPT_TITLE_LENGTH) || "Generated Image";
     if (sourceNode) {
         const sourceTitleWithoutVersion = sourceNode.title.replace(VERSION_SUFFIX, "");
         const copySuffix = sourceTitleWithoutVersion.match(COPY_SUFFIX)?.[1] || "";
