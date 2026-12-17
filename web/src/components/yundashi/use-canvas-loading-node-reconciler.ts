@@ -21,6 +21,13 @@ function isLoadingMediaNode(node: CanvasNodeData): boolean {
     return phase === "running" || phase === "fetching";
 }
 
+function isSettledMediaNode(node: CanvasNodeData): boolean {
+    if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) {
+        return false;
+    }
+    return node.metadata?.status === "success" && Boolean(node.metadata?.content?.trim());
+}
+
 function isTerminalTaskStatus(status: GenerationTask["status"]): boolean {
     return status === "succeeded" || status === "failed" || status === "cancelled";
 }
@@ -76,10 +83,34 @@ export async function reconcileCanvasLoadingNodes(params: {
     const loadingNodes = nodesRef.current.filter(isLoadingMediaNode);
     if (!loadingNodes.length || isDisposed()) return;
 
+    const cleanupSettledMaskedNode = (nodeId: string, task: GenerationTask) => {
+        setNodes((current) => {
+            let changed = false;
+            const next = current.map((item) => {
+                if (item.id !== nodeId || !isLoadingMediaNode(item) || !isSettledMediaNode(item)) return item;
+                if (!taskMatchesLoadingNode(task, item)) return item;
+                if (item.metadata?.taskStage === undefined && item.metadata?.taskOutcome?.phase === "ready" && item.metadata?.taskStatus === task.status) return item;
+                changed = true;
+                return {
+                    ...item,
+                    metadata: {
+                        ...item.metadata,
+                        taskStage: undefined,
+                        taskOutcome: readyTaskOutcome(),
+                        taskStatus: task.status,
+                    },
+                };
+            });
+            if (changed) nodesRef.current = next;
+            return changed ? next : current;
+        });
+    };
+
     const applyTerminalTask = async (node: CanvasNodeData, task: GenerationTask, resolvedIds: Set<string>) => {
         if (isDisposed()) return;
+        if (!taskMatchesLoadingNode(task, node)) return;
+        clearGenerationTaskTelemetry(task.id);
         if (task.status === "succeeded") {
-            clearGenerationTaskTelemetry(task.id);
             await applyGenerationTaskResult(node.id, task).catch(() => {});
             const liveNode = nodesRef.current.find((item) => item.id === node.id);
             if (
@@ -124,11 +155,11 @@ export async function reconcileCanvasLoadingNodes(params: {
                     });
                 }
             }
+            cleanupSettledMaskedNode(node.id, task);
             resolvedIds.add(node.id);
             return;
         }
         if (task.status === "failed" || task.status === "cancelled") {
-            clearGenerationTaskTelemetry(task.id);
             const detail = task.error || (task.status === "cancelled" ? "任务已取消" : "生成失败");
             setNodes((current) => {
                 let changed = false;
@@ -155,6 +186,7 @@ export async function reconcileCanvasLoadingNodes(params: {
                 if (changed) nodesRef.current = next;
                 return changed ? next : current;
             });
+            cleanupSettledMaskedNode(node.id, task);
             resolvedIds.add(node.id);
         }
     };

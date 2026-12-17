@@ -257,4 +257,104 @@ describe("useCanvasLoadingNodeReconciler", () => {
         expect(updated.metadata?.content).toBe("https://example.com/result.png");
         expect(updated.metadata?.status).toBe("success");
     });
+
+    test("已成功成图的图片节点被身份校验拒绝写入时兜底清理陈旧遮罩且下一轮不再轮询", async () => {
+        const baseNode = makeLoadingImageNode("node-6");
+        const node: CanvasNodeData = {
+            ...baseNode,
+            metadata: {
+                status: "success",
+                content: "https://example.com/existing.png",
+                taskOutcome: { phase: "running", regenerate: "blocked", reason: "in_progress" },
+                taskStage: "上传参考图中",
+                resultOrigin: "generated",
+            },
+        };
+        const task = makeSucceededImageTask("task-6", "node-6");
+        const { nodesRef, setNodes } = createStatePair([node]);
+        let queryCalls = 0;
+        let listCalls = 0;
+
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new DOMException("The canvas operation was abandoned", "AbortError");
+            },
+            queryTask: async () => {
+                queryCalls += 1;
+                return task;
+            },
+            listTasks: async () => {
+                listCalls += 1;
+                return [task];
+            },
+        });
+
+        const updated = nodesRef.current[0]!;
+        expect(updated.metadata?.status).toBe("success");
+        expect(updated.metadata?.content).toBe("https://example.com/existing.png");
+        expect(updated.metadata?.taskStage).toBeUndefined();
+        expect(updated.metadata?.taskOutcome?.phase).toBe("ready");
+        expect(updated.metadata?.taskStatus).toBe("succeeded");
+
+        queryCalls = 0;
+        listCalls = 0;
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new Error("should not apply again");
+            },
+            queryTask: async () => {
+                queryCalls += 1;
+                return task;
+            },
+            listTasks: async () => {
+                listCalls += 1;
+                return [task];
+            },
+        });
+
+        expect(queryCalls).toBe(0);
+        expect(listCalls).toBe(0);
+    });
+
+    test("已成功成图的视频节点残留遮罩态时兜底清理 taskStage 与 taskOutcome", async () => {
+        const baseNode = makeLoadingImageNode("node-7", "task-7");
+        const node: CanvasNodeData = {
+            ...baseNode,
+            type: CanvasNodeType.Video,
+            metadata: {
+                status: "success",
+                content: "https://example.com/existing.mp4",
+                taskId: "task-7",
+                taskOutcome: { phase: "running", regenerate: "blocked", reason: "in_progress" },
+                taskStage: "上传参考图中",
+                resultOrigin: "generated",
+            },
+        };
+        const task = makeSucceededImageTask("task-7", "node-7");
+        const { nodesRef, setNodes } = createStatePair([node]);
+
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new DOMException("The canvas operation was abandoned", "AbortError");
+            },
+            queryTask: async () => task,
+            listTasks: async () => [],
+        });
+
+        const updated = nodesRef.current[0]!;
+        expect(updated.metadata?.status).toBe("success");
+        expect(updated.metadata?.content).toBe("https://example.com/existing.mp4");
+        expect(updated.metadata?.taskStage).toBeUndefined();
+        expect(updated.metadata?.taskOutcome?.phase).toBe("ready");
+        expect(updated.metadata?.taskStatus).toBe("succeeded");
+    });
 });
