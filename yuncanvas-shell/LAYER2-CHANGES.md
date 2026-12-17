@@ -91,6 +91,7 @@
 | `web/src/lib/canvas/canvas-generation-title.ts` | `buildImageGenerationNodeTitle` 优先继承源节点自定义标题，仅默认标题/空白时回退提示词前 32 字 | 避免再生成新建图片节点丢失源节点自定义命名 |
 | `web/src/lib/model-capabilities-video.ts` | `isSeedance2Family` 对 `openai-videos` 协议同步开启 `generateAudio: { supported: true, default: true }` 与 `watermark: { supported: true, default: false }` | 恢复桌面端 Seedance 2.x 的「生成声音」（默认开）与「添加水印」开关 |
 | `web/test/canvas-media-download.test.ts` | 普通节点标题断言改用类型默认标题「图片」 | 对齐自定义标题继承行为，仅测试文件 |
+| `backend/internal/generation/managed_video_test.go` | 新增 `TestApplyManagedVideoTaskTypeConstraintsSeedance20Vs25` 断言 `2.0-mini` 保留自定义比例、`2.5` 强制 `adaptive` | 仅测试文件，验证首尾帧比例收窄逻辑 |
 | `web/test/settings-assistant-model-row.test.tsx` | 更新默认模型行断言，确认「默认音频模型」行不再渲染 | 仅测试文件，不影响运行时 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）

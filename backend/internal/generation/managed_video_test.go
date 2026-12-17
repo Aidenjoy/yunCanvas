@@ -683,3 +683,19 @@ func TestRunManagedVideoTaskAppliesTaskTypeConstraints(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyManagedVideoTaskTypeConstraintsSeedance20Vs25(t *testing.T) {
+	refs := []beeftv.LocalMediaReference{{MediaReference: beeftv.MediaReference{Kind: "image", Role: "first_frame"}}}
+
+	opts20 := map[string]any{"aspect_ratio": "9:16"}
+	applyManagedVideoTaskTypeConstraints("doubao-seedance-2.0-mini", nil, "image_to_video", refs, opts20)
+	if opts20["aspect_ratio"] != "9:16" {
+		t.Fatalf("doubao-seedance-2.0-mini aspect_ratio = %v, want 9:16", opts20["aspect_ratio"])
+	}
+
+	opts25 := map[string]any{"aspect_ratio": "9:16"}
+	applyManagedVideoTaskTypeConstraints("doubao-seedance-2.5", nil, "image_to_video", refs, opts25)
+	if opts25["aspect_ratio"] != "adaptive" {
+		t.Fatalf("doubao-seedance-2.5 aspect_ratio = %v, want adaptive", opts25["aspect_ratio"])
+	}
+}
