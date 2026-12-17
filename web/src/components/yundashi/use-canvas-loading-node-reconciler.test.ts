@@ -153,4 +153,41 @@ describe("useCanvasLoadingNodeReconciler", () => {
         expect(updated.metadata?.status).toBe("loading");
         expect(updated.metadata?.content).toBeUndefined();
     });
+
+    test("无 taskId 时按 outputNodeIds 匹配列表摘要并补拉完整任务后写回", async () => {
+        const baseNode = makeLoadingImageNode("node-3");
+        const node: CanvasNodeData = { ...baseNode, metadata: { ...baseNode.metadata, resultOrigin: "generated" } };
+        const summaryTask: GenerationTask = {
+            id: "task-3",
+            type: "canvas_image",
+            status: "succeeded",
+            prompt: "test prompt",
+            projectId: "proj-1",
+            inputJson: JSON.stringify({ mode: "image", metadata: { outputNodeIds: ["node-3"] } }),
+            createdAt: "2026-12-17T00:00:00Z",
+            updatedAt: "2026-12-17T00:01:00Z",
+        };
+        const fullTask = makeSucceededImageTask("task-3", "node-3");
+        const { nodesRef, setNodes } = createStatePair([node]);
+        const queriedIds: string[] = [];
+
+        await reconcileCanvasLoadingNodes({
+            projectId: "proj-1",
+            nodesRef,
+            setNodes,
+            applyGenerationTaskResult: async () => {
+                throw new DOMException("The canvas operation was abandoned", "AbortError");
+            },
+            queryTask: async (id) => {
+                queriedIds.push(id);
+                return fullTask;
+            },
+            listTasks: async () => [summaryTask],
+        });
+
+        expect(queriedIds).toEqual(["task-3"]);
+        const updated = nodesRef.current[0]!;
+        expect(updated.metadata?.status).toBe("success");
+        expect(updated.metadata?.content).toBe("https://example.com/result.png");
+    });
 });
