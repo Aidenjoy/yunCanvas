@@ -14,7 +14,8 @@
  *   * 各插件 LICENSE：许可证归属（「源自影策 Open AI Canvas 社区」）是
  *     法律文本，由应用内「第三方许可与源码」页承接；README 会在插件详情里直接渲染，
  *     已纳入清洗与反扫，正文里的上游归属改成中性表述；
- *   * `replace(/BeefTV/g, …)`：插件市场用它清洗远端描述里的上游品牌，是功能性代码；
+ *   * `replace(/BeefTV/g, …)` 与插件市场的 `UPSTREAM_REPO_PATTERN` 正则：用于筛选远端
+ *     上游品牌/仓库地址，属于功能性代码；
  *   * `beeftv.plugin/v2|v3`、`.beeftv-plugin`、`@beeftv/plugin-sdk` 等协议/包名；
  *   * 本品牌自己的域名与标识（canvas.yundashi.com / YundashiCanvas / yuncanvas），
  *     这些是 yun 分支的合法品牌，不属于上游残留。
@@ -64,6 +65,8 @@ const BRAND_TOKEN = /(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/gu
 // 功能性代码/协议常量：清洗时必须原样保留，反扫时按同一口径豁免。
 const PROTECTED_LITERALS = [
   'replace(/BeefTV/g',
+  // 插件市场用它过滤上游仓库链接；保留正则原文，避免清洗后失去过滤能力。
+  'Sunnyender-org|beeftv-plugins|glanderness|github\\.com\\/plugin-market(?:\\/|$)',
   // 渲染层作者兜底（brand-overlay.mjs 注入到内置插件面板与市场详情弹窗）。
   // 这三条 replace 的匹配串里必然写着上游品牌，属于功能性代码：
   // 不清洗它们会把注入代码改坏，不豁免又会被下面的反扫判成「我们自己写的规则」是残留。
@@ -135,6 +138,13 @@ function cleanText(text) {
   for (const pattern of AUTHOR_PATTERNS) next = next.replace(pattern, AUTHOR_REPLACEMENT)
   // 3.5 上游插件仓库地址中性化（README / registry / 客户端兜底里都可能直接出现）。
   next = next.split('Sunnyender-org/beeftv-plugins').join('plugin-market')
+  // 3.6 上游媒体归档/发行页地址改为自有发布域；版本、校验值与许可证元数据保持不变。
+  const releaseBase = String(runtime.canvasBaseUrl || '').trim().replace(/\/+$/u, '')
+  if (releaseBase) {
+    next = next.split('https://github.com/glanderness/BeefTV').join(releaseBase)
+    next = next.split(`https://github.com/glanderness/${productName}`).join(releaseBase)
+    next = next.split('https://github.com/glanderness').join(releaseBase)
+  }
   // 4. 其余独立出现的品牌名（注释、文案、展示名）换成本产品名。
   next = next.replace(BRAND_TOKEN, productName)
   return restoreLiterals(tightenCjkSpacing(next, productName), store)
