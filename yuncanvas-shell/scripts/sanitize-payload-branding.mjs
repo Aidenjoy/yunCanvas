@@ -15,7 +15,7 @@
  *     法律文本，由应用内「第三方许可与源码」页承接；
  *   * `replace(/BeefTV/g, …)`：插件市场用它清洗远端描述里的上游品牌，是功能性代码；
  *   * `beeftv.plugin/v2|v3`、`.beeftv-plugin`、`@beeftv/plugin-sdk` 等协议/包名；
- *   * 本品牌自己的域名与标识（token.yundashi.com / YundashiCanvas / yuncanvas），
+ *   * 本品牌自己的域名与标识（canvas.yundashi.com / YundashiCanvas / yuncanvas），
  *     这些是 yun 分支的合法品牌，不属于上游残留。
  *
  * 用法：node sanitize-payload-branding.mjs <payloadDir>
@@ -75,7 +75,7 @@ const PROTECTED_LITERALS = [
   'beeftv.canvas',
   'beeftv.cn',
   'beeftv.app',
-  'token.yundashi.com',
+  'canvas.yundashi.com',
   'internal/beeftv',
   'X-BeefTV',
   'X-Beeftv',
@@ -138,7 +138,7 @@ function cleanText(text) {
 }
 
 // 只拦上游品牌：BeefTV / 影策 / Open AI Canvas。
-// 本品牌（云大师 / Yundashi / yuncanvas / token.yundashi.com）在 yun 分支是合法内容，
+// 本品牌（云大师 / Yundashi / yuncanvas / canvas.yundashi.com）在 yun 分支是合法内容，
 // 绝不能出现在禁词表里，否则会把自己的产物判成残留。
 const SCAN_PATTERNS = [
   /(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/gu,

@@ -12,7 +12,7 @@ func TestTaskInputUsesCustomChannelAllowsBeeftvInUtokenOnly(t *testing.T) {
 	t.Cleanup(func() { yundashi.ResetForTest() })
 	yundashi.ResetForTest()
 	cfgPath := filepath.Join(t.TempDir(), "yuncanvas-runtime.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"version":1,"utokenBaseUrl":"https://token.yundashi.com","utokenOnly":true}`), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(`{"version":1,"utokenBaseUrl":"https://canvas.yundashi.com","utokenOnly":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(yundashi.RuntimeConfigEnv, cfgPath)

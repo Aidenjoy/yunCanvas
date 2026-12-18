@@ -29,7 +29,7 @@ function cleanDesktopSyso() {
 // 这时必须停下来人工确认，而不是把上游品牌名打进安装包。
 //
 // 禁词表只收上游品牌（BeefTV / 影策 / Open AI Canvas）与本机源码路径。
-// 本分支自己的品牌（云大师 / Yundashi / yuncanvas / token.yundashi.com）是合法内容，
+// 本分支自己的品牌（云大师 / Yundashi / yuncanvas / canvas.yundashi.com）是合法内容，
 // 绝不能加进 needles，否则会误拦自家产物。内部注入变量名先豁免，避免误判。
 const BRAND_GATE_EXEMPT = [
   '__YUNCANVAS_BRAND__',
