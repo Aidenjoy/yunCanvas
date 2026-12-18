@@ -3,6 +3,7 @@ package yundashi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -41,58 +42,63 @@ func (c *catalogCache) fetchCatalogModels(ctx context.Context, sess *persistedSe
 		return body.Data, resp.StatusCode, nil
 	}
 
-	keys := make([]string, 0, 6)
-	seenKey := make(map[string]struct{}, 6)
-	appendKey := func(raw string) {
-		k := strings.TrimSpace(raw)
-		if k == "" {
-			return
-		}
-		if _, ok := seenKey[k]; ok {
-			return
-		}
-		seenKey[k] = struct{}{}
-		keys = append(keys, k)
-	}
-	if sess != nil {
-		appendKey(sess.LanguageAPIKey)
-		appendKey(sess.ImageAPIKey)
-		appendKey(sess.VideoAPIKey)
-		for _, vk := range sess.effectiveVideoKeys() {
-			appendKey(vk.APIKey)
+	keys := collectSessionCatalogKeys(sess)
+	if len(keys) == 0 && sess != nil && strings.TrimSpace(sess.DesktopToken) != "" {
+		if err := c.bridge.refreshSessionCookie(ctx); err == nil {
+			c.bridge.mu.RLock()
+			sess = c.bridge.session
+			c.bridge.mu.RUnlock()
+			keys = collectSessionCatalogKeys(sess)
 		}
 	}
 	if len(keys) == 0 {
-		keys = append(keys, "")
+		return nil, errors.New("no api key available for catalog fetch")
 	}
 
 	var merged []rawCatalogModel
 	seenID := make(map[string]struct{})
 	succeededCount := 0
 	saw404 := false
+	saw401 := false
 	var lastErr error
-	for _, k := range keys {
-		items, status, err := fetchWithKey("/v1/modelsinfo/canvas?type=all", k)
-		if err != nil {
-			if status == http.StatusNotFound {
-				saw404 = true
-			} else {
-				log.Printf("[yundashi] catalog fetch /v1/modelsinfo/canvas failed: status=%d err=%v", status, err)
+	runKeys := func(candidateKeys []string) {
+		for _, k := range candidateKeys {
+			items, status, err := fetchWithKey("/v1/modelsinfo/canvas?type=all", k)
+			if err != nil {
+				if status == http.StatusNotFound {
+					saw404 = true
+				} else {
+					if status == http.StatusUnauthorized {
+						saw401 = true
+					}
+					log.Printf("[yundashi] catalog fetch /v1/modelsinfo/canvas failed: status=%d err=%v", status, err)
+				}
+				lastErr = err
+				continue
 			}
-			lastErr = err
-			continue
+			succeededCount++
+			for _, item := range items {
+				id := strings.TrimSpace(item.ID)
+				if id == "" {
+					continue
+				}
+				if _, ok := seenID[id]; ok {
+					continue
+				}
+				seenID[id] = struct{}{}
+				merged = append(merged, item)
+			}
 		}
-		succeededCount++
-		for _, item := range items {
-			id := strings.TrimSpace(item.ID)
-			if id == "" {
-				continue
+	}
+	runKeys(keys)
+	if succeededCount == 0 && saw401 && sess != nil && strings.TrimSpace(sess.DesktopToken) != "" {
+		if err := c.bridge.refreshSessionCookie(ctx); err == nil {
+			c.bridge.mu.RLock()
+			sess = c.bridge.session
+			c.bridge.mu.RUnlock()
+			if refreshedKeys := collectSessionCatalogKeys(sess); len(refreshedKeys) > 0 {
+				runKeys(refreshedKeys)
 			}
-			if _, ok := seenID[id]; ok {
-				continue
-			}
-			seenID[id] = struct{}{}
-			merged = append(merged, item)
 		}
 	}
 	if succeededCount > 0 {
@@ -112,4 +118,30 @@ func (c *catalogCache) fetchCatalogModels(ctx context.Context, sess *persistedSe
 		return items, nil
 	}
 	return nil, lastErr
+}
+
+func collectSessionCatalogKeys(sess *persistedSession) []string {
+	if sess == nil {
+		return nil
+	}
+	keys := make([]string, 0, 6)
+	seenKey := make(map[string]struct{}, 6)
+	appendKey := func(raw string) {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			return
+		}
+		if _, ok := seenKey[k]; ok {
+			return
+		}
+		seenKey[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	appendKey(sess.LanguageAPIKey)
+	appendKey(sess.ImageAPIKey)
+	appendKey(sess.VideoAPIKey)
+	for _, vk := range sess.effectiveVideoKeys() {
+		appendKey(vk.APIKey)
+	}
+	return keys
 }

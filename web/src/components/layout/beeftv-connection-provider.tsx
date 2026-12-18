@@ -171,12 +171,19 @@ function useConnectionState() {
             timer = setTimeout(poll, pollIntervalForSummary(summary));
         };
         scheduleNextPoll.current = arm;
+        let initialBalanceRefreshed = false;
         const poll = async () => {
             if (!actionPending.current) {
                 const epoch = getBeefTVConnectionEpoch();
                 const seq = mutationSeq.current;
                 try {
-                    const summary = await getBeefTVConnection();
+                    let summary = await getBeefTVConnection();
+                    if (!initialBalanceRefreshed && summary.state === "connected") {
+                        initialBalanceRefreshed = true;
+                        try {
+                            summary = await getBeefTVConnection(undefined, { refresh: true });
+                        } catch { /* 刷新余额失败时保留已有连接快照 */ }
+                    }
                     if (!stopped && !actionPending.current && epoch === getBeefTVConnectionEpoch() && seq === mutationSeq.current) {
                         await applyConnection(summary);
                     }

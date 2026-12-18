@@ -7,6 +7,7 @@ import { LibraryCardShell } from "@/components/canvas/library-card-shell";
 import { readCanvasLibraryCover } from "@/lib/canvas/canvas-library-cover";
 import { localForageStorageForScope } from "@/lib/localforage-storage";
 import { flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { patchCanvasDocument } from "@/services/api/operations";
 import type { CanvasLibrarySummary } from "@/services/api/workspace-data";
 import { loadCanvasProjectForEditing } from "@/services/local-workspace-sync";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
@@ -106,10 +107,19 @@ export function CanvasFolderCard({ project, folders = [], onMoveToFolder, onDupl
 
     const saveTitle = async () => {
         if (!editing) return;
+        const nextTitle = editingTitle.trim();
         stopEditing();
+        if (!nextTitle || nextTitle === project.title) return;
         try {
             await loadCanvasProjectForEditing(project.id);
-            renameProject(project.id, editingTitle);
+            const loaded = useCanvasStore.getState().projects.find((item) => item.id === project.id);
+            await patchCanvasDocument({
+                canvasId: project.id,
+                baseRevision: loaded?.revision ?? 0,
+                fields: { title: nextTitle },
+                operationId: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `rename-${Date.now()}`,
+            });
+            renameProject(project.id, nextTitle);
             await flushCanvasStorePersistence();
         } catch (error) { message.error(error instanceof Error ? error.message : "重命名失败"); }
     };
