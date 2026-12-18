@@ -11,8 +11,9 @@
  * 保证「用户能看到的产物」零上游品牌，仓库保持可同步上游。
  *
  * 不动的部分：
- *   * 各插件 README.md / LICENSE：许可证归属（「源自影策 Open AI Canvas 社区」）是
- *     法律文本，由应用内「第三方许可与源码」页承接；
+ *   * 各插件 LICENSE：许可证归属（「源自影策 Open AI Canvas 社区」）是
+ *     法律文本，由应用内「第三方许可与源码」页承接；README 会在插件详情里直接渲染，
+ *     已纳入清洗与反扫，正文里的上游归属改成中性表述；
  *   * `replace(/BeefTV/g, …)`：插件市场用它清洗远端描述里的上游品牌，是功能性代码；
  *   * `beeftv.plugin/v2|v3`、`.beeftv-plugin`、`@beeftv/plugin-sdk` 等协议/包名；
  *   * 本品牌自己的域名与标识（canvas.yundashi.com / YundashiCanvas / yuncanvas），
@@ -132,18 +133,25 @@ function cleanText(text) {
   // 3. 社区归属正文先中性化，再处理作者署名。
   for (const [pattern, replacement] of UPSTREAM_COMMUNITY_PATTERNS) next = next.replace(pattern, replacement)
   for (const pattern of AUTHOR_PATTERNS) next = next.replace(pattern, AUTHOR_REPLACEMENT)
+  // 3.5 上游插件仓库地址中性化（README / registry / 客户端兜底里都可能直接出现）。
+  next = next.split('Sunnyender-org/beeftv-plugins').join('plugin-market')
   // 4. 其余独立出现的品牌名（注释、文案、展示名）换成本产品名。
   next = next.replace(BRAND_TOKEN, productName)
   return restoreLiterals(tightenCjkSpacing(next, productName), store)
 }
 
-// 只拦上游品牌：BeefTV / 影策 / Open AI Canvas。
+// 只拦上游品牌与上游专属标识：BeefTV / 影策 / Open AI Canvas / Sunnyender / glanderness 等。
 // 本品牌（云大师 / Yundashi / yuncanvas / canvas.yundashi.com）在 yun 分支是合法内容，
 // 绝不能出现在禁词表里，否则会把自己的产物判成残留。
 const SCAN_PATTERNS = [
   /(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/gu,
   /影策/gu,
   /Open AI Canvas/gu,
+  /Sunnyender-org/gu,
+  /glanderness/gu,
+  /beeftv-plugin-example/gu,
+  /BEEF CREATIVE/gu,
+  /(?<![A-Za-z0-9_-])beeftv-media(?![A-Za-z0-9_-])/gu,
 ]
 
 function brandHits(text) {
@@ -163,8 +171,8 @@ function brandHits(text) {
 const TEXT_EXT = /\.(?:json|mjs|js|cjs|ts|md|txt|yml|yaml|toml)$/u
 // node_modules 是第三方依赖；runtime/media-runtime 是二进制与上游许可文本。
 const SKIP_DIRS = new Set(['node_modules', 'runtime', 'media-runtime', 'licenses', 'dist'])
-// 许可证文本保留上游归属，不属于 UI 泄露。
-const SKIP_FILES = /^(?:readme\.md|license.*|changelog\.md)$/iu
+// 许可证文本保留上游归属，不属于 UI 泄露；README 会被插件详情渲染，必须纳入清洗与反扫。
+const SKIP_FILES = /^(?:license.*|changelog\.md)$/iu
 
 // 内置插件清单的 author 会直接显示在「设置 → 内置插件 → 插件信息 → 作者」。
 // 泛化反扫已经能命中 BeefTV/影策，这里再按清单字段单独断言一次：

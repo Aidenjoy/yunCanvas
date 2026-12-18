@@ -42,6 +42,7 @@ export function applyWebOverlay(runtime) {
       .replace(/BeefTV/g, runtime.productName)
     const brandPayload = JSON.stringify({
       productName: runtime.productName,
+      slug: String(runtime.artifactPrefix || '').toLowerCase(),
       utokenOnly: Boolean(runtime.utokenOnly),
       hideUpstreamLinks: Boolean(runtime.hideUpstreamLinks),
     })
@@ -315,8 +316,13 @@ function applyPluginDocCopy(runtime, backedUp) {
   }
   let next = normalizeBrandSpacing(replaceBrandToken(text, runtime.productName), runtime.productName)
   // 上游仓库地址：既不保留品牌，也不留死链，改成中性表述。
+  // 原文可能是 markdown 链接，也可能已被写成反引号包起来的仓库名（"插件市场仓库 `owner/repo`"），
+  // 后者若不先处理会出现「插件市场仓库 插件市场仓库」重复文案。
   next = next
     .replace(/\[Sunnyender-org\/beeftv-plugins\]\(https:\/\/github\.com\/Sunnyender-org\/beeftv-plugins\)/gu, '插件市场仓库')
+    .replace(/`Sunnyender-org\/beeftv-plugins`/gu, '插件市场仓库')
+    .replace(/插件市场仓库\s*插件市场仓库/gu, '插件市场仓库')
+    .replace(/插件市场仓库\s+的/gu, '插件市场仓库的')
     .replace(/Sunnyender-org\/beeftv-plugins/gu, '插件市场仓库')
   if (/(?<![A-Za-z0-9_])BeefTV(?![A-Za-z0-9_])/u.test(next) || next.includes('Sunnyender-org')) {
     throw new Error(`[brand-overlay] 插件开发指南仍残留上游品牌：${PLUGIN_DOC_REL}`)

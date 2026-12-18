@@ -14,12 +14,22 @@ import (
 	"infinite-canvas/backend/internal/bootstrap"
 	"infinite-canvas/backend/internal/diagnostics"
 	"infinite-canvas/backend/internal/workspace"
+	"infinite-canvas/backend/internal/yundashi"
 )
 
 const (
 	maxAutoStartupBundles            = 5
 	maxDiagnosticBundleArtifactBytes = 32 << 20
 )
+
+// diagnosticStem 返回诊断包文件名与临时目录使用的前缀：
+// 品牌契约激活时跟随 appSlug，未激活时保持上游默认值。
+func diagnosticStem() string {
+	if slug := yundashi.AppSlug(); slug != "" {
+		return slug
+	}
+	return "beeftv"
+}
 
 func (a *DesktopApp) SaveDiagnosticBundle(fileName string, data []byte) (string, error) {
 	if len(data) == 0 {
@@ -147,7 +157,7 @@ func (a *DesktopApp) finishSavedDiagnosticZip(savedPath string) string {
 }
 
 func sanitizeDiagnosticZipName(fileName string) string {
-	cleaned := bootstrap.SanitizeSaveFileNameWithFallbackStem(fileName, "beeftv-diagnostics")
+	cleaned := bootstrap.SanitizeSaveFileNameWithFallbackStem(fileName, diagnosticStem()+"-diagnostics")
 	if !strings.HasSuffix(strings.ToLower(cleaned), ".zip") {
 		cleaned += ".zip"
 	}
@@ -353,7 +363,7 @@ func writeStartupDiagnosticSnapshot(dataDir, fallbackTemp string, preferTemp boo
 	if strings.TrimSpace(fallbackTemp) == "" {
 		fallbackTemp = systemTempDir()
 	}
-	tempDiagDir := filepath.Join(fallbackTemp, "beeftv-diagnostics")
+	tempDiagDir := filepath.Join(fallbackTemp, diagnosticStem()+"-diagnostics")
 	candidates := []string{}
 	if !preferTemp && strings.TrimSpace(dataDir) != "" {
 		candidates = append(candidates, filepath.Join(dataDir, "diagnostics"))
@@ -362,7 +372,7 @@ func writeStartupDiagnosticSnapshot(dataDir, fallbackTemp string, preferTemp boo
 
 	fileName := bootstrap.SanitizeSaveFileName(bundle.FileName)
 	if fileName == "" {
-		fileName = "beeftv-startup-diagnostics.zip"
+		fileName = diagnosticStem() + "-startup-diagnostics.zip"
 	}
 	for _, dir := range candidates {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

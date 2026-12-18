@@ -1,6 +1,6 @@
 import { http, ApiError } from "@/services/api/request";
 import type { ClientDiagnosticEvent, ClientDiagnosticCoverage } from "./client-diagnostics";
-import { saveDiagnosticBundleBlob } from "@/services/desktop-media-save";
+import { fallbackDiagnosticFileName, saveDiagnosticBundleBlob } from "@/services/desktop-media-save";
 
 export type DiagnosticExportInput = {
     from: string;
@@ -61,7 +61,7 @@ export async function exportDiagnosticBundle(input: DiagnosticExportInput): Prom
         return {
             blob: response.data,
             bundleId: readHeader(response.headers, "x-diagnostic-bundle-id") || "",
-            fileName: parseFileName(readHeader(response.headers, "content-disposition")) || "beeftv-diagnostics.zip",
+            fileName: parseFileName(readHeader(response.headers, "content-disposition")) || fallbackDiagnosticFileName(),
         };
     } catch (error) {
         if (error instanceof ApiError) {

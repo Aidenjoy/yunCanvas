@@ -352,7 +352,7 @@ func writeStartupErrorFile(dataDir, fallbackTemp string, lockHeld bool, err erro
 	if err == nil {
 		return
 	}
-	target := filepath.Join(fallbackTemp, "beeftv-diagnostics", "startup-error.log")
+	target := filepath.Join(fallbackTemp, diagnosticStem()+"-diagnostics", "startup-error.log")
 	perm := os.FileMode(0o700)
 	if lockHeld && strings.TrimSpace(dataDir) != "" {
 		target = filepath.Join(strings.TrimSpace(dataDir), "startup-error.log")
@@ -368,7 +368,7 @@ func clearStartupErrorFiles(dataDir, fallbackTemp string) {
 		_ = os.Remove(filepath.Join(strings.TrimSpace(dataDir), "startup-error.log"))
 	}
 	if strings.TrimSpace(fallbackTemp) != "" {
-		_ = os.Remove(filepath.Join(strings.TrimSpace(fallbackTemp), "beeftv-diagnostics", "startup-error.log"))
+		_ = os.Remove(filepath.Join(strings.TrimSpace(fallbackTemp), diagnosticStem()+"-diagnostics", "startup-error.log"))
 	}
 }
 

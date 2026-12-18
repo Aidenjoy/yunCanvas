@@ -39,7 +39,7 @@ func ExportStartupBundle(ctx context.Context, opts StartupExportOptions) (*Bundl
 	}
 	brand := opts.Brand
 	if brand == nil {
-		brand = staticBrand{name: defaultBrandName, slug: defaultBrandSlug}
+		brand = staticBrand{}
 	}
 	now := nowFn().UTC()
 	window := normalizeStartupWindow(now, opts.Request.From, opts.Request.To)
@@ -138,13 +138,7 @@ func ExportStartupBundle(ctx context.Context, opts StartupExportOptions) (*Bundl
 		Collectors:       collected.Collectors,
 		Counts:           collected.counts(),
 	}
-	brandName, brandSlug := brand.NameAndSlug()
-	if strings.TrimSpace(brandName) == "" {
-		brandName = defaultBrandName
-	}
-	if strings.TrimSpace(brandSlug) == "" {
-		brandSlug = defaultBrandSlug
-	}
+	brandName, brandSlug := resolveBrand(brand)
 	data, err := buildBoundedZIP(brandName, bundleID, manifestRecord, collected, maxBundleBytes)
 	if err != nil {
 		return nil, err

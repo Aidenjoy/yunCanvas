@@ -93,6 +93,12 @@ func RedactLocalPaths(value, replacement string) string {
 	return out.String()
 }
 
+// StripManagedModelPrefix removes the internal managed-channel prefix (e.g. "beeftv::")
+// from a model key before it is written into user-visible diagnostics.
+func StripManagedModelPrefix(value string) string {
+	return strings.TrimPrefix(strings.TrimSpace(value), "beeftv::")
+}
+
 func diagnosticToken(value string) string {
 	if !diagnosticTokenPattern.MatchString(value) || unsafeIDPattern.MatchString(value) || HasLocalPath(value) || strings.Contains(value, "://") {
 		return ""
@@ -143,7 +149,7 @@ func SanitizeTaskDiagnostics(input *model.TaskFailureDiagnostics) *model.TaskFai
 	}
 	if input.Input != nil {
 		v := *input.Input
-		v.Protocol, v.Model, v.Size, v.Quality, v.Count = diagnosticToken(v.Protocol), diagnosticToken(v.Model), diagnosticToken(v.Size), diagnosticToken(v.Quality), diagnosticToken(v.Count)
+		v.Protocol, v.Model, v.Size, v.Quality, v.Count = diagnosticToken(v.Protocol), diagnosticToken(StripManagedModelPrefix(v.Model)), diagnosticToken(v.Size), diagnosticToken(v.Quality), diagnosticToken(v.Count)
 		v.Images = append([]model.TaskDiagnosticMedia(nil), v.Images...)
 		if len(v.Images) > 16 {
 			v.Images = v.Images[:16]

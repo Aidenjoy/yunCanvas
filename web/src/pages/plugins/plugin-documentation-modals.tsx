@@ -13,6 +13,17 @@ import "./plugins.css";
 
 const pluginDevelopmentGuideMarkdown = pluginDevelopmentPage.replace(/^---[\s\S]*?---\s*/, "");
 
+function brandProductName() {
+    return (globalThis as { __YUNCANVAS_BRAND__?: { productName?: string } }).__YUNCANVAS_BRAND__?.productName || "当前应用";
+}
+
+function cleanBrandCopy(value?: string) {
+    const text = String(value || "")
+        .replace(/影策\s*\/\s*Open AI Canvas contributors/g, "社区贡献者")
+        .replace(/BeefTV\s+[Cc]ontributors/g, "社区贡献者");
+    return text.replace(/\bBeefTV\b/g, brandProductName());
+}
+
 type UploadPluginModalProps = {
     open: boolean;
     onClose: () => void;
@@ -86,12 +97,12 @@ export function UploadPluginModal({ open, onClose, onUpload }: UploadPluginModal
                         >
                             <CloudUpload className="plugin-upload-dropzone-icon" />
                             <p className="ant-upload-text">{isDraggingPlugin ? "释放文件以上传插件" : "点击选择插件文件，也可拖拽到此处"}</p>
-                            <p className="ant-upload-hint">支持 .beeftv-plugin 包或 npm 打出的 .tgz 包 · 大小不超过 48 MiB</p>
+                            <p className="ant-upload-hint">支持插件包或 npm 打出的 .tgz 包 · 大小不超过 48 MiB</p>
                         </Upload.Dragger>
                     </div>
                     <div className="plugin-upload-notice">
                         <AlertTriangle className="size-4" />
-                        <span>插件会运行它自带的代码，能读取你在 BeefTV 里的数据和本机保存的 API Key。请只上传你信任的插件。</span>
+                        <span>插件会运行它自带的代码，能读取你在 {brandProductName()} 里的数据和本机保存的 API Key。请只上传你信任的插件。</span>
                     </div>
                 </aside>
             </div>
@@ -133,10 +144,10 @@ export function PluginDetailsModal({ plugin, management, restoreFocus, onClose }
                     <div className="plugin-details-overview">
                         <dl className="plugin-details-metadata">
                             <div><dt>版本</dt><dd>{plugin.manifest.version}</dd></div>
-                            {plugin.manifest.author ? <div><dt>作者</dt><dd>{plugin.manifest.author}</dd></div> : null}
+                            <div><dt>作者</dt><dd>{cleanBrandCopy(plugin.manifest.author) || "未提供"}</dd></div>
                             <div><dt>来源</dt><dd>{PLUGIN_ORIGIN_LABELS[pluginOrigin(plugin)]}</dd></div>
                         </dl>
-                        {plugin.manifest.description ? <p>{plugin.manifest.description}</p> : null}
+                        <p>{cleanBrandCopy(plugin.manifest.description) || "暂无简介"}</p>
                     </div>
                     <div className="plugin-details-sections">
                     <details>

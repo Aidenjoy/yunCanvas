@@ -1,9 +1,11 @@
 package diagnostics
 
 import (
+	"strings"
 	"time"
 
 	"infinite-canvas/backend/internal/model"
+	"infinite-canvas/backend/internal/yundashi"
 )
 
 type Store interface {
@@ -30,16 +32,58 @@ type staticBrand struct {
 }
 
 func (b staticBrand) NameAndSlug() (string, string) {
-	if b.name == "" {
-		return defaultBrandName, defaultBrandSlug
+	name := strings.TrimSpace(b.name)
+	if name == "" {
+		name = defaultBrandName()
 	}
-	if b.slug == "" {
-		return b.name, defaultBrandSlug
+	slug := strings.TrimSpace(b.slug)
+	if slug == "" {
+		slug = defaultBrandSlug()
 	}
-	return b.name, b.slug
+	return name, slug
 }
 
+// 上游默认品牌只作为未加载 yuncanvas-runtime.json 时的回退值。
 const (
-	defaultBrandName = "BeefTV"
-	defaultBrandSlug = "beeftv"
+	upstreamDefaultBrandName = "BeefTV"
+	upstreamDefaultBrandSlug = "beeftv"
 )
+
+// defaultBrandName / defaultBrandSlug 优先读取当前品牌契约；
+// 未激活契约时退回上游默认值，保证上游单测与无契约运行行为不变。
+func defaultBrandName() string {
+	if name := yundashi.ProductName(); name != "" {
+		return name
+	}
+	return upstreamDefaultBrandName
+}
+
+func defaultBrandSlug() string {
+	if slug := yundashi.AppSlug(); slug != "" {
+		return slug
+	}
+	return upstreamDefaultBrandSlug
+}
+
+// resolveBrand 计算对外使用的品牌名与 slug。
+// 注入的 Brand 缺失或仍返回上游默认值（例如外观设置未配置）时，优先采用品牌契约。
+func resolveBrand(brand Brand) (string, string) {
+	name, slug := "", ""
+	if brand != nil {
+		name, slug = brand.NameAndSlug()
+	}
+	name, slug = strings.TrimSpace(name), strings.TrimSpace(slug)
+	if contractName := yundashi.ProductName(); contractName != "" && (name == "" || name == upstreamDefaultBrandName) {
+		name = contractName
+	}
+	if contractSlug := yundashi.AppSlug(); contractSlug != "" && (slug == "" || slug == upstreamDefaultBrandSlug) {
+		slug = contractSlug
+	}
+	if name == "" {
+		name = defaultBrandName()
+	}
+	if slug == "" {
+		slug = defaultBrandSlug()
+	}
+	return name, slug
+}

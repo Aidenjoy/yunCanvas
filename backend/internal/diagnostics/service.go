@@ -51,7 +51,7 @@ func New(deps Dependencies) *Service {
 	}
 	brand := deps.Brand
 	if brand == nil {
-		brand = staticBrand{name: defaultBrandName, slug: defaultBrandSlug}
+		brand = staticBrand{}
 	}
 	return &Service{traceSource: deps.TraceSource, assistantEvidence: deps.AssistantEvidence, dataDir: deps.DataDir, store: deps.Store, brand: brand, config: deps.Config, now: now, newID: newID, updateLogDir: deps.UpdateLogDir}
 }
@@ -94,13 +94,7 @@ func (s *Service) Export(userID string, req ExportRequest) (*Bundle, error) {
 		RedactionVersion: RedactionVersion, Truncated: collection.Truncated,
 		Collectors: collection.Collectors, Counts: collection.counts(),
 	}
-	brandName, brandSlug := s.brand.NameAndSlug()
-	if strings.TrimSpace(brandName) == "" {
-		brandName = defaultBrandName
-	}
-	if strings.TrimSpace(brandSlug) == "" {
-		brandSlug = defaultBrandSlug
-	}
+	brandName, brandSlug := resolveBrand(s.brand)
 	data, err := buildBoundedZIP(brandName, bundleID, manifest, collection, maxBundleBytes)
 	if err != nil {
 		return nil, err

@@ -29,7 +29,7 @@ func sanitizeTask(task model.Task) taskRecord {
 		FailureDiagnostics: generation.SanitizeTaskDiagnostics(task.FailureDiagnostics),
 		ID:                 task.ID, TraceID: sanitizeIdentifier(task.TraceID), RequestID: sanitizeIdentifier(task.RequestID), ProjectID: sanitizeIdentifier(task.ProjectID),
 		Type: redactText(task.Type, 80), Status: redactText(string(task.Status), 32), Stage: redactText(task.Stage, 160), Progress: boundedInt(task.Progress, 0, 100),
-		Operation: redactText(task.Operation, 120), Provider: redactText(task.Provider, 120), Model: redactText(task.Model, 160), LogicalModelID: sanitizeIdentifier(task.LogicalModelID),
+		Operation: redactText(task.Operation, 120), Provider: redactText(task.Provider, 120), Model: redactText(generation.StripManagedModelPrefix(task.Model), 160), LogicalModelID: sanitizeIdentifier(generation.StripManagedModelPrefix(task.LogicalModelID)),
 		ProviderRequestID: sanitizeIdentifier(task.ProviderRequestID), Error: redactText(task.Error, maxEventText), Attempts: boundedInt(task.Attempts, 0, 100),
 		StartedAt: task.StartedAt, CompletedAt: task.CompletedAt, CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt,
 	}
@@ -51,7 +51,7 @@ func sanitizeAPICall(log model.ApiCallLog) apiCallRecord {
 	return apiCallRecord{
 		ID: log.ID, TraceID: sanitizeIdentifier(log.TraceID), RequestID: sanitizeIdentifier(log.RequestID), ChannelID: sanitizeIdentifier(log.ChannelID), TaskID: sanitizeIdentifier(log.TaskID),
 		Source: redactText(log.Source, 80), Capability: redactText(log.Capability, 48), Operation: redactText(log.Operation, 120), RequestKind: redactText(log.RequestKind, 48), APIFormat: redactText(log.APIFormat, 48),
-		Method: redactText(log.Method, 16), Path: sanitizePath(log.Path), Model: redactText(log.Model, 160), Status: redactText(string(log.Status), 32), StatusCode: boundedInt(log.StatusCode, 0, 599),
+		Method: redactText(log.Method, 16), Path: sanitizePath(log.Path), Model: redactText(generation.StripManagedModelPrefix(log.Model), 160), Status: redactText(string(log.Status), 32), StatusCode: boundedInt(log.StatusCode, 0, 599),
 		DurationMs: boundedInt64(log.DurationMs, 0, 86_400_000), PollCount: boundedInt(log.PollCount, 0, 10000), ProviderStatus: redactText(log.ProviderStatus, 80),
 		ProviderRequestID: sanitizeIdentifier(log.ProviderRequestID), ErrorCode: redactText(log.ErrorCode, 120), Error: redactText(log.Error, maxEventText), StartedAt: log.StartedAt, CreatedAt: log.CreatedAt,
 	}

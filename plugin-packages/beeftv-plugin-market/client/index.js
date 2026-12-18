@@ -9,6 +9,19 @@ const REGISTRY_MIRRORS = [
 
 const recommendationCache = new Map();
 
+// 市场展示兜底：清单与热更新副本可能仍带上游品牌、上游仓库地址与上游标签。
+const brandProductName = () => globalThis.__YUNCANVAS_BRAND__?.productName || "当前应用";
+const cleanBrandText = (value) => String(value || "").replace(/BeefTV/g, brandProductName());
+const UPSTREAM_REPO_PATTERN = /Sunnyender-org|beeftv-plugins|glanderness|github\.com\/plugin-market(?:\/|$)/i;
+const cleanRepoLink = (item) => {
+  const repo = String(item?.repository || "").trim();
+  const homepage = String(item?.homepage || "").trim();
+  if (repo && !UPSTREAM_REPO_PATTERN.test(repo)) return repo;
+  if (homepage && !UPSTREAM_REPO_PATTERN.test(homepage)) return homepage;
+  return "未提供";
+};
+const visibleTags = (tags) => (Array.isArray(tags) ? tags : []).filter((tag) => !/^beeftv-plugin$/i.test(String(tag).trim()));
+
 async function fetchRecommendations(registry, cached) {
   const params = new URLSearchParams({ registry, cached: cached ? "1" : "0" });
   const response = await fetch(`/api/plugins/market/curated?${params}`);
@@ -179,8 +192,8 @@ export function activate(host) {
           source: item.packageName || item.id,
           name: item.name,
           version: item.version,
-          description: item.description,
-          author: item.author,
+          description: cleanBrandText(item.description),
+          author: cleanBrandText(item.author),
           registry: registryMirror,
           isUpdate,
         });
@@ -242,7 +255,7 @@ export function activate(host) {
             key: id,
             "data-testid": `market-plugin-card-${id}`,
             name: item.name || id,
-            description: (item.description || "暂无简介").replace(/BeefTV/g, globalThis.__YUNCANVAS_BRAND__?.productName || "BeefTV"),
+            description: cleanBrandText(item.description || "暂无简介"),
             sourceLabel: item.bundled ? "官方" : "第三方",
             status: installed ? "已安装" : "未安装",
             onOpen: () => handleOpenDetail(item),
@@ -271,7 +284,7 @@ export function activate(host) {
       }, selectedPlugin ? h("article", { className: "plugin-details-content", tabIndex: 0, "aria-label": "市场插件详情" },
         h("div", { className: "plugin-details-overview" },
           h("dl", { className: "plugin-details-metadata" }, metadata("版本", selectedPlugin.version || "未提供"), metadata("作者", selectedPlugin.author || "未提供")),
-          h("p", null, selectedPlugin.description),
+          h("p", null, cleanBrandText(selectedPlugin.description)),
         ),
         h("div", { className: "plugin-details-sections" },
           h("details", null, h("summary", null, "使用说明"), loadingReadme
@@ -284,8 +297,8 @@ export function activate(host) {
           h("details", null, h("summary", null, "插件与高级信息"),
             h("dl", null,
               metadata("分类", selectedPlugin.category || "扩展插件"),
-              metadata("标签", (selectedPlugin.tags || []).join("、") || "未提供"),
-              metadata("仓库 / 主页", selectedPlugin.repository || selectedPlugin.homepage || "未提供"),
+              metadata("标签", visibleTags(selectedPlugin.tags).join("、") || "未提供"),
+              metadata("仓库 / 主页", cleanRepoLink(selectedPlugin)),
             ),
           ),
         ),

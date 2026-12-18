@@ -45,6 +45,7 @@ export const defaultFeatureAvailability: FeatureAvailability = {
 
 export type DesktopBrand = {
     productName: string;
+    slug?: string;
     utokenOnly: boolean;
     hideUpstreamLinks: boolean;
     managedOrigin?: string;

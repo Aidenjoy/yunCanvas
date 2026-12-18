@@ -327,7 +327,7 @@ export function formatGenerationDiagnostics(explanation: GenerationFailureExplan
     const evidence = context.failureDiagnostics;
     const taskId = sanitizeDebugId(context.taskId) || sanitizeDebugId(explanation.taskId);
     const requestId = sanitizeDebugId(evidence?.requestId) || sanitizeDebugId(explanation.requestId);
-    const model = sanitizeProviderCode(evidence?.input?.model || context.model || "");
+    const model = sanitizeProviderCode(stripManagedModelPrefix(evidence?.input?.model || context.model || ""));
     const createdAt = context.createdAt && /^\d{4}-\d{2}-\d{2}[T ][\d:.+Z-]{5,35}$/.test(context.createdAt) ? context.createdAt : "";
     const lines = [
         "排查信息版本：3",
@@ -362,7 +362,7 @@ function formatExecutionEvidence(evidence?: GenerationFailureDiagnostics): strin
     const number = (n: number | undefined) => Number.isSafeInteger(n) && n! >= 0 ? String(n) : "未知";
     const input = evidence?.input;
     if (input) {
-        lines.push(`任务配置（协议可能转换或省略）：协议=${diagnosticToken(input.protocol)}，模型=${diagnosticToken(input.model)}，尺寸=${diagnosticToken(input.size)}，质量=${diagnosticToken(input.quality)}，数量=${diagnosticToken(input.count)}`);
+        lines.push(`任务配置（协议可能转换或省略）：协议=${diagnosticToken(input.protocol)}，模型=${diagnosticToken(stripManagedModelPrefix(input.model))}，尺寸=${diagnosticToken(input.size)}，质量=${diagnosticToken(input.quality)}，数量=${diagnosticToken(input.count)}`);
         lines.push(`输入统计：提示词 ${number(input.promptChars)} 字；图片/视频/音频 ${number(input.imageCount)}/${number(input.videoCount)}/${number(input.audioCount)}`);
         if (input.imageLimitsRecorded) lines.push(`本地参考图限制：最多 ${number(input.maxImages)} 张，单图字节上限=${number(input.maxImageBytes)}（字节上限为 0 表示未设置大小限制）`);
         input.images?.slice(0, 16).forEach((media, i) => lines.push(`参考图 ${i + 1}：${number(media.width)}×${number(media.height)}，${number(media.bytes)} 字节`));
@@ -381,6 +381,10 @@ function formatExecutionEvidence(evidence?: GenerationFailureDiagnostics): strin
     });
     if (evidence?.omittedRequests) lines.push(`中间请求省略：${number(evidence.omittedRequests)}`);
     return lines;
+}
+
+function stripManagedModelPrefix(value?: string): string {
+    return (value || "").trim().replace(/^beeftv::/, "");
 }
 
 function diagnosticToken(value?: string): string {

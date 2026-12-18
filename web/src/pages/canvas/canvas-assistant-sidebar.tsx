@@ -247,7 +247,7 @@ export function CanvasAssistantSidebar(props: Props) {
     const ActivePluginPanelComp = activePluginPanel?.payload.component;
 
     const sessionsDisabled = assistant.streaming || assistant.sessionBusy || assistant.compacting;
-    const agentTitle = `${useUserStore((state) => state.brand?.productName || "BeefTV")} Agent`;
+    const agentTitle = `${useUserStore((state) => state.brand?.productName || "当前应用")} Agent`;
 
     const content = (
         <div className="canvas-assistant-panel" data-canvas-no-zoom>

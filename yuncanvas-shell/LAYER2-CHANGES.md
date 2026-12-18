@@ -98,6 +98,26 @@
 | `web/src/components/canvas/canvas-folder-card.tsx` | `saveTitle` 调用 `patchCanvasDocument` 立即持久化 `/projects` 行内重命名到后端 | 修复 `/projects` 画布卡片行内改名刷新/重启后丢失 |
 | `web/src/components/layout/beeftv-connection-provider.tsx` | 首次挂载检测到已连接时触发一次 `getBeefTVConnection({ refresh: true })` | 修复启动后 `/api/beeftv/connection` 一直返回过期 `balanceCny` 缓存 |
 | `web/test/settings-assistant-model-row.test.tsx` | 更新默认模型行断言，确认「默认音频模型」行不再渲染 | 仅测试文件，不影响运行时 |
+| `plugin-packages/beeftv-plugin-market/client/index.js` | 市场卡片/详情/安装确认的作者、描述、仓库链接与标签做品牌与上游兜底（读取 `__YUNCANVAS_BRAND__`，过滤 `beeftv-plugin` 标签与上游仓库地址） | 无品牌契约时回退「当前应用」「未提供」，正常数据行为不变 |
+| `web/src/pages/plugins/plugin-documentation-modals.tsx` | 上传提示移除可见 `.beeftv-plugin` 字样（保留 `accept`），风险提示读品牌名；插件详情作者/描述补兜底并清洗上游品牌 | 无品牌契约时回退「当前应用」「未提供」「暂无简介」 |
+| `web/src/pages/plugins/plugin-install-confirm-modal.tsx` | 包名占位符改为中性示例 `my-plugin-package` | 仅占位符文案 |
+| `web/src/pages/settings/reference-storage-pane.tsx` | 存储桶占位符改为中性示例 `my-media-bucket` | 仅占位符文案 |
+| `web/src/services/api/network-proxy.ts` | 代理提示域名示例改为当前服务域名/模型地址（保留品牌名由 overlay 改写） | 仅提示文案 |
+| `web/src/pages/agents/index.tsx` | MCP 标题与安装不完整提示的品牌兜底由 `"BeefTV"` 改为「当前应用」 | 仅无品牌契约时的兜底文案 |
+| `web/src/components/layout/workspace-sidebar-nav.tsx` | 侧栏「MCP」入口品牌兜底改为「当前应用」 | 仅无品牌契约时的兜底文案 |
+| `web/src/pages/canvas/canvas-assistant-sidebar.tsx` | 助手标题品牌兜底改为「当前应用」 | 仅无品牌契约时的兜底文案 |
+| `web/src/stores/use-appearance-store.ts` | `brandStudioLabel` 移除硬编码 `"BEEF CREATIVE STUDIO"`，统一由 `brandSlug` 大写生成 | 默认外观标签变为 slug 大写（`BEEFTV`），无品牌泄漏 |
+| `web/src/stores/use-user-store.ts` | `DesktopBrand` 类型补充可选 `slug?: string` | 仅类型字段，运行时无行为变化 |
+| `web/src/services/desktop-media-save.ts` | 新增 `fallbackDiagnosticFileName()`，诊断包默认文件名按 `__YUNCANVAS_BRAND__.slug` 生成，无契约回退 `diagnostics.zip` | 不再硬编码 `beeftv-diagnostics.zip` |
+| `web/src/services/diagnostics/diagnostics-api.ts` | 响应缺少 `content-disposition` 时使用 `fallbackDiagnosticFileName()` | 同上 |
+| `web/src/lib/generation-error.ts` | 排查信息与执行证据输出 `model` 时剥离 `^beeftv::` 托管前缀 | 仅影响展示字段，不改原始证据 |
+| `backend/internal/generation/diagnostics.go` | 新增 `StripManagedModelPrefix`，`SanitizeTaskDiagnostics` 的 `model` 剥离 `^beeftv::` | 同上 |
+| `backend/internal/diagnostics/ports.go` | 默认品牌改读 `yundashi.ProductName()`/`AppSlug()`，新增 `resolveBrand` 对上游默认值兜底覆盖 | 无契约时保持 `BeefTV/beeftv`，有契约时使用品牌值 |
+| `backend/internal/diagnostics/service.go` | 默认 brand 改用 `staticBrand{}`，导出时经 `resolveBrand` 解析 | 同上 |
+| `backend/internal/diagnostics/startup_bundle.go` | 启动诊断包默认 brand 改用 `staticBrand{}`，导出时经 `resolveBrand` 解析 | 同上 |
+| `backend/internal/diagnostics/redaction.go` | `sanitizeTask`/`sanitizeAPICall` 输出的模型字段剥离 `^beeftv::` | 仅展示字段脱敏 |
+| `backend/cmd/desktop/startup_diagnostics.go` | 新增 `diagnosticStem()` 按 `yundashi.AppSlug()` 生成诊断包前缀，无契约回退 `beeftv` | 不再硬编码 `beeftv-diagnostics` |
+| `backend/cmd/desktop/boot_state.go` | 启动诊断目录/文件名改用 `diagnosticStem()` | 同上 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

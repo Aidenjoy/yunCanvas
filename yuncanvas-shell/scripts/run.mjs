@@ -55,6 +55,11 @@ function verifyDistBranding(runtime) {
     'BeefTV 官网',
     '请先连接 BeefTV',
     'BeefTV 图片任务',
+    'beeftv-plugin-example',
+    'beeftv-media',
+    'BEEF CREATIVE',
+    'Sunnyender-org/beeftv-plugins',
+    'beeftv.cn / beeftv.app',
   ]
   const hits = []
   // 静态资源回归：这两张上游二维码图已无引用，但会被 vite 的 publicDir 原样拷进 dist，
