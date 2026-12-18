@@ -185,6 +185,9 @@ func StartBridge(dataDir string) (*Bridge, error) {
 	b.server = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	SetLoopbackOrigin(origin)
 	go func() {
@@ -198,21 +201,27 @@ func (b *Bridge) Origin() string {
 }
 
 func (b *Bridge) tokenHTTPClient() *http.Client {
-	if b.tokenClient != nil {
-		return b.tokenClient
+	b.mu.RLock()
+	tokenClient, httpClient := b.tokenClient, b.httpClient
+	b.mu.RUnlock()
+	if tokenClient != nil {
+		return tokenClient
 	}
-	if b.httpClient != nil {
-		return b.httpClient
+	if httpClient != nil {
+		return httpClient
 	}
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
 func (b *Bridge) mediaHTTPClient() *http.Client {
-	if b.mediaClient != nil {
-		return b.mediaClient
+	b.mu.RLock()
+	mediaClient, tokenClient := b.mediaClient, b.tokenClient
+	b.mu.RUnlock()
+	if mediaClient != nil {
+		return mediaClient
 	}
-	if b.tokenClient != nil && b.tokenClient.Timeout >= mediaUpstreamTimeout {
-		return b.tokenClient
+	if tokenClient != nil && tokenClient.Timeout >= mediaUpstreamTimeout {
+		return tokenClient
 	}
 	return &http.Client{Timeout: mediaUpstreamTimeout}
 }
@@ -220,22 +229,28 @@ func (b *Bridge) mediaHTTPClient() *http.Client {
 // uploadHTTPClient 给大文件上传用：带 CookieJar（UserAuth 需要）但超时远长于
 // 普通会话请求，避免几十 MB 参考图在 30s 被掐断。
 func (b *Bridge) uploadHTTPClient() *http.Client {
-	if b.uploadClient != nil {
-		return b.uploadClient
+	b.mu.RLock()
+	uploadClient, httpClient, jar := b.uploadClient, b.httpClient, b.jar
+	b.mu.RUnlock()
+	if uploadClient != nil {
+		return uploadClient
 	}
-	if b.httpClient != nil && b.httpClient.Timeout >= mediaUploadTimeout {
-		return b.httpClient
+	if httpClient != nil && httpClient.Timeout >= mediaUploadTimeout {
+		return httpClient
 	}
 	client := &http.Client{Timeout: mediaUploadTimeout}
-	if b.jar != nil {
-		client.Jar = b.jar
+	if jar != nil {
+		client.Jar = jar
 	}
 	return client
 }
 
 func (b *Bridge) sessionHTTPClient() *http.Client {
-	if b.httpClient != nil {
-		return b.httpClient
+	b.mu.RLock()
+	httpClient := b.httpClient
+	b.mu.RUnlock()
+	if httpClient != nil {
+		return httpClient
 	}
 	return b.tokenHTTPClient()
 }
@@ -365,16 +380,24 @@ func (b *Bridge) saveSession(sess *persistedSession) error {
 	return os.WriteFile(b.sessionFilePath(), raw, 0o600)
 }
 
+// resetCookieJarLocked 用全新的 CookieJar 整体替换会话相关 client，而不是并发修改
+// 正在被请求使用的 http.Client.Jar 字段。调用方必须持有 b.mu 写锁。
 func (b *Bridge) resetCookieJarLocked() {
-	if jar, err := cookiejar.New(nil); err == nil {
-		b.jar = jar
-		if b.httpClient != nil {
-			b.httpClient.Jar = jar
-		}
-		if b.uploadClient != nil {
-			b.uploadClient.Jar = jar
-		}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return
 	}
+	sessionTimeout := 30 * time.Second
+	if b.httpClient != nil && b.httpClient.Timeout > 0 {
+		sessionTimeout = b.httpClient.Timeout
+	}
+	uploadTimeout := mediaUploadTimeout
+	if b.uploadClient != nil && b.uploadClient.Timeout > 0 {
+		uploadTimeout = b.uploadClient.Timeout
+	}
+	b.jar = jar
+	b.httpClient = &http.Client{Jar: jar, Timeout: sessionTimeout}
+	b.uploadClient = &http.Client{Jar: jar, Timeout: uploadTimeout}
 }
 
 func (b *Bridge) clearSession() {
@@ -431,11 +454,18 @@ func (g *sfGroup) Do(key string, fn func() (any, error)) (any, error) {
 	g.m[key] = c
 	g.mu.Unlock()
 
-	c.val, c.err = fn()
-	c.wg.Done()
-
-	g.mu.Lock()
-	delete(g.m, key)
-	g.mu.Unlock()
+	// fn panic 时也必须唤醒等待者并清理 map，否则同 key 的后续调用会永久阻塞。
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				c.err = fmt.Errorf("singleflight panic: %v", r)
+			}
+			c.wg.Done()
+			g.mu.Lock()
+			delete(g.m, key)
+			g.mu.Unlock()
+		}()
+		c.val, c.err = fn()
+	}()
 	return c.val, c.err
 }

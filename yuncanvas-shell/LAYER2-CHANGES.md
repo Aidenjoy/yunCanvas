@@ -50,7 +50,10 @@
 | `plugin-packages/beeftv-plugin-market/client/index.js` | 市场卡片描述中的 `BeefTV` 动态读 `__YUNCANVAS_BRAND__.productName` | 无契约时回退 `"BeefTV"` |
 | `backend/internal/handler/appearance.go` | `/api/public/appearance` 品牌契约激活时替换产品名与 Logo | 未激活时返回原版外观配置 |
 | `backend/internal/handler/plugin.go` | `/api/plugins` 在 `yundashi.IsUtokenOnly()` 下过滤第三方渠道 protocol 插件 | 未激活时返回完整插件列表 |
-| `backend/internal/beeftv/topup.go` | `TopUpCheckoutResult` 透传 `checkoutUrl` 字段供前端兜底跳转 | 字段为空时保持原行为 |
+| `backend/internal/beeftv/topup.go` | `TopUpCheckoutResult` 透传 `checkoutUrl` 字段供前端兜底跳转；余额刷新失败/响应缺失可信余额时保留本地缓存余额且不覆盖落盘（`normalizeRemoteBalance` / `RefreshBalance`） | 字段为空时保持原行为；上游携带合法余额时按原逻辑归一化 |
+| `backend/internal/beeftv/topup_test.go` | 覆盖 `normalizeRemoteBalance` 回退语义与刷新失败保留缓存余额（不覆盖内存与落盘） | 仅新增测试，不改产品行为 |
+| `web/src/services/api/request.ts` | 按路径分级超时：`POST /tasks` 30s、`/yundashi/director/*` 与 `/ops/generation.estimate` 120s，其余沿用原默认超时 | 未匹配路径仍走 `apiClient` 原 4s 默认超时 |
+| `web/src/lib/canvas/canvas-batch-download.ts` | 对象 URL 回收延迟从 1s 提高到 60s，避免批量下载被浏览器取消 | 仅调整回收延迟常量，下载逻辑不变 |
 | `backend/internal/beeftv/media.go` | `MediaTaskMissingError.Error()` 在契约激活时使用 `yundashi.ProductName()` 替代硬编码品牌名 | 未激活时回退 `"BeefTV 查不到这个编号的提交记录"` |
 | `web/src/services/api/beeftv-connection.ts` | `BeefTVTopUpCheckoutResult` 增加可选 `checkoutUrl` 类型 | 可选字段，向后兼容 |
 | `web/src/lib/assistant-model.ts` | 助手默认模型与品牌兼容适配 | 无契约时保持原版模型选择 |

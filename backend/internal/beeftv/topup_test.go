@@ -368,6 +368,100 @@ func TestReconcileBalanceNotOverwrittenByStaleRefresh(t *testing.T) {
 	}
 }
 
+func TestNormalizeRemoteBalancePreservesCachedFallback(t *testing.T) {
+	zero := int64(0)
+	positive := int64(5000000)
+	cases := []struct {
+		name          string
+		rawCNY        string
+		quota         *int64
+		fallbackState string
+		fallbackCNY   string
+		wantState     string
+		wantCNY       string
+	}{
+		{"empty response keeps cached", "", nil, BalanceAvailable, "28.50", BalanceAvailable, "28.50"},
+		{"zero quota without amount keeps cached", "", &zero, BalanceAvailable, "28.50", BalanceAvailable, "28.50"},
+		{"explicit zero amount is zero", "0.00", &zero, BalanceAvailable, "28.50", BalanceZero, "0.00"},
+		{"valid amount without quota", "12.30", nil, BalanceAvailable, "28.50", BalanceAvailable, "12.30"},
+		{"positive quota without amount keeps cached amount", "", &positive, BalanceAvailable, "28.50", BalanceAvailable, "28.50"},
+		{"no cache and empty response stays unknown", "", nil, "", "", BalanceUnknown, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotState, gotCNY := normalizeRemoteBalance(tc.rawCNY, tc.quota, tc.fallbackState, tc.fallbackCNY)
+			if gotState != tc.wantState || gotCNY != tc.wantCNY {
+				t.Fatalf("normalizeRemoteBalance(%q, %v, %q, %q) = (%q, %q), want (%q, %q)", tc.rawCNY, tc.quota, tc.fallbackState, tc.fallbackCNY, gotState, gotCNY, tc.wantState, tc.wantCNY)
+			}
+		})
+	}
+}
+
+func TestRefreshBalanceFailurePreservesCachedBalance(t *testing.T) {
+	var mode atomic.Int32
+	svc := newConnectedTopUpTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/beeftv/connection":
+			switch mode.Load() {
+			case 0:
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"message":"上游暂不可用"}`))
+			case 1:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"market":  "enterprise",
+					"account": map[string]any{"id": 42, "display_name": "测试创作者"},
+				})
+			case 2:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"market":      "enterprise",
+					"account":     map[string]any{"id": 42, "display_name": "测试创作者"},
+					"balance_cny": "",
+					"quota":       0,
+				})
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}, nil)
+
+	quota := int64(14250000)
+	svc.applyAuthoritativeBalance("28.50", &quota)
+	if got := svc.Status().BalanceCNY; got != "28.50" {
+		t.Fatalf("setup balance = %q, want 28.50", got)
+	}
+
+	for _, tc := range []struct {
+		mode int32
+		name string
+	}{
+		{0, "upstream 502"},
+		{1, "empty 200 without balance"},
+		{2, "200 with empty amount and zero quota"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode.Store(tc.mode)
+			summary, err := svc.RefreshBalance(context.Background())
+			if err == nil {
+				t.Fatalf("expected refresh error, got summary %+v", summary)
+			}
+			if summary.Balance != BalanceAvailable || summary.BalanceCNY != "28.50" {
+				t.Fatalf("refresh failure overwrote cached balance: %+v", summary)
+			}
+			if got := svc.Status().BalanceCNY; got != "28.50" {
+				t.Fatalf("in-memory balance = %q, want 28.50", got)
+			}
+			persisted, loadErr := loadState(svc.dataDir)
+			if loadErr != nil {
+				t.Fatalf("loadState: %v", loadErr)
+			}
+			if persisted.Balance != BalanceAvailable || persisted.BalanceCNY != "28.50" {
+				t.Fatalf("persisted balance overwritten: state=%q cny=%q", persisted.Balance, persisted.BalanceCNY)
+			}
+		})
+	}
+}
+
 func TestTopUpUpstreamErrorMapping(t *testing.T) {
 	var upstreamStatus atomic.Int32
 	var upstreamBody atomic.Value

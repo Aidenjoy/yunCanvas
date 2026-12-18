@@ -16,7 +16,7 @@ import { CanvasNodeType, type CanvasNodeData, type CanvasNodeTypeId } from "@/ty
 
 const ROW_BAND_THRESHOLD_PX = 48;
 const DEFAULT_BATCH_DOWNLOAD_STAGGER_MS = 120;
-const OBJECT_URL_REVOKE_DELAY_MS = 1_000;
+const OBJECT_URL_REVOKE_DELAY_MS = 60_000;
 const EXTERNAL_FETCH_TIMEOUT_MS = 10_000;
 const EXTERNAL_FETCH_CONCURRENCY = 4;
 const BATCH_DOWNLOAD_TOAST_KEY = "canvas-batch-download";

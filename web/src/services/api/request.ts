@@ -154,6 +154,8 @@ export type HttpRequestConfig = Omit<AxiosRequestConfig, "method" | "url" | "dat
 const HEAVY_CANVAS_DOCUMENT_TIMEOUT_MS = 180_000;
 const CANVAS_DOCUMENT_READ_TIMEOUT_MS = 30_000;
 const CANVAS_PROJECT_LIST_READ_TIMEOUT_MS = 20_000;
+const TASK_CREATE_TIMEOUT_MS = 30_000;
+const DIRECTOR_OR_ESTIMATE_TIMEOUT_MS = 120_000;
 
 function isHeavyCanvasDocumentWrite(method: string, url: string) {
     if (method === "get" || method === "delete") return false;
@@ -175,6 +177,17 @@ function isCanvasProjectListRead(method: string, url: string) {
     return method === "get" && /^\/canvas-projects\/?(?:[?#]|$)/.test(url);
 }
 
+function isTaskCreate(method: string, url: string) {
+    // Task creation writes SQLite and may queue behind concurrent autosaves; the 4s default
+    // makes the UI report failure and invites retries that create duplicate billable tasks.
+    return method === "post" && /^\/tasks(?:[?#]|$)/.test(url);
+}
+
+function isDirectorOrGenerationEstimate(url: string) {
+    // Cloud director LLM chains and generation cost estimates are long-running operations.
+    return /^\/yundashi\/director(?:\/|[?#]|$)/.test(url) || /^\/ops\/generation\.estimate(?:[?#]|$)/.test(url);
+}
+
 function send<T>(method: string, url: string, data?: unknown, config?: HttpRequestConfig) {
     const defaultTimeout = isHeavyCanvasDocumentWrite(method, url)
         ? HEAVY_CANVAS_DOCUMENT_TIMEOUT_MS
@@ -182,7 +195,11 @@ function send<T>(method: string, url: string, data?: unknown, config?: HttpReque
           ? CANVAS_DOCUMENT_READ_TIMEOUT_MS
           : isCanvasProjectListRead(method, url)
             ? CANVAS_PROJECT_LIST_READ_TIMEOUT_MS
-            : undefined;
+            : isDirectorOrGenerationEstimate(url)
+              ? DIRECTOR_OR_ESTIMATE_TIMEOUT_MS
+              : isTaskCreate(method, url)
+                ? TASK_CREATE_TIMEOUT_MS
+                : undefined;
     const timeout = config?.timeout ?? defaultTimeout;
     return request<T>(apiClient.request<BackendEnvelope<T>>({ method, url, data, ...(timeout !== undefined ? { timeout } : {}), ...config }));
 }

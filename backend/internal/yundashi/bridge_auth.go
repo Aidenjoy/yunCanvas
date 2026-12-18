@@ -13,9 +13,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
-const utokenDesktopClientID = "yun-token-desktop"
+const (
+	utokenDesktopClientID = "yun-token-desktop"
+	pendingAuthTTL        = 10 * time.Minute
+	maxPendingAuthCount   = 128
+)
 
 type pendingAuth struct {
 	DeviceCode   string
@@ -27,18 +32,57 @@ type pendingAuth struct {
 	BalanceCNY   string
 	Quota        int64
 	QuotaPerUnit int64
+	CreatedAt    time.Time
+}
+
+// pendingAuthExpired 判断待授权记录是否已超时；CreatedAt 为零值（历史调用方直接构造）视为未过期。
+func pendingAuthExpired(p *pendingAuth, now time.Time) bool {
+	if p == nil {
+		return true
+	}
+	return !p.CreatedAt.IsZero() && now.Sub(p.CreatedAt) > pendingAuthTTL
+}
+
+// prunePendingLocked 清理过期待授权记录，并在达到上限时淘汰最旧条目。调用方必须持有 b.mu。
+func (b *Bridge) prunePendingLocked(now time.Time) {
+	if b.pending == nil {
+		b.pending = make(map[string]*pendingAuth)
+		return
+	}
+	for code, p := range b.pending {
+		if pendingAuthExpired(p, now) {
+			delete(b.pending, code)
+		}
+	}
+	for len(b.pending) >= maxPendingAuthCount {
+		oldestCode := ""
+		var oldest time.Time
+		for code, p := range b.pending {
+			if oldestCode == "" || p.CreatedAt.Before(oldest) {
+				oldestCode = code
+				oldest = p.CreatedAt
+			}
+		}
+		if oldestCode == "" {
+			break
+		}
+		delete(b.pending, oldestCode)
+	}
 }
 
 func (b *Bridge) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	state := randomHex(16) // 32 chars
 	deviceCode := randomHex(24)
 	userCode := strings.ToUpper(randomHex(4))
+	now := time.Now()
 
 	b.mu.Lock()
+	b.prunePendingLocked(now)
 	b.pending[deviceCode] = &pendingAuth{
 		DeviceCode: deviceCode,
 		UserCode:   userCode,
 		State:      state,
+		CreatedAt:  now,
 	}
 	b.mu.Unlock()
 
@@ -58,9 +102,14 @@ func (b *Bridge) handleDesktopAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing state", http.StatusBadRequest)
 		return
 	}
+	now := time.Now()
 	b.mu.Lock()
 	var target *pendingAuth
-	for _, p := range b.pending {
+	for code, p := range b.pending {
+		if pendingAuthExpired(p, now) {
+			delete(b.pending, code)
+			continue
+		}
 		if p.State == state {
 			target = p
 			break
@@ -97,10 +146,11 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	now := time.Now()
 	b.mu.RLock()
 	var target *pendingAuth
 	for _, p := range b.pending {
-		if p.State == state {
+		if p.State == state && !pendingAuthExpired(p, now) {
 			target = p
 			break
 		}
@@ -207,12 +257,14 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	// Populate CookieJar immediately
 	_ = b.refreshSessionCookie(r.Context())
 
-	balCNY, quota := b.fetchBalance(r.Context())
+	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
 
 	b.mu.Lock()
 	target.Authorized = true
-	target.BalanceCNY = balCNY
-	target.Quota = quota
+	if balanceOK {
+		target.BalanceCNY = balCNY
+		target.Quota = quota
+	}
 	target.QuotaPerUnit = 500000
 	b.mu.Unlock()
 
@@ -227,10 +279,14 @@ func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	b.mu.RLock()
+	b.mu.Lock()
 	p := b.pending[req.DeviceCode]
+	if pendingAuthExpired(p, time.Now()) {
+		delete(b.pending, req.DeviceCode)
+		p = nil
+	}
 	sess := b.session
-	b.mu.RUnlock()
+	b.mu.Unlock()
 
 	if p == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "expired_token", "error_description": "device code not found"})
@@ -245,7 +301,7 @@ func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	if displayName == "" {
 		displayName = sess.Username
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"api_key":  sess.BridgeAPIKey,
 		"base_url": b.origin + "/v1",
 		"market":   "enterprise",
@@ -258,10 +314,13 @@ func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 			"display_name": displayName,
 			"email":        "",
 		},
-		"balance_cny":    p.BalanceCNY,
-		"quota":          p.Quota,
 		"quota_per_unit": p.QuotaPerUnit,
-	})
+	}
+	if p.BalanceCNY != "" {
+		payload["balance_cny"] = p.BalanceCNY
+		payload["quota"] = p.Quota
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (b *Bridge) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
@@ -343,6 +402,7 @@ func (b *Bridge) doUserAuthRequestWithOptions(
 ) (*http.Response, error) {
 	b.mu.RLock()
 	sess := b.session
+	jar := b.jar
 	b.mu.RUnlock()
 	if sess == nil {
 		return nil, errors.New("not authenticated")
@@ -352,7 +412,7 @@ func (b *Bridge) doUserAuthRequestWithOptions(
 	}
 
 	u, _ := url.Parse(b.utokenURL(path))
-	if len(b.jar.Cookies(u)) == 0 {
+	if jar == nil || len(jar.Cookies(u)) == 0 {
 		if err := b.refreshSessionCookie(ctx); err != nil {
 			return nil, err
 		}

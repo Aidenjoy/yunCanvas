@@ -96,26 +96,31 @@ func (s *Service) QuotaPerYuan() int64 {
 	return s.state.QuotaPerUnit
 }
 
-func normalizeRemoteBalance(rawCNY string, quota *int64, fallbackBalance, fallbackCNY string) (string, string) {
-	trimmed := strings.TrimSpace(rawCNY)
-	validCNY := validCNYBalancePattern.MatchString(trimmed)
-	if quota != nil {
-		if *quota <= 0 {
-			return BalanceZero, "0.00"
-		}
-		if validCNY {
-			return BalanceAvailable, trimmed
-		}
-		return BalanceAvailable, fallbackCNY
+// hasUsableRemoteBalance 判断上游响应是否携带了可信的余额信息。
+// 只有合法金额或正 quota 才算刷新成功；缺失/空响应不能当成 0.00。
+func hasUsableRemoteBalance(rawCNY string, quota *int64) bool {
+	if quota != nil && *quota > 0 {
+		return true
 	}
-	if validCNY {
+	return validCNYBalancePattern.MatchString(strings.TrimSpace(rawCNY))
+}
+
+// normalizeRemoteBalance 把上游余额归一化为本地状态。
+// 上游响应缺失或非法余额时保留本地缓存（fallback），绝不把刷新失败写成 0.00。
+func normalizeRemoteBalance(rawCNY string, quota *int64, fallbackBalance, fallbackCNY string) (string, string) {
+	if fallbackBalance == "" {
+		fallbackBalance = BalanceUnknown
+	}
+	trimmed := strings.TrimSpace(rawCNY)
+	if validCNYBalancePattern.MatchString(trimmed) {
 		if trimmed == "0.00" || trimmed == "0" {
 			return BalanceZero, "0.00"
 		}
 		return BalanceAvailable, trimmed
 	}
-	if fallbackBalance == "" {
-		fallbackBalance = BalanceUnknown
+	if quota != nil && *quota > 0 {
+		// 上游给了正 quota 但没给合法金额：金额沿用上一次缓存，状态视为可用。
+		return BalanceAvailable, fallbackCNY
 	}
 	return fallbackBalance, fallbackCNY
 }
@@ -186,21 +191,35 @@ func (s *Service) applyRemoteConnectionViewIfCurrent(seq uint64, view connection
 		return
 	}
 	s.balanceSeq++
+	changed := false
 	if strings.TrimSpace(view.Account.ID.String()) != "" {
 		account := view.Account
 		s.state.Account = &account
+		changed = true
 	}
 	if strings.TrimSpace(view.KeyName) != "" {
 		s.state.KeyName = strings.TrimSpace(view.KeyName)
+		changed = true
 	}
 	if strings.TrimSpace(view.Market) != "" {
 		s.state.Market = strings.TrimSpace(view.Market)
+		changed = true
 	}
 	if view.QuotaPerUnit > 0 {
 		s.state.QuotaPerUnit = view.QuotaPerUnit
+		changed = true
 	}
-	s.state.Balance, s.state.BalanceCNY = normalizeRemoteBalance(view.BalanceCNY, view.Quota, s.state.Balance, s.state.BalanceCNY)
-	_ = s.persistState(s.state)
+	if hasUsableRemoteBalance(view.BalanceCNY, view.Quota) {
+		nextBalance, nextCNY := normalizeRemoteBalance(view.BalanceCNY, view.Quota, s.state.Balance, s.state.BalanceCNY)
+		if nextBalance != s.state.Balance || nextCNY != s.state.BalanceCNY {
+			s.state.Balance = nextBalance
+			s.state.BalanceCNY = nextCNY
+			changed = true
+		}
+	}
+	if changed {
+		_ = s.persistState(s.state)
+	}
 }
 
 func mapResolveError(err error) error {
@@ -289,6 +308,10 @@ func (s *Service) RefreshBalance(ctx context.Context) (Summary, error) {
 	var view connectionView
 	if err := json.Unmarshal(raw, &view); err != nil {
 		return s.Status(), kernel.WrapAppError(http.StatusBadGateway, "账户连接信息格式无效", err)
+	}
+	if !hasUsableRemoteBalance(view.BalanceCNY, view.Quota) {
+		// 上游 200 但没带可信余额：按刷新失败处理，保留本地缓存余额且不落盘覆盖。
+		return s.Status(), kernel.NewAppError(http.StatusBadGateway, "刷新账户余额失败，请稍后重试")
 	}
 	s.applyRemoteConnectionViewIfCurrent(seq, view)
 	s.NoteRemoteCatalogETag(firstNonEmpty(view.CatalogETag, response.Header.Get(CatalogETagHeader)))

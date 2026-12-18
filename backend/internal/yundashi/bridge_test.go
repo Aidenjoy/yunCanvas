@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -302,8 +303,162 @@ func TestFetchBalanceDoesNotSendSessionCookie(t *testing.T) {
 	if err := b.refreshSessionCookie(context.Background()); err != nil {
 		t.Fatalf("refreshSessionCookie failed: %v", err)
 	}
-	balCNY, quota := b.fetchBalance(context.Background())
-	if balCNY != "9.07" || quota != 4534355 {
-		t.Fatalf("expected (9.07, 4534355), got (%q, %d)", balCNY, quota)
+	balCNY, quota, ok := b.fetchBalance(context.Background())
+	if !ok || balCNY != "9.07" || quota != 4534355 {
+		t.Fatalf("expected (9.07, 4534355, true), got (%q, %d, %v)", balCNY, quota, ok)
+	}
+}
+
+func TestFetchBalanceFailureReportsUnknown(t *testing.T) {
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{
+			name: "upstream 502",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+			},
+		},
+		{
+			name: "success false",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": "upstream error"})
+			},
+		},
+		{
+			name: "invalid json",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("not-json"))
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			b := &Bridge{
+				contract:   RuntimeContract{CanvasBaseURL: srv.URL},
+				httpClient: &http.Client{Timeout: 5 * time.Second},
+				session:    &persistedSession{DesktopToken: "desktop-tok-xyz"},
+			}
+			balCNY, quota, ok := b.fetchBalance(context.Background())
+			if ok || balCNY == "0.00" || quota != 0 {
+				t.Fatalf("expected unknown balance, got (%q, %d, %v)", balCNY, quota, ok)
+			}
+
+			// 桥层对外响应不得把刷新失败写成余额 0.00 / quota 0。
+			b.catalog = newCatalogCache(b)
+			rec := httptest.NewRecorder()
+			b.handleGetConnection(rec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("handleGetConnection status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("unmarshal connection: %v", err)
+			}
+			if _, exists := payload["balance_cny"]; exists {
+				t.Fatalf("expected balance_cny omitted on failure, got %v", payload["balance_cny"])
+			}
+			if _, exists := payload["quota"]; exists {
+				t.Fatalf("expected quota omitted on failure, got %v", payload["quota"])
+			}
+		})
+	}
+}
+
+func TestFetchBalanceNetworkErrorReportsUnknown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := srv.URL
+	srv.Close()
+	b := &Bridge{
+		contract:   RuntimeContract{CanvasBaseURL: closedURL},
+		httpClient: &http.Client{Timeout: 2 * time.Second},
+		session:    &persistedSession{DesktopToken: "desktop-tok-xyz"},
+	}
+	balCNY, quota, ok := b.fetchBalance(context.Background())
+	if ok || balCNY == "0.00" || quota != 0 {
+		t.Fatalf("expected unknown balance on network error, got (%q, %d, %v)", balCNY, quota, ok)
+	}
+}
+
+func TestSFGroupDoRecoversPanic(t *testing.T) {
+	var g sfGroup
+	started := make(chan struct{})
+	release := make(chan struct{})
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := g.Do("k", func() (any, error) {
+			close(started)
+			<-release
+			panic("boom")
+		})
+		leaderErr <- err
+	}()
+	<-started
+
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, err := g.Do("k", func() (any, error) {
+			return "unexpected", nil
+		})
+		waiterErr <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	select {
+	case err := <-leaderErr:
+		if err == nil || !strings.Contains(err.Error(), "panic") {
+			t.Fatalf("expected panic converted to error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("leader blocked after panic")
+	}
+	select {
+	case err := <-waiterErr:
+		if err == nil || !strings.Contains(err.Error(), "panic") {
+			t.Fatalf("expected waiter to observe panic error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("waiter blocked after fn panic")
+	}
+
+	g.mu.Lock()
+	remaining := len(g.m)
+	g.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected singleflight map cleaned after panic, got %d entries", remaining)
+	}
+	val, err := g.Do("k", func() (any, error) { return "ok", nil })
+	if err != nil || val != "ok" {
+		t.Fatalf("expected subsequent call to run normally, got (%v, %v)", val, err)
+	}
+}
+
+func TestPendingAuthPrunesExpiredAndCapsSize(t *testing.T) {
+	b := &Bridge{pending: make(map[string]*pendingAuth)}
+	now := time.Now()
+	b.pending["old"] = &pendingAuth{DeviceCode: "old", State: "s-old", CreatedAt: now.Add(-pendingAuthTTL - time.Minute)}
+	b.mu.Lock()
+	b.prunePendingLocked(now)
+	b.mu.Unlock()
+	if _, exists := b.pending["old"]; exists {
+		t.Fatalf("expected expired pending auth pruned")
+	}
+	for i := 0; i < maxPendingAuthCount; i++ {
+		code := "c" + strconv.Itoa(i)
+		b.pending[code] = &pendingAuth{DeviceCode: code, CreatedAt: now.Add(time.Duration(i) * time.Second)}
+	}
+	b.mu.Lock()
+	b.prunePendingLocked(now)
+	b.mu.Unlock()
+	if len(b.pending) != maxPendingAuthCount-1 {
+		t.Fatalf("expected oldest entry evicted down to %d, got %d", maxPendingAuthCount-1, len(b.pending))
+	}
+	if _, exists := b.pending["c0"]; exists {
+		t.Fatalf("expected oldest entry c0 evicted")
 	}
 }

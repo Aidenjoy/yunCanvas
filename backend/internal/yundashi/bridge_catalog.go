@@ -51,25 +51,28 @@ func newCatalogCache(b *Bridge) *catalogCache {
 	}
 }
 
-func (b *Bridge) fetchBalance(ctx context.Context) (string, int64) {
+// fetchBalance 查询上游桌面端账户余额。
+// ok=false 表示这次没有拿到可信余额（无会话、网络错误、非 200、响应无法解析或被拒绝）；
+// 调用方必须省略余额字段或保留上一次缓存值，绝不能把失败当成 0.00 覆盖。
+func (b *Bridge) fetchBalance(ctx context.Context) (string, int64, bool) {
 	b.mu.RLock()
 	sess := b.session
 	b.mu.RUnlock()
 	if sess == nil || sess.DesktopToken == "" {
-		return "0.00", 0
+		return "", 0, false
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, b.apiURL("/api/desktop-auth/balance"), nil)
 	req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
 	resp, err := b.tokenHTTPClient().Do(req)
 	if err != nil {
 		log.Printf("[yundashi] fetchBalance request failed: %v", err)
-		return "0.00", 0
+		return "", 0, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		log.Printf("[yundashi] fetchBalance returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawErr)))
-		return "0.00", 0
+		return "", 0, false
 	}
 	var body struct {
 		Success bool `json:"success"`
@@ -80,9 +83,13 @@ func (b *Bridge) fetchBalance(ctx context.Context) (string, int64) {
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		log.Printf("[yundashi] fetchBalance decode failed: %v", err)
-		return "0.00", 0
+		return "", 0, false
 	}
-	return fmt.Sprintf("%.2f", body.Data.WalletBalance), body.Data.WalletQuota
+	if !body.Success {
+		log.Printf("[yundashi] fetchBalance rejected: success=false")
+		return "", 0, false
+	}
+	return fmt.Sprintf("%.2f", body.Data.WalletBalance), body.Data.WalletQuota, true
 }
 
 func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +100,7 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}
-	balCNY, quota := b.fetchBalance(r.Context())
+	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
 	_, etag, _ := b.catalog.get(r.Context())
 	if etag != "" {
 		w.Header().Set("X-BeefTV-Catalog-ETag", etag)
@@ -102,7 +109,7 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 	if displayName == "" {
 		displayName = sess.Username
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"market": "enterprise",
 		"account": map[string]any{
 			"id":           sess.UserID,
@@ -112,11 +119,14 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 		},
 		"token_id":       sess.UserID,
 		"key_name":       productLabel(),
-		"balance_cny":    balCNY,
-		"quota":          quota,
 		"quota_per_unit": 500000,
 		"catalog_etag":   etag,
-	})
+	}
+	if balanceOK {
+		payload["balance_cny"] = balCNY
+		payload["quota"] = quota
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (b *Bridge) handleRedirectWallet(w http.ResponseWriter, r *http.Request) {
@@ -188,23 +198,26 @@ func (b *Bridge) handleTopupInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	balCNY, quota := b.fetchBalance(r.Context())
+	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
+	data := map[string]any{
+		"currency":            "CNY",
+		"enable_online_topup": enableOnlineTopup,
+		"pay_methods":         payMethods,
+		"min_topup":           minTopup,
+		"max_topup":           100000,
+		"amount_options":      []int{50, 100, 200, 500},
+		"topup_bonus":         map[string]any{"enabled": false, "tiers": []any{}},
+		"enable_card_topup":   false,
+		"card":                nil,
+	}
+	if balanceOK {
+		data["balance_cny"] = balCNY
+		data["quota"] = quota
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "",
-		"data": map[string]any{
-			"currency":            "CNY",
-			"enable_online_topup": enableOnlineTopup,
-			"pay_methods":         payMethods,
-			"min_topup":           minTopup,
-			"max_topup":           100000,
-			"amount_options":      []int{50, 100, 200, 500},
-			"topup_bonus":         map[string]any{"enabled": false, "tiers": []any{}},
-			"enable_card_topup":   false,
-			"card":                nil,
-			"balance_cny":         balCNY,
-			"quota":               quota,
-		},
+		"data":    data,
 	})
 }
 
@@ -508,18 +521,21 @@ func (b *Bridge) handleTopupReconcile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	balCNY, quota := b.fetchBalance(r.Context())
+	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
+	data := map[string]any{
+		"status":      status,
+		"credited":    credited,
+		"settled":     settled,
+		"retry_after": retryAfter,
+	}
+	if balanceOK {
+		data["balance_cny"] = balCNY
+		data["quota"] = quota
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "",
-		"data": map[string]any{
-			"status":      status,
-			"credited":    credited,
-			"settled":     settled,
-			"retry_after": retryAfter,
-			"balance_cny": balCNY,
-			"quota":       quota,
-		},
+		"data":    data,
 	})
 }
 

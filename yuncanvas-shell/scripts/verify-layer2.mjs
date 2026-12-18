@@ -52,7 +52,8 @@ const QUOTA = {
   'web/src/pages/skills/publishing-panel.tsx': { add: 8, del: 2 },
   'backend/internal/handler/plugin.go': { add: 12, del: 0 },
   'backend/internal/handler/appearance.go': { add: 8, del: 0 },
-  'backend/internal/beeftv/topup.go': { add: 2, del: 0 },
+  'backend/internal/beeftv/topup.go': { add: 40, del: 15 },
+  'backend/internal/beeftv/topup_test.go': { add: 94, del: 0 },
   'backend/internal/beeftv/media.go': { add: 7, del: 1 },
   'web/src/services/api/beeftv-connection.ts': { add: 1, del: 0 },
   'web/src/lib/assistant-model.ts': { add: 2, del: 2 },
@@ -107,6 +108,8 @@ const QUOTA = {
   'web/src/components/canvas/canvas-timeline-inspector.tsx': { add: 3, del: 0 },
   'web/src/pages/canvas/canvas-project-top-bar.tsx': { add: 3, del: 0 },
   'web/test/canvas-media-download.test.ts': { add: 1, del: 1 },
+  'web/src/services/api/request.ts': { add: 18, del: 1 },
+  'web/src/lib/canvas/canvas-batch-download.ts': { add: 1, del: 1 },
 }
 
 const LAYER1_PREFIXES = ['yuncanvas-shell/', 'backend/internal/yundashi/', 'web/src/components/yundashi/']
