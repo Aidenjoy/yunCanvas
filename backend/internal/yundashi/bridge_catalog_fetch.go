@@ -145,3 +145,15 @@ func collectSessionCatalogKeys(sess *persistedSession) []string {
 	}
 	return keys
 }
+
+func (b *Bridge) apiURL(path string) string {
+	return b.utokenURL(path)
+}
+
+func productLabel() string {
+	return "云大师"
+}
+
+func loginRequiredMessage() string {
+	return "请先登录云大师账号"
+}
