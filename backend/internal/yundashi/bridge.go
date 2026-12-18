@@ -190,6 +190,9 @@ func StartBridge(dataDir string) (*Bridge, error) {
 		IdleTimeout:       60 * time.Second,
 	}
 	SetLoopbackOrigin(origin)
+	if strings.TrimSpace(os.Getenv("BEEFTV_SKILLHUB_URL")) == "" {
+		_ = os.Setenv("BEEFTV_SKILLHUB_URL", origin+"/api/beeftv/skillhub/v1")
+	}
 	go func() {
 		_ = b.server.Serve(ln)
 	}()
@@ -281,6 +284,7 @@ func (b *Bridge) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /console/topup", b.handleRedirectWallet)
 	mux.HandleFunc("GET /console/log", b.handleRedirectUsage)
 	mux.HandleFunc("GET /api/payments/enterprise/topup-launch", b.handleTopupLaunch)
+	b.registerSkillHubRoutes(mux)
 
 	// Authenticated BeefTV-compatible endpoints
 	mux.HandleFunc("GET /v1/beeftv/connection", b.requireBridgeAuth(b.handleGetConnection))

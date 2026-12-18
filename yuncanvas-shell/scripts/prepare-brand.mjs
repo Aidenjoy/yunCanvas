@@ -80,6 +80,9 @@ export function prepareBrand(profileName = 'dev') {
     if (!raw.canvasBaseUrl.startsWith('https://')) {
       throw new Error(`prod profile requires https:// canvasBaseUrl, got: ${raw.canvasBaseUrl}`)
     }
+    if (raw.skillHubBaseUrl && !raw.skillHubBaseUrl.startsWith('https://')) {
+      throw new Error(`prod profile requires https:// skillHubBaseUrl, got: ${raw.skillHubBaseUrl}`)
+    }
     if (raw.insecure !== false) {
       throw new Error('prod profile requires insecure === false')
     }

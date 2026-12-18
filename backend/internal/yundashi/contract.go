@@ -31,6 +31,7 @@ type RuntimeContract struct {
 	DataDirName       string          `json:"dataDirName"`
 	RuntimeDirName    string          `json:"runtimeDirName"`
 	CanvasBaseURL     string          `json:"canvasBaseUrl,omitempty"`
+	SkillHubBaseURL   string          `json:"skillHubBaseUrl,omitempty"`
 	UtokenBaseURL     string          `json:"utokenBaseUrl,omitempty"`
 	Insecure          bool            `json:"insecure"`
 	UtokenOnly        bool            `json:"utokenOnly"`
@@ -176,6 +177,14 @@ func (c RuntimeContract) EffectiveBaseURL() string {
 		return v
 	}
 	return strings.TrimRight(strings.TrimSpace(c.UtokenBaseURL), "/")
+}
+
+// EffectiveSkillHubBaseURL returns the configured skillHubBaseUrl, falling back to EffectiveBaseURL.
+func (c RuntimeContract) EffectiveSkillHubBaseURL() string {
+	if v := strings.TrimRight(strings.TrimSpace(c.SkillHubBaseURL), "/"); v != "" {
+		return v
+	}
+	return c.EffectiveBaseURL()
 }
 
 // ManagedOrigin returns the active managed origin (loopback bridge if set, else EffectiveBaseURL),
