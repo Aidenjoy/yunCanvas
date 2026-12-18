@@ -92,6 +92,8 @@
 | `web/src/lib/model-capabilities-video.ts` | `isSeedance2Family` 对 `openai-videos` 协议同步开启 `generateAudio: { supported: true, default: true }` 与 `watermark: { supported: true, default: false }` | 恢复桌面端 Seedance 2.x 的「生成声音」（默认开）与「添加水印」开关 |
 | `web/test/canvas-media-download.test.ts` | 普通节点标题断言改用类型默认标题「图片」 | 对齐自定义标题继承行为，仅测试文件 |
 | `backend/internal/generation/managed_video_test.go` | 新增 `TestApplyManagedVideoTaskTypeConstraintsSeedance20Vs25` 断言 `2.0-mini` 保留自定义比例、`2.5` 强制 `adaptive` | 仅测试文件，验证首尾帧比例收窄逻辑 |
+| `web/src/components/canvas/canvas-folder-card.tsx` | `saveTitle` 调用 `patchCanvasDocument` 立即持久化 `/projects` 行内重命名到后端 | 修复 `/projects` 画布卡片行内改名刷新/重启后丢失 |
+| `web/src/components/layout/beeftv-connection-provider.tsx` | 首次挂载检测到已连接时触发一次 `getBeefTVConnection({ refresh: true })` | 修复启动后 `/api/beeftv/connection` 一直返回过期 `balanceCny` 缓存 |
 | `web/test/settings-assistant-model-row.test.tsx` | 更新默认模型行断言，确认「默认音频模型」行不再渲染 | 仅测试文件，不影响运行时 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）

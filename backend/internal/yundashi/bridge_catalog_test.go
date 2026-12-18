@@ -1,12 +1,14 @@
 package yundashi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -363,5 +365,48 @@ func TestBuildBridgeCatalogItemSeedance2NoServerOwnedOverride(t *testing.T) {
 		if ver, _ := item["videoCapabilitiesVersion"].(string); strings.TrimSpace(ver) != "" {
 			t.Fatalf("%s should not emit videoCapabilitiesVersion (would trigger serverOwned), got %q", modelID, ver)
 		}
+	}
+}
+
+func TestFetchCatalogModelsSkipsUnauthenticatedRequestAndRetriesAfter401(t *testing.T) {
+	var hits int32
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/modelsinfo/canvas":
+			atomic.AddInt32(&hits, 1)
+			if r.Header.Get("Authorization") == "Bearer sk-fresh" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedance-2.5","type":"video"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/api/user/self", "/api/desktop/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":{"id":1,"username":"u","token":"sk-fresh","language_api_key":"sk-fresh"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer utoken.Close()
+
+	// 1. No keys & no desktop token -> must NOT hit /v1/modelsinfo/canvas
+	bNoAuth := newTestBridge(t, utoken.URL, &persistedSession{})
+	if _, err := (&catalogCache{bridge: bNoAuth}).fetchCatalogModels(context.Background(), bNoAuth.session); err == nil {
+		t.Fatalf("expected error when no api key is available")
+	}
+	if got := atomic.LoadInt32(&hits); got != 0 {
+		t.Fatalf("expected 0 upstream hits without keys, got %d", got)
+	}
+
+	// 2. Stale key gets 401 -> returns error without falling back to /v1/models
+	bStale := newTestBridge(t, utoken.URL, &persistedSession{
+		DesktopToken:   "dt-valid",
+		LanguageAPIKey: "sk-stale",
+	})
+	if _, err := (&catalogCache{bridge: bStale}).fetchCatalogModels(context.Background(), bStale.session); err == nil {
+		t.Fatalf("expected 401 error for stale key")
+	}
+	if got := atomic.LoadInt32(&hits); got == 0 {
+		t.Fatalf("expected upstream hit for stale key, got 0")
 	}
 }
