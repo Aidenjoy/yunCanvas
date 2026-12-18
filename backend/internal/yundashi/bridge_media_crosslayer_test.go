@@ -56,7 +56,7 @@ func TestBridgeFailedVideoUserMessageAndRecoveryStopCrossLayer(t *testing.T) {
 		"artifactPrefix":    "YundashiCanvas",
 		"dataDirName":       "YundashiCanvas",
 		"runtimeDirName":    ".yundashi-canvas",
-		"utokenBaseUrl":     utoken.URL,
+		"canvasBaseUrl":     utoken.URL,
 		"insecure":          true,
 		"utokenOnly":        true,
 		"hideUpstreamLinks": true,

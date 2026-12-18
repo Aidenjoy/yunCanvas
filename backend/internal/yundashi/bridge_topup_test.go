@@ -72,7 +72,7 @@ func TestTopupFlowWithUTokenDesktopAuth(t *testing.T) {
 
 	b := &Bridge{
 		origin:     "http://127.0.0.1:43210",
-		contract:   RuntimeContract{UtokenBaseURL: utokenSrv.URL},
+		contract:   RuntimeContract{CanvasBaseURL: utokenSrv.URL},
 		httpClient: utokenSrv.Client(),
 		session:    &persistedSession{DesktopToken: "desktop-tok-123"},
 	}

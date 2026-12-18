@@ -30,7 +30,8 @@ type RuntimeContract struct {
 	ArtifactPrefix    string          `json:"artifactPrefix"`
 	DataDirName       string          `json:"dataDirName"`
 	RuntimeDirName    string          `json:"runtimeDirName"`
-	UtokenBaseURL     string          `json:"utokenBaseUrl"`
+	CanvasBaseURL     string          `json:"canvasBaseUrl,omitempty"`
+	UtokenBaseURL     string          `json:"utokenBaseUrl,omitempty"`
 	Insecure          bool            `json:"insecure"`
 	UtokenOnly        bool            `json:"utokenOnly"`
 	HideUpstreamLinks bool            `json:"hideUpstreamLinks"`
@@ -69,8 +70,11 @@ func loadContract(candidates []string) (RuntimeContract, bool) {
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			continue
 		}
-		if parsed.Version != 1 || strings.TrimSpace(parsed.UtokenBaseURL) == "" {
+		if parsed.Version != 1 || parsed.EffectiveBaseURL() == "" {
 			continue
+		}
+		if strings.TrimSpace(parsed.CanvasBaseURL) == "" {
+			parsed.CanvasBaseURL = parsed.UtokenBaseURL
 		}
 		return parsed, true
 	}
@@ -166,7 +170,15 @@ func RuntimeDirName() string {
 	return strings.TrimSpace(loadedContract.RuntimeDirName)
 }
 
-// ManagedOrigin returns the active managed origin (loopback bridge if set, else UtokenBaseURL),
+// EffectiveBaseURL returns the configured canvasBaseUrl, falling back to legacy utokenBaseUrl.
+func (c RuntimeContract) EffectiveBaseURL() string {
+	if v := strings.TrimRight(strings.TrimSpace(c.CanvasBaseURL), "/"); v != "" {
+		return v
+	}
+	return strings.TrimRight(strings.TrimSpace(c.UtokenBaseURL), "/")
+}
+
+// ManagedOrigin returns the active managed origin (loopback bridge if set, else EffectiveBaseURL),
 // or "" when inactive.
 func ManagedOrigin() string {
 	load()
@@ -179,7 +191,7 @@ func ManagedOrigin() string {
 	if override != "" {
 		return override
 	}
-	return strings.TrimRight(strings.TrimSpace(loadedContract.UtokenBaseURL), "/")
+	return loadedContract.EffectiveBaseURL()
 }
 
 // SetLoopbackOrigin sets the in-process local bridge origin (e.g. http://127.0.0.1:12345).
@@ -189,14 +201,14 @@ func SetLoopbackOrigin(origin string) {
 	originMu.Unlock()
 }
 
-// WalletURL returns the direct wallet URL (<utokenBaseUrl>/wallet) when active,
+// WalletURL returns the direct wallet URL (<canvasBaseUrl>/wallet) when active,
 // or "" when inactive.
 func WalletURL() string {
 	load()
 	if !loaded {
 		return ""
 	}
-	base := strings.TrimRight(strings.TrimSpace(loadedContract.UtokenBaseURL), "/")
+	base := loadedContract.EffectiveBaseURL()
 	if base == "" {
 		return ""
 	}

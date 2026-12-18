@@ -11,7 +11,7 @@ func writeBundleContract(t *testing.T, path, env string) {
 	t.Helper()
 	payload := `{"version":1,"env":"` + env + `","productName":"Brand","shortName":"Brand",` +
 		`"appId":"com.example.brand","protocolScheme":"brand","artifactPrefix":"Brand",` +
-		`"dataDirName":"Brand","runtimeDirName":".brand","utokenBaseUrl":"https://token.example.com"}`
+		`"dataDirName":"Brand","runtimeDirName":".brand","canvasBaseUrl":"https://token.example.com"}`
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
 	}
@@ -39,7 +39,7 @@ func TestCandidatePathsResolveMacOSBundleResources(t *testing.T) {
 	if !ok {
 		t.Fatalf("loadContract did not pick up %s", contractPath)
 	}
-	if contract.Env != "prod" || contract.UtokenBaseURL != "https://token.example.com" {
+	if contract.Env != "prod" || contract.EffectiveBaseURL() != "https://token.example.com" {
 		t.Fatalf("unexpected contract: %+v", contract)
 	}
 }

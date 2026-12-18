@@ -26,7 +26,7 @@ func newTestCanvasToolsBridge(t *testing.T, handler http.HandlerFunc) (*Bridge, 
 	jar.SetCookies(u, []*http.Cookie{{Name: "session", Value: "secret-cookie-token"}})
 
 	b := &Bridge{
-		contract:   RuntimeContract{UtokenBaseURL: srv.URL},
+		contract:   RuntimeContract{CanvasBaseURL: srv.URL},
 		httpClient: srv.Client(),
 		jar:        jar,
 		session: &persistedSession{

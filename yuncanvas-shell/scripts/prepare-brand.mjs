@@ -19,7 +19,7 @@ const REQUIRED_STRINGS = [
   'artifactPrefix',
   'dataDirName',
   'runtimeDirName',
-  'utokenBaseUrl',
+  'canvasBaseUrl',
 ]
 
 // MCP 品牌标识：构建期由 brand-overlay 精确覆写源码里的上游标识符，因此必须是
@@ -73,9 +73,12 @@ export function prepareBrand(profileName = 'dev') {
     throw new Error(`Profile ${profileName} has invalid boolean flags`)
   }
   validateMcp(profileName, raw.mcp)
+  if (!raw.canvasBaseUrl && raw.utokenBaseUrl) {
+    raw.canvasBaseUrl = raw.utokenBaseUrl
+  }
   if (raw.env === 'prod') {
-    if (!raw.utokenBaseUrl.startsWith('https://')) {
-      throw new Error(`prod profile requires https:// utokenBaseUrl, got: ${raw.utokenBaseUrl}`)
+    if (!raw.canvasBaseUrl.startsWith('https://')) {
+      throw new Error(`prod profile requires https:// canvasBaseUrl, got: ${raw.canvasBaseUrl}`)
     }
     if (raw.insecure !== false) {
       throw new Error('prod profile requires insecure === false')
@@ -99,5 +102,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const idx = process.argv.indexOf('--profile')
   const profile = idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1] : 'dev'
   const runtime = prepareBrand(profile)
-  console.log(`[prepare-brand] wrote ${RUNTIME_PATH} (env=${runtime.env}, utokenBaseUrl=${runtime.utokenBaseUrl})`)
+  console.log(`[prepare-brand] wrote ${RUNTIME_PATH} (env=${runtime.env}, canvasBaseUrl=${runtime.canvasBaseUrl})`)
 }

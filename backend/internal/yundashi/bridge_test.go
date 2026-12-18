@@ -137,7 +137,7 @@ func TestBridgeEndToEnd(t *testing.T) {
 
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, RuntimeFileName)
-	_ = os.WriteFile(cfg, []byte(`{"version":1,"env":"dev","productName":"云大师画布","shortName":"云大师画布","appId":"com.yundashi.canvas","protocolScheme":"yundashi-canvas","artifactPrefix":"YundashiCanvas","dataDirName":"YundashiCanvas","runtimeDirName":".yundashi-canvas","utokenBaseUrl":"`+utoken.URL+`","insecure":true,"utokenOnly":true,"hideUpstreamLinks":true}`), 0o600)
+	_ = os.WriteFile(cfg, []byte(`{"version":1,"env":"dev","productName":"云大师画布","shortName":"云大师画布","appId":"com.yundashi.canvas","protocolScheme":"yundashi-canvas","artifactPrefix":"YundashiCanvas","dataDirName":"YundashiCanvas","runtimeDirName":".yundashi-canvas","canvasBaseUrl":"`+utoken.URL+`","insecure":true,"utokenOnly":true,"hideUpstreamLinks":true}`), 0o600)
 	t.Setenv(RuntimeConfigEnv, cfg)
 	ResetForTest()
 	t.Cleanup(ResetForTest)
@@ -292,7 +292,7 @@ func TestFetchBalanceDoesNotSendSessionCookie(t *testing.T) {
 
 	jar, _ := cookiejar.New(nil)
 	b := &Bridge{
-		contract:    RuntimeContract{UtokenBaseURL: srv.URL},
+		contract:    RuntimeContract{CanvasBaseURL: srv.URL},
 		jar:         jar,
 		httpClient:  &http.Client{Jar: jar, Timeout: 5 * time.Second},
 		tokenClient: &http.Client{Timeout: 5 * time.Second},

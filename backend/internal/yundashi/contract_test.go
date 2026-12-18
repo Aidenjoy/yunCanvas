@@ -35,7 +35,7 @@ func TestContractLoadsAndOverridesOrigin(t *testing.T) {
   "artifactPrefix": "YundashiCanvas",
   "dataDirName": "YundashiCanvas",
   "runtimeDirName": ".yundashi-canvas",
-  "utokenBaseUrl": "http://192.168.110.152:3000/",
+  "canvasBaseUrl": "http://192.168.110.152:3000/",
   "insecure": true,
   "utokenOnly": true,
   "hideUpstreamLinks": true,

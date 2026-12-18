@@ -234,7 +234,7 @@ async function runDev(runtime) {
     mkdirSync(d, { recursive: true })
   }
 
-  console.log(`[yuncanvas:dev] env=${runtime.env} utoken=${runtime.utokenBaseUrl}`)
+  console.log(`[yuncanvas:dev] env=${runtime.env} canvas=${runtime.canvasBaseUrl || runtime.utokenBaseUrl}`)
   console.log(`[yuncanvas:dev] backend: http://127.0.0.1:8080 | frontend: http://localhost:3000`)
 
   const children = []

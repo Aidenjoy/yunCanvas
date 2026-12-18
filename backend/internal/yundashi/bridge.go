@@ -389,7 +389,7 @@ func (b *Bridge) clearSession() {
 }
 
 func (b *Bridge) utokenURL(path string) string {
-	return strings.TrimRight(b.contract.UtokenBaseURL, "/") + path
+	return b.contract.EffectiveBaseURL() + path
 }
 
 func randomHex(nBytes int) string {

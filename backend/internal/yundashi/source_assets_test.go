@@ -23,7 +23,7 @@ func newTestBridge(t *testing.T, serverURL string, sess *persistedSession) *Brid
 		t.Fatalf("cookiejar: %v", err)
 	}
 	return &Bridge{
-		contract:   RuntimeContract{Version: 1, UtokenBaseURL: serverURL},
+		contract:   RuntimeContract{Version: 1, CanvasBaseURL: serverURL},
 		dataDir:    t.TempDir(),
 		httpClient: &http.Client{Jar: jar},
 		jar:        jar,

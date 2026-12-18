@@ -16,7 +16,7 @@ func TestValidateWalletURLWithYundashiContract(t *testing.T) {
 	for _, baseURL := range []string{"http://192.168.110.152:3000", "https://canvas.yundashi.com"} {
 		yundashi.ResetForTest()
 		cfgPath := filepath.Join(t.TempDir(), "yuncanvas-runtime.json")
-		if err := os.WriteFile(cfgPath, []byte(`{"version":1,"utokenBaseUrl":"`+baseURL+`"}`), 0o600); err != nil {
+		if err := os.WriteFile(cfgPath, []byte(`{"version":1,"canvasBaseUrl":"`+baseURL+`"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(yundashi.RuntimeConfigEnv, cfgPath)

@@ -8,7 +8,7 @@
   "artifactPrefix": "YundashiCanvas",
   "dataDirName": "YundashiCanvas",
   "runtimeDirName": ".yundashi-canvas",
-  "utokenBaseUrl": "http://192.168.110.152:3000",
+  "canvasBaseUrl": "http://192.168.110.152:3000",
   "officialSiteUrl": "https://www.yundashi.com",
   "insecure": true,
   "utokenOnly": true,
