@@ -105,6 +105,41 @@ export function applyWebOverlay(runtime) {
     writeFileSync(presetPath, JSON.stringify(preset, null, 2) + '\n', 'utf8')
   }
 
+  // 3.5. Sanitize built-in skill seed display text while preserving skill_id/internal keys
+  const skillSeedRel = 'backend/internal/skills/seed/skills.json'
+  const skillSeedPath = join(REPO_ROOT, skillSeedRel)
+  if (existsSync(skillSeedPath)) {
+    backupFile(skillSeedRel, backedUp)
+    const brandName = runtime.productName || '云大师'
+    const studioTag = `<${runtime.mcp?.serverName || 'yuncanvas'}_studio>`
+    const sanitizeText = (text) => {
+      if (typeof text !== 'string') return text
+      return text
+        .replace(/<beeftv_studio>/g, studioTag)
+        .replace(/<\/beeftv_studio>/g, `</${runtime.mcp?.serverName || 'yuncanvas'}_studio>`)
+        .replace(/BeefTV\s*官方/g, `${brandName}官方`)
+        .replace(/BeefTV/g, brandName)
+        .replace(/https?:\/\/beeftv\.cn/g, runtime.officialSiteUrl || '')
+    }
+    const seed = JSON.parse(readFileSync(skillSeedPath, 'utf8'))
+    const sanitizeEntry = (entry) => {
+      if (!entry || typeof entry !== 'object') return entry
+      if (typeof entry.description === 'string') entry.description = sanitizeText(entry.description)
+      if (typeof entry.instruction === 'string') entry.instruction = sanitizeText(entry.instruction)
+      if (typeof entry.sourceUrl === 'string') entry.sourceUrl = sanitizeText(entry.sourceUrl)
+      if (entry.effective_user && typeof entry.effective_user.name === 'string') {
+        entry.effective_user.name = sanitizeText(entry.effective_user.name)
+      }
+      return entry
+    }
+    if (Array.isArray(seed)) {
+      seed.forEach(sanitizeEntry)
+    } else if (seed && Array.isArray(seed.skills)) {
+      seed.skills.forEach(sanitizeEntry)
+    }
+    writeFileSync(skillSeedPath, JSON.stringify(seed, null, 2) + '\n', 'utf8')
+  }
+
   // 4. web/src/components/layout/app-changelog.zh.ts
   const changelogSrc = join(SHELL_ROOT, 'catalog', 'app-changelog.zh.ts')
   const changelogRel = 'web/src/components/layout/app-changelog.zh.ts'
@@ -1008,6 +1043,41 @@ export function applyOverlay(runtime) {
       preset.baseUrl = runtime.officialSiteUrl
     }
     writeFileSync(presetPath, JSON.stringify(preset, null, 2) + '\n', 'utf8')
+  }
+
+  // 3.5. Sanitize built-in skill seed display text while preserving skill_id/internal keys
+  const skillSeedRel = 'backend/internal/skills/seed/skills.json'
+  const skillSeedPath = join(REPO_ROOT, skillSeedRel)
+  if (existsSync(skillSeedPath)) {
+    backupFile(skillSeedRel, backedUp)
+    const brandName = runtime.productName || '云大师'
+    const studioTag = `<${runtime.mcp?.serverName || 'yuncanvas'}_studio>`
+    const sanitizeText = (text) => {
+      if (typeof text !== 'string') return text
+      return text
+        .replace(/<beeftv_studio>/g, studioTag)
+        .replace(/<\/beeftv_studio>/g, `</${runtime.mcp?.serverName || 'yuncanvas'}_studio>`)
+        .replace(/BeefTV\s*官方/g, `${brandName}官方`)
+        .replace(/BeefTV/g, brandName)
+        .replace(/https?:\/\/beeftv\.cn/g, runtime.officialSiteUrl || '')
+    }
+    const seed = JSON.parse(readFileSync(skillSeedPath, 'utf8'))
+    const sanitizeEntry = (entry) => {
+      if (!entry || typeof entry !== 'object') return entry
+      if (typeof entry.description === 'string') entry.description = sanitizeText(entry.description)
+      if (typeof entry.instruction === 'string') entry.instruction = sanitizeText(entry.instruction)
+      if (typeof entry.sourceUrl === 'string') entry.sourceUrl = sanitizeText(entry.sourceUrl)
+      if (entry.effective_user && typeof entry.effective_user.name === 'string') {
+        entry.effective_user.name = sanitizeText(entry.effective_user.name)
+      }
+      return entry
+    }
+    if (Array.isArray(seed)) {
+      seed.forEach(sanitizeEntry)
+    } else if (seed && Array.isArray(seed.skills)) {
+      seed.skills.forEach(sanitizeEntry)
+    }
+    writeFileSync(skillSeedPath, JSON.stringify(seed, null, 2) + '\n', 'utf8')
   }
 
   writeFileSync(MANIFEST_PATH, JSON.stringify(backedUp, null, 2) + '\n', 'utf8')

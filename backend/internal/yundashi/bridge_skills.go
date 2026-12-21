@@ -1,6 +1,7 @@
 package yundashi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,14 +14,37 @@ import (
 
 func (b *Bridge) registerSkillHubRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/catalog", b.handleSkillHubCatalog)
+	mux.HandleFunc("GET /api/beeftv/skillhub/v1/search", b.handleSkillHubSearch)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}", b.handleSkillHubDetail)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/releases", b.handleSkillHubReleases)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/releases/{releaseId}", b.handleSkillHubReleaseDetail)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/releases/{releaseId}/skill-md", b.handleSkillHubSkillMD)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/releases/{releaseId}/files", b.handleSkillHubFiles)
+	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/releases/{releaseId}/file", b.handleSkillHubFile)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/releases/{releaseId}/archive", b.handleSkillHubArchive)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/updates", b.handleSkillHubUpdates)
 	mux.HandleFunc("GET /api/beeftv/skillhub/v1/skills/{id}/compatibility", b.handleSkillHubCompatibility)
+}
+
+func (b *Bridge) skillHubBrandName() string {
+	if name := strings.TrimSpace(b.contract.ProductName); name != "" {
+		return name
+	}
+	return "云大师"
+}
+
+func sanitizeSkillHubBrandText(s, brandName string) string {
+	if s == "" {
+		return s
+	}
+	if brandName == "" {
+		brandName = "云大师"
+	}
+	s = strings.ReplaceAll(s, "BeefTV 官方", brandName+"官方")
+	s = strings.ReplaceAll(s, "BeefTV", brandName)
+	s = strings.ReplaceAll(s, "https://beeftv.cn", "")
+	s = strings.ReplaceAll(s, "http://beeftv.cn", "")
+	return s
 }
 
 func (b *Bridge) skillHubURL(path string) string {
@@ -143,17 +167,47 @@ func coerceStringID(v any) string {
 	}
 }
 
-func rewriteSkillHubRelease(item map[string]any, fallbackSkillID, fallbackReleaseID string) map[string]any {
-	out := make(map[string]any, len(item)+2)
+func decodeSkillHubItemList(r io.Reader) ([]map[string]any, int64, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, 4<<20))
+	if err != nil {
+		return nil, 0, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, 0, nil
+	}
+	if trimmed[0] == '[' {
+		var list []map[string]any
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, 0, err
+		}
+		return list, int64(len(list)), nil
+	}
+	var obj struct {
+		Items []map[string]any `json:"items"`
+		Total int64            `json:"total"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, 0, err
+	}
+	total := obj.Total
+	if total == 0 && len(obj.Items) > 0 {
+		total = int64(len(obj.Items))
+	}
+	return obj.Items, total, nil
+}
+
+func rewriteSkillHubRelease(item map[string]any, fallbackSkillID, fallbackReleaseID, brandName string) map[string]any {
+	out := make(map[string]any, len(item)+4)
 	for k, v := range item {
 		out[k] = v
 	}
 	skillID := coerceStringID(out["skillId"])
-	if skillID == "" {
-		skillID = coerceStringID(out["id"])
+	if skillID == "" && fallbackSkillID != "" {
+		skillID = fallbackSkillID
 	}
 	if skillID == "" {
-		skillID = fallbackSkillID
+		skillID = coerceStringID(out["id"])
 	}
 	releaseID := coerceStringID(out["releaseId"])
 	if releaseID == "" {
@@ -168,6 +222,21 @@ func rewriteSkillHubRelease(item map[string]any, fallbackSkillID, fallbackReleas
 	if releaseID != "" {
 		out["releaseId"] = releaseID
 	}
+	if v, _ := out["versionLabel"].(string); strings.TrimSpace(v) == "" {
+		if ver, _ := out["version"].(string); strings.TrimSpace(ver) != "" {
+			out["versionLabel"] = ver
+		}
+	}
+	if _, hasFiles := out["files"]; !hasFiles {
+		if manifest, ok := out["fileManifest"]; ok && manifest != nil {
+			out["files"] = manifest
+		}
+	}
+	for _, field := range []string{"author", "description", "name", "sourceUrl"} {
+		if val, ok := out[field].(string); ok {
+			out[field] = sanitizeSkillHubBrandText(val, brandName)
+		}
+	}
 	// Always ignore upstream downloadUrl to prevent leaking credentials or hitting untrusted hosts.
 	if skillID != "" && releaseID != "" {
 		out["downloadUrl"] = "skills/" + url.PathEscape(skillID) + "/releases/" + url.PathEscape(releaseID) + "/archive"
@@ -177,7 +246,7 @@ func rewriteSkillHubRelease(item map[string]any, fallbackSkillID, fallbackReleas
 	return out
 }
 
-func (b *Bridge) handleSkillHubCatalog(w http.ResponseWriter, r *http.Request) {
+func (b *Bridge) fetchSkillHubList(w http.ResponseWriter, r *http.Request) ([]map[string]any, int64, int, int, bool) {
 	q := r.URL.Query()
 	page, _ := strconv.Atoi(q.Get("page"))
 	if page < 1 {
@@ -218,6 +287,76 @@ func (b *Bridge) handleSkillHubCatalog(w http.ResponseWriter, r *http.Request) {
 	resp, err := b.doSkillHubRequest(r.Context(), http.MethodGet, "?"+params.Encode())
 	if err != nil {
 		writeSkillHubError(w, http.StatusBadGateway, "upstream_unreachable", "无法连接技能市场服务")
+		return nil, 0, page, limit, false
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeSkillHubUpstreamError(w, resp)
+		return nil, 0, page, limit, false
+	}
+	defer resp.Body.Close()
+
+	rawItems, total, err := decodeSkillHubItemList(resp.Body)
+	if err != nil {
+		writeSkillHubError(w, http.StatusBadGateway, "market_unreadable", "技能市场返回内容无法读取")
+		return nil, 0, page, limit, false
+	}
+	brand := b.skillHubBrandName()
+	items := make([]map[string]any, 0, len(rawItems))
+	for _, item := range rawItems {
+		items = append(items, rewriteSkillHubRelease(item, "", "", brand))
+	}
+	return items, total, page, limit, true
+}
+
+func (b *Bridge) handleSkillHubCatalog(w http.ResponseWriter, r *http.Request) {
+	items, total, page, limit, ok := b.fetchSkillHubList(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data": map[string]any{
+			"items":    items,
+			"total":    total,
+			"page":     page,
+			"pageSize": limit,
+		},
+	})
+}
+
+func (b *Bridge) handleSkillHubSearch(w http.ResponseWriter, r *http.Request) {
+	items, total, page, limit, ok := b.fetchSkillHubList(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data": map[string]any{
+			"items":    items,
+			"total":    total,
+			"page":     page,
+			"pageSize": limit,
+			"target":   "beeftv",
+		},
+	})
+}
+
+func (b *Bridge) handleSkillHubDetail(w http.ResponseWriter, r *http.Request) {
+	id := url.PathEscape(r.PathValue("id"))
+	brand := b.skillHubBrandName()
+	b.proxySkillHubJSON(w, r, "/"+id, func(payload any) any {
+		if m, ok := payload.(map[string]any); ok {
+			return rewriteSkillHubRelease(m, r.PathValue("id"), "", brand)
+		}
+		return payload
+	})
+}
+
+func (b *Bridge) handleSkillHubReleases(w http.ResponseWriter, r *http.Request) {
+	skillID := r.PathValue("id")
+	resp, err := b.doSkillHubRequest(r.Context(), http.MethodGet, "/"+url.PathEscape(skillID)+"/releases")
+	if err != nil {
+		writeSkillHubError(w, http.StatusBadGateway, "upstream_unreachable", "无法连接技能市场服务")
 		return
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -226,54 +365,22 @@ func (b *Bridge) handleSkillHubCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	var raw struct {
-		Items []map[string]any `json:"items"`
-		Total int64            `json:"total"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&raw); err != nil {
+	rawItems, total, err := decodeSkillHubItemList(resp.Body)
+	if err != nil {
 		writeSkillHubError(w, http.StatusBadGateway, "market_unreadable", "技能市场返回内容无法读取")
 		return
 	}
-	items := make([]map[string]any, 0, len(raw.Items))
-	for _, item := range raw.Items {
-		items = append(items, rewriteSkillHubRelease(item, "", ""))
+	brand := b.skillHubBrandName()
+	items := make([]map[string]any, 0, len(rawItems))
+	for _, item := range rawItems {
+		items = append(items, rewriteSkillHubRelease(item, skillID, "", brand))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"data": map[string]any{
-			"items":    items,
-			"total":    raw.Total,
-			"page":     page,
-			"pageSize": limit,
+			"items": items,
+			"total": total,
 		},
-	})
-}
-
-func (b *Bridge) handleSkillHubDetail(w http.ResponseWriter, r *http.Request) {
-	id := url.PathEscape(r.PathValue("id"))
-	b.proxySkillHubJSON(w, r, "/"+id, func(payload any) any {
-		if m, ok := payload.(map[string]any); ok {
-			return rewriteSkillHubRelease(m, r.PathValue("id"), "")
-		}
-		return payload
-	})
-}
-
-func (b *Bridge) handleSkillHubReleases(w http.ResponseWriter, r *http.Request) {
-	id := url.PathEscape(r.PathValue("id"))
-	b.proxySkillHubJSON(w, r, "/"+id+"/releases", func(payload any) any {
-		if list, ok := payload.([]any); ok {
-			out := make([]any, 0, len(list))
-			for _, elem := range list {
-				if m, ok := elem.(map[string]any); ok {
-					out = append(out, rewriteSkillHubRelease(m, r.PathValue("id"), ""))
-				} else {
-					out = append(out, elem)
-				}
-			}
-			return out
-		}
-		return payload
 	})
 }
 
@@ -291,35 +398,139 @@ func (b *Bridge) handleSkillHubReleaseDetail(w http.ResponseWriter, r *http.Requ
 	}
 	defer resp.Body.Close()
 
-	var list []map[string]any
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list); err != nil {
+	list, _, err := decodeSkillHubItemList(resp.Body)
+	if err != nil {
 		writeSkillHubError(w, http.StatusBadGateway, "market_unreadable", "技能市场返回内容无法读取")
 		return
 	}
+	var matched map[string]any
 	for _, item := range list {
 		rid := coerceStringID(item["releaseId"])
 		if rid == "" {
 			rid = coerceStringID(item["id"])
 		}
 		if rid == releaseID {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"success": true,
-				"data":    rewriteSkillHubRelease(item, id, releaseID),
-			})
-			return
+			matched = item
+			break
 		}
 	}
-	writeSkillHubError(w, http.StatusNotFound, "not_found", "技能版本不存在")
+	if matched == nil {
+		writeSkillHubError(w, http.StatusNotFound, "not_found", "技能版本不存在")
+		return
+	}
+	// Best-effort merge of skill detail metadata into release detail.
+	if detailResp, detailErr := b.doSkillHubRequest(r.Context(), http.MethodGet, "/"+url.PathEscape(id)); detailErr == nil {
+		defer detailResp.Body.Close()
+		if detailResp.StatusCode >= 200 && detailResp.StatusCode < 300 {
+			var detail map[string]any
+			if json.NewDecoder(io.LimitReader(detailResp.Body, 1<<20)).Decode(&detail) == nil {
+				for _, key := range []string{"name", "description", "author", "license", "sourceUrl", "tags", "requirements"} {
+					if cur, exists := matched[key]; !exists || cur == nil || cur == "" {
+						if val, ok := detail[key]; ok && val != nil {
+							matched[key] = val
+						}
+					}
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data":    rewriteSkillHubRelease(matched, id, releaseID, b.skillHubBrandName()),
+	})
 }
 
 func (b *Bridge) handleSkillHubSkillMD(w http.ResponseWriter, r *http.Request) {
 	path := "/" + url.PathEscape(r.PathValue("id")) + "/releases/" + url.PathEscape(r.PathValue("releaseId")) + "/skill-md"
-	b.proxySkillHubJSON(w, r, path, nil)
+	brand := b.skillHubBrandName()
+	b.proxySkillHubJSON(w, r, path, func(payload any) any {
+		if m, ok := payload.(map[string]any); ok {
+			if c, ok := m["content"].(string); ok {
+				m["content"] = sanitizeSkillHubBrandText(c, brand)
+			}
+		}
+		return payload
+	})
 }
 
 func (b *Bridge) handleSkillHubFiles(w http.ResponseWriter, r *http.Request) {
 	path := "/" + url.PathEscape(r.PathValue("id")) + "/releases/" + url.PathEscape(r.PathValue("releaseId")) + "/files"
 	b.proxySkillHubJSON(w, r, path, nil)
+}
+
+func (b *Bridge) handleSkillHubFile(w http.ResponseWriter, r *http.Request) {
+	skillID := url.PathEscape(r.PathValue("id"))
+	releaseID := url.PathEscape(r.PathValue("releaseId"))
+	filePath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if filePath == "" {
+		writeSkillHubError(w, http.StatusBadRequest, "missing_path", "缺少文件路径参数")
+		return
+	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 32 << 10
+	}
+
+	var resp *http.Response
+	var err error
+	if filePath == "SKILL.md" {
+		resp, err = b.doSkillHubRequest(r.Context(), http.MethodGet, "/"+skillID+"/releases/"+releaseID+"/skill-md")
+		if err == nil && resp.StatusCode == http.StatusNotFound {
+			_ = resp.Body.Close()
+			resp, err = b.doSkillHubRequest(r.Context(), http.MethodGet, "/"+skillID+"/releases/"+releaseID+"/files/"+filePath)
+		}
+	} else {
+		resp, err = b.doSkillHubRequest(r.Context(), http.MethodGet, "/"+skillID+"/releases/"+releaseID+"/files/"+filePath)
+	}
+	if err != nil {
+		writeSkillHubError(w, http.StatusBadGateway, "upstream_unreachable", "无法连接技能市场服务")
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeSkillHubUpstreamError(w, resp)
+		return
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		writeSkillHubError(w, http.StatusBadGateway, "market_unreadable", "技能市场返回内容无法读取")
+		return
+	}
+	content := string(body)
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) == nil {
+		if c, ok := obj["content"].(string); ok {
+			content = c
+		} else if c, ok := obj["text"].(string); ok {
+			content = c
+		}
+	}
+	content = sanitizeSkillHubBrandText(content, b.skillHubBrandName())
+	rawBytes := []byte(content)
+	total := len(rawBytes)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data": map[string]any{
+			"path":       filePath,
+			"content":    string(rawBytes[offset:end]),
+			"offset":     offset,
+			"nextOffset": end,
+			"totalBytes": total,
+			"eof":        end >= total,
+		},
+	})
 }
 
 func (b *Bridge) handleSkillHubUpdates(w http.ResponseWriter, r *http.Request) {
