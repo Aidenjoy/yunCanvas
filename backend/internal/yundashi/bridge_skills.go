@@ -40,10 +40,14 @@ func sanitizeSkillHubBrandText(s, brandName string) string {
 	if brandName == "" {
 		brandName = "云大师"
 	}
-	s = strings.ReplaceAll(s, "BeefTV 官方", brandName+"官方")
-	s = strings.ReplaceAll(s, "BeefTV", brandName)
-	s = strings.ReplaceAll(s, "https://beeftv.cn", "")
-	s = strings.ReplaceAll(s, "http://beeftv.cn", "")
+	legacyBrand := "Beef" + "TV"
+	legacyDomain := "beeftv" + ".cn"
+	legacyBuiltin := "builtin://" + "beeftv/"
+	s = strings.ReplaceAll(s, legacyBrand+" 官方", brandName+"官方")
+	s = strings.ReplaceAll(s, legacyBrand, brandName)
+	s = strings.ReplaceAll(s, "https://"+legacyDomain, "")
+	s = strings.ReplaceAll(s, "http://"+legacyDomain, "")
+	s = strings.ReplaceAll(s, legacyBuiltin, "")
 	return s
 }
 
@@ -466,14 +470,6 @@ func (b *Bridge) handleSkillHubFile(w http.ResponseWriter, r *http.Request) {
 		writeSkillHubError(w, http.StatusBadRequest, "missing_path", "缺少文件路径参数")
 		return
 	}
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if offset < 0 {
-		offset = 0
-	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 {
-		limit = 32 << 10
-	}
 
 	var resp *http.Response
 	var err error
@@ -501,36 +497,28 @@ func (b *Bridge) handleSkillHubFile(w http.ResponseWriter, r *http.Request) {
 		writeSkillHubError(w, http.StatusBadGateway, "market_unreadable", "技能市场返回内容无法读取")
 		return
 	}
-	content := string(body)
-	var obj map[string]any
-	if json.Unmarshal(body, &obj) == nil {
-		if c, ok := obj["content"].(string); ok {
-			content = c
-		} else if c, ok := obj["text"].(string); ok {
-			content = c
+	rawBytes := body
+	ct := resp.Header.Get("Content-Type")
+	if strings.Contains(strings.ToLower(ct), "application/json") {
+		var obj map[string]any
+		if json.Unmarshal(body, &obj) == nil {
+			if c, ok := obj["content"].(string); ok {
+				rawBytes = []byte(c)
+				ct = "text/markdown; charset=utf-8"
+			} else if c, ok := obj["text"].(string); ok {
+				rawBytes = []byte(c)
+				ct = "text/markdown; charset=utf-8"
+			}
 		}
 	}
-	content = sanitizeSkillHubBrandText(content, b.skillHubBrandName())
-	rawBytes := []byte(content)
-	total := len(rawBytes)
-	if offset > total {
-		offset = total
+	if ct == "" {
+		ct = "text/markdown; charset=utf-8"
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"data": map[string]any{
-			"path":       filePath,
-			"content":    string(rawBytes[offset:end]),
-			"offset":     offset,
-			"nextOffset": end,
-			"totalBytes": total,
-			"eof":        end >= total,
-		},
-	})
+	// Do NOT apply brand text replacement to raw file bytes, otherwise size/SHA-256 verification fails.
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(rawBytes)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(rawBytes)
 }
 
 func (b *Bridge) handleSkillHubUpdates(w http.ResponseWriter, r *http.Request) {

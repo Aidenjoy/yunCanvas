@@ -140,6 +140,16 @@ export function applyWebOverlay(runtime) {
     writeFileSync(skillSeedPath, JSON.stringify(seed, null, 2) + '\n', 'utf8')
   }
 
+  // 3.6. Sanitize hardcoded SourceURL in backend/internal/skills/market_builtin.go
+  const marketBuiltinRel = 'backend/internal/skills/market_builtin.go'
+  const marketBuiltinPath = join(REPO_ROOT, marketBuiltinRel)
+  if (existsSync(marketBuiltinPath)) {
+    backupFile(marketBuiltinRel, backedUp)
+    let src = readFileSync(marketBuiltinPath, 'utf8')
+    src = src.replace(/SourceURL:\s*"https:\/\/beeftv\.cn"/g, `SourceURL: "${runtime.officialSiteUrl || ''}"`)
+    writeFileSync(marketBuiltinPath, src, 'utf8')
+  }
+
   // 4. web/src/components/layout/app-changelog.zh.ts
   const changelogSrc = join(SHELL_ROOT, 'catalog', 'app-changelog.zh.ts')
   const changelogRel = 'web/src/components/layout/app-changelog.zh.ts'
@@ -1078,6 +1088,16 @@ export function applyOverlay(runtime) {
       seed.skills.forEach(sanitizeEntry)
     }
     writeFileSync(skillSeedPath, JSON.stringify(seed, null, 2) + '\n', 'utf8')
+  }
+
+  // 3.6. Sanitize hardcoded SourceURL in backend/internal/skills/market_builtin.go
+  const marketBuiltinRel = 'backend/internal/skills/market_builtin.go'
+  const marketBuiltinPath = join(REPO_ROOT, marketBuiltinRel)
+  if (existsSync(marketBuiltinPath)) {
+    backupFile(marketBuiltinRel, backedUp)
+    let src = readFileSync(marketBuiltinPath, 'utf8')
+    src = src.replace(/SourceURL:\s*"https:\/\/beeftv\.cn"/g, `SourceURL: "${runtime.officialSiteUrl || ''}"`)
+    writeFileSync(marketBuiltinPath, src, 'utf8')
   }
 
   writeFileSync(MANIFEST_PATH, JSON.stringify(backedUp, null, 2) + '\n', 'utf8')

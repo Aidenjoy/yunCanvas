@@ -1,6 +1,8 @@
 package yundashi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +32,7 @@ func TestBridgeSkillHubCatalogSearchAndDownloadRewrite(t *testing.T) {
 					"name": "分镜大师",
 					"description": "由 BeefTV 提供的自动分镜",
 					"author": "BeefTV 官方",
-					"sourceUrl": "https://beeftv.cn/skills/101",
+					"sourceUrl": "builtin://beeftv/skills/101",
 					"version": "1.2.3",
 					"releaseId": "rel-1",
 					"fileManifest": [{"path": "SKILL.md", "size": 12}],
@@ -101,7 +103,7 @@ func TestBridgeSkillHubCatalogSearchAndDownloadRewrite(t *testing.T) {
 		if strings.Contains(item["description"].(string), "BeefTV") {
 			t.Fatalf("description not sanitized: %v", item["description"])
 		}
-		if strings.Contains(item["sourceUrl"].(string), "beeftv.cn") {
+		if strings.Contains(item["sourceUrl"].(string), "beeftv.cn") || strings.Contains(item["sourceUrl"].(string), "builtin://beeftv/") {
 			t.Fatalf("sourceUrl not sanitized: %v", item["sourceUrl"])
 		}
 		if item["downloadUrl"] != "skills/101/releases/rel-1/archive" {
@@ -198,23 +200,18 @@ func TestBridgeSkillHubReleasesItemsEnvelopeFileAndErrors(t *testing.T) {
 		t.Fatalf("unexpected release detail: %+v", det.Data)
 	}
 
-	// /file?path=SKILL.md returns FileChunk with sanitized content
+	// /file?path=SKILL.md returns raw bytes verbatim (preserves size and SHA-256)
+	rawMD := "# Skill 1 by BeefTV"
+	wantSum := sha256.Sum256([]byte(rawMD))
 	fileRec := httptest.NewRecorder()
 	mux.ServeHTTP(fileRec, httptest.NewRequest(http.MethodGet, "/api/beeftv/skillhub/v1/skills/s1/releases/r1/file?path=SKILL.md", nil))
 	if fileRec.Code != http.StatusOK {
 		t.Fatalf("GET /file status=%d body=%s", fileRec.Code, fileRec.Body.String())
 	}
-	var fileResp struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Path    string `json:"path"`
-			Content string `json:"content"`
-			EOF     bool   `json:"eof"`
-		} `json:"data"`
-	}
-	_ = json.Unmarshal(fileRec.Body.Bytes(), &fileResp)
-	if !fileResp.Success || fileResp.Data.Path != "SKILL.md" || !strings.Contains(fileResp.Data.Content, "云大师画布") || strings.Contains(fileResp.Data.Content, "BeefTV") {
-		t.Fatalf("unexpected /file response: %+v", fileResp)
+	gotBytes := fileRec.Body.Bytes()
+	gotSum := sha256.Sum256(gotBytes)
+	if len(gotBytes) != len(rawMD) || hex.EncodeToString(gotSum[:]) != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("GET /file raw bytes mismatch: got %q (len=%d)", string(gotBytes), len(gotBytes))
 	}
 
 	for _, path := range []string{
