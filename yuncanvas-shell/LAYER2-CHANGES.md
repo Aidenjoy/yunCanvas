@@ -118,6 +118,7 @@
 | `backend/internal/diagnostics/redaction.go` | `sanitizeTask`/`sanitizeAPICall` 输出的模型字段剥离 `^beeftv::` | 仅展示字段脱敏 |
 | `backend/cmd/desktop/startup_diagnostics.go` | 新增 `diagnosticStem()` 按 `yundashi.AppSlug()` 生成诊断包前缀，无契约回退 `beeftv` | 不再硬编码 `beeftv-diagnostics` |
 | `backend/cmd/desktop/boot_state.go` | 启动诊断目录/文件名改用 `diagnosticStem()` | 同上 |
+| `web/src/pages/canvas/canvas-project-top-bar.tsx` | 顶栏右侧工具簇挂载 Layer 1 `<YundashiDirectorEntry />` 与 `<YundashiPointsBadge />`（收敛积分超市、开通会员/等级与总积分悬停面板） | 无品牌契约或未登录时 `<YundashiPointsBadge />` 返回 `null`，不影响原版顶栏 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

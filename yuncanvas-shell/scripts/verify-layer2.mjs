@@ -106,7 +106,7 @@ const QUOTA = {
   'web/src/components/canvas/canvas-short-drama-entry.tsx': { add: 13, del: 1 },
   'web/src/components/canvas/canvas-subtitle-dialog.tsx': { add: 3, del: 0 },
   'web/src/components/canvas/canvas-timeline-inspector.tsx': { add: 3, del: 0 },
-  'web/src/pages/canvas/canvas-project-top-bar.tsx': { add: 3, del: 0 },
+  'web/src/pages/canvas/canvas-project-top-bar.tsx': { add: 5, del: 0 },
   'web/test/canvas-media-download.test.ts': { add: 1, del: 1 },
   'web/src/services/api/request.ts': { add: 18, del: 1 },
   'web/src/lib/canvas/canvas-batch-download.ts': { add: 1, del: 1 },

@@ -56,6 +56,7 @@ type Bridge struct {
 	keys    *keyPool
 	catalog *catalogCache
 	updater *UpdateManager
+	points  *pointsManager
 	sf      sfGroup
 }
 
