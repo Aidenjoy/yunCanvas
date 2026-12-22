@@ -338,7 +338,7 @@ func (b *Bridge) requireBridgeAuth(next http.HandlerFunc) http.HandlerFunc {
 		sess := b.session
 		b.mu.RUnlock()
 		if sess == nil || token == "" || !strings.HasPrefix(auth, "Bearer ") || token != sess.BridgeAPIKey {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			writeAuthExpired(w)
 			return
 		}
 		next(w, r)

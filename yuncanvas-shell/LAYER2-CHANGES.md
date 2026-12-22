@@ -99,6 +99,8 @@
 | `web/src/components/layout/beeftv-connection-provider.tsx` | 首次挂载检测到已连接时触发一次 `getBeefTVConnection({ refresh: true })` | 修复启动后 `/api/beeftv/connection` 一直返回过期 `balanceCny` 缓存 |
 | `backend/internal/skills/market_discovery.go` | 修复 `MarketSearch` 合并内置与远程技能时的分页偏移切片逻辑 | 防止第 2 页跳过远程前 5 条技能 |
 | `web/src/services/api/request.ts` | 新增 `POST /skills/market/install` 60s 请求超时白名单 | 避免下载安装远程技能包触发默认 4s 超时 |
+| `web/src/lib/generation-error-classifiers.ts` | 优先将 `auth_expired`/`revoked`/`连接已失效` 归类为 `auth`，品牌态文案去 API Key 措辞 | 修复 401/连接失效误报「模型不接受当前参数」 |
+| `web/src/components/generation/generation-failure-notice.tsx` | 挂载 `<YundashiReloginAction />` | 报错卡在品牌态 `auth` 错误下提供一键「重新登录」 |
 | `web/test/settings-assistant-model-row.test.tsx` | 更新默认模型行断言，确认「默认音频模型」行不再渲染 | 仅测试文件，不影响运行时 |
 | `plugin-packages/beeftv-plugin-market/client/index.js` | 市场卡片/详情/安装确认的作者、描述、仓库链接与标签做品牌与上游兜底（读取 `__YUNCANVAS_BRAND__`，过滤 `beeftv-plugin` 标签与上游仓库地址） | 无品牌契约时回退「当前应用」「未提供」，正常数据行为不变 |
 | `web/src/pages/plugins/plugin-documentation-modals.tsx` | 上传提示移除可见 `.beeftv-plugin` 字样（保留 `accept`），风险提示读品牌名；插件详情作者/描述补兜底并清洗上游品牌 | 无品牌契约时回退「当前应用」「未提供」「暂无简介」 |

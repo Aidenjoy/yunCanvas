@@ -55,7 +55,9 @@ export const LOCAL_TASK_ADMISSION_FAILURE: CategoryCopy = {
 export const UNSENT_PREPARATION_MARKER = "本次尚未开始生成";
 
 export const CATEGORY_COPY: Record<GenerationErrorCategory, CategoryCopy> = {
-    auth: { reason: "模型服务鉴权失败", action: "请检查 API Key 后重试" },
+    auth: typeof window !== "undefined" && Boolean((window as { __YUNCANVAS_BRAND__?: unknown }).__YUNCANVAS_BRAND__)
+        ? { reason: "登录状态已过期", action: "当前账号连接已失效，请重新登录后重试" }
+        : { reason: "模型服务鉴权失败", action: "请检查 API Key 后重试" },
     permission: { reason: "当前渠道没有使用该模型的权限", action: "请更换模型或检查渠道权限" },
     quota_user: { reason: "当前账号可用额度不足", action: "请检查账号余额，补充额度或调整令牌、套餐额度后重试" },
     quota_upstream: { reason: "模型供应商拒绝了计费或额度相关请求", action: "请到供应商核对账单与额度后，再决定是否重试" },
@@ -163,6 +165,7 @@ const PROVIDER_CODE_CATEGORIES: Record<string, GenerationErrorCategory> = {
     invalid_api_key: "auth",
     invalid_authentication: "auth",
     authentication_error: "auth",
+    auth_expired: "auth",
     unauthenticated: "auth",
     unauthorized: "auth",
     permission_denied: "permission",
@@ -494,6 +497,17 @@ export function categoryFromProviderMessage(raw: string): GenerationErrorCategor
     if (normalized.includes("url error") || normalized.includes("failed to download") || normalized.includes("cannot fetch") || normalized.includes("invalid image url") || normalized.includes("无法读取")) return "input_inaccessible";
     if (normalized.includes("too large") || normalized.includes("payload too large") || normalized.includes("过大") || /(?:request|payload).{0,24}(?:exceeds?|larger than)/i.test(normalized))
         return "input_too_large";
+    if (
+        normalized.includes("auth_expired") ||
+        normalized.includes("unauthorized") ||
+        normalized.includes("revoked") ||
+        normalized.includes("returned 401") ||
+        normalized.includes("连接已失效") ||
+        normalized.includes("请重新连接") ||
+        normalized.includes("登录状态已过期")
+    ) {
+        return "auth";
+    }
     if (normalized.includes("invalid") || normalized.includes("parameter") || normalized.includes("argument")) return "invalid_params";
     return "";
 }

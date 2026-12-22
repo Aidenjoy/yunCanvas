@@ -100,6 +100,8 @@ const QUOTA = {
   'web/src/lib/canvas/canvas-generation-config.ts': { add: 6, del: 4 },
   'web/src/lib/canvas/canvas-generation-title.ts': { add: 4, del: 1 },
   'web/src/lib/model-capabilities-video.ts': { add: 2, del: 1 },
+  'web/src/lib/generation-error-classifiers.ts': { add: 15, del: 1 },
+  'web/src/components/generation/generation-failure-notice.tsx': { add: 2, del: 0 },
   'web/src/components/canvas/canvas-folder-card.tsx': { add: 11, del: 1 },
   'web/src/components/layout/beeftv-connection-provider.tsx': { add: 8, del: 1 },
   'web/src/components/canvas/canvas-node-prompt-panel.tsx': { add: 16, del: 11 },

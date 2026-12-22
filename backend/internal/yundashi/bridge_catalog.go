@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -97,11 +98,15 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 	sess := b.session
 	b.mu.RUnlock()
 	if sess == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		writeAuthExpired(w)
 		return
 	}
 	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
 	_, etag, _ := b.catalog.get(r.Context())
+	if !b.isAuthenticated() {
+		writeAuthExpired(w)
+		return
+	}
 	if etag != "" {
 		w.Header().Set("X-BeefTV-Catalog-ETag", etag)
 	}
@@ -542,6 +547,10 @@ func (b *Bridge) handleTopupReconcile(w http.ResponseWriter, r *http.Request) {
 func (b *Bridge) handleModels(w http.ResponseWriter, r *http.Request) {
 	raw, etag, err := b.catalog.get(r.Context())
 	if err != nil {
+		if errors.Is(err, errUpstreamAuthExpired) {
+			writeAuthExpired(w)
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
