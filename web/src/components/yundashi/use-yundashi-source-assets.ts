@@ -5,11 +5,6 @@ import type { ExternalAssetSourceState } from "@/hooks/use-external-asset-source
 import type { ExternalAssetPickerReference } from "@/lib/plugins/plugin-types";
 import type { Asset } from "@/stores/use-asset-store";
 import {
-    importYundashiDirectorAssetToLocal,
-    listYundashiDirectorAssets,
-    type YundashiDirectorAssetItem,
-} from "./director-assets-api";
-import {
     importYundashiSourceAssetToLocal,
     listYundashiSourceAssets,
     uploadYundashiSourceAsset,
@@ -17,19 +12,15 @@ import {
 } from "./source-assets-api";
 
 const CLOUD_SOURCE_ID = "external:yundashi-cloud";
-const DIRECTOR_SOURCE_ID = "external:yundashi-director";
 const CLOUD_FOLDERS: AssetLibraryPickerFolder[] = [
     { id: CLOUD_SOURCE_ID, name: "云端源素材" },
-    { id: DIRECTOR_SOURCE_ID, name: "云导演实体库" },
 ];
 const CLOUD_LABELS: Record<string, string> = {
     [CLOUD_SOURCE_ID]: "云端源素材",
-    [DIRECTOR_SOURCE_ID]: "云导演实体库",
 };
 
 export function useYundashiSourceAssets(enabled: boolean): ExternalAssetSourceState {
     const [items, setItems] = useState<YundashiSourceAssetItem[]>([]);
-    const [directorItems, setDirectorItems] = useState<YundashiDirectorAssetItem[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
 
@@ -38,20 +29,15 @@ export function useYundashiSourceAssets(enabled: boolean): ExternalAssetSourceSt
         const controller = new AbortController();
         setLoading(true);
         setError("");
-        void Promise.all([
-            listYundashiSourceAssets({}, controller.signal),
-            listYundashiDirectorAssets({}, controller.signal).catch(() => ({ authenticated: true, items: [] as YundashiDirectorAssetItem[] })),
-        ])
-            .then(([res, dirRes]) => {
+        void listYundashiSourceAssets({}, controller.signal)
+            .then((res) => {
                 if (controller.signal.aborted) return;
                 if (!res.authenticated) {
                     setItems([]);
-                    setDirectorItems([]);
                     setError("请先登录账号以访问云端源素材");
                     return;
                 }
                 setItems(res.items);
-                setDirectorItems(dirRes.items);
             })
             .catch((err: unknown) => {
                 if (!controller.signal.aborted) {
@@ -65,8 +51,8 @@ export function useYundashiSourceAssets(enabled: boolean): ExternalAssetSourceSt
     }, [enabled]);
 
     const pickerItems = useMemo<AssetLibraryPickerItem[]>(
-        () => [
-            ...items.map((item) => ({
+        () =>
+            items.map((item) => ({
                 id: `${CLOUD_SOURCE_ID}:${item.id}`,
                 title: item.name || item.id,
                 category: CLOUD_SOURCE_ID,
@@ -88,44 +74,17 @@ export function useYundashiSourceAssets(enabled: boolean): ExternalAssetSourceSt
                     },
                 } as unknown as ExternalAssetPickerReference,
             })),
-            ...directorItems.map((item) => ({
-                id: `${DIRECTOR_SOURCE_ID}:${item.id}`,
-                title: item.name || item.id,
-                category: DIRECTOR_SOURCE_ID,
-                kindLabel: item.category === "character" ? "角色" : item.category === "scene" ? "场景" : "道具",
-                mediaKind: "image" as const,
-                imageUrl: item.thumbnailUrl || item.sourceUrl,
-                folderId: DIRECTOR_SOURCE_ID,
-                searchText: `${item.name} ${item.prompt}`,
-                external: {
-                    sourceId: DIRECTOR_SOURCE_ID,
-                    sourceName: "云导演实体库",
-                    item: {
-                        id: item.id,
-                        title: item.name || item.id,
-                        kind: "image",
-                        fileUrl: item.sourceUrl,
-                        thumbnailUrl: item.thumbnailUrl || item.sourceUrl,
-                    },
-                } as unknown as ExternalAssetPickerReference,
-            })),
-        ],
-        [items, directorItems],
+        [items],
     );
 
     const importExternalAsset = useCallback(
         async (reference: ExternalAssetPickerReference, signal?: AbortSignal): Promise<Asset> => {
             const refId = (reference.item as { id?: string } | undefined)?.id;
-            if ((reference as { sourceId?: string }).sourceId === DIRECTOR_SOURCE_ID) {
-                const matchedDir = directorItems.find((item) => item.id === refId);
-                if (!matchedDir) throw new Error("未找到对应的云导演实体");
-                return importYundashiDirectorAssetToLocal(matchedDir, signal);
-            }
             const matched = items.find((item) => item.id === refId);
             if (!matched) throw new Error("未找到对应的云端源素材");
             return importYundashiSourceAssetToLocal(matched, signal);
         },
-        [items, directorItems],
+        [items],
     );
 
     const uploadExternalFiles = useCallback(

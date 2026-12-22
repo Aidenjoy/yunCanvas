@@ -155,6 +155,7 @@ const HEAVY_CANVAS_DOCUMENT_TIMEOUT_MS = 180_000;
 const CANVAS_DOCUMENT_READ_TIMEOUT_MS = 30_000;
 const CANVAS_PROJECT_LIST_READ_TIMEOUT_MS = 20_000;
 const TASK_CREATE_TIMEOUT_MS = 30_000;
+const SKILL_MARKET_INSTALL_TIMEOUT_MS = 60_000;
 const DIRECTOR_OR_ESTIMATE_TIMEOUT_MS = 120_000;
 
 function isHeavyCanvasDocumentWrite(method: string, url: string) {
@@ -188,6 +189,10 @@ function isDirectorOrGenerationEstimate(url: string) {
     return /^\/yundashi\/director(?:\/|[?#]|$)/.test(url) || /^\/ops\/generation\.estimate(?:[?#]|$)/.test(url);
 }
 
+function isSkillMarketInstall(method: string, url: string) {
+    return method === "post" && /^\/skills\/market\/install(?:[?#]|$)/.test(url);
+}
+
 function send<T>(method: string, url: string, data?: unknown, config?: HttpRequestConfig) {
     const defaultTimeout = isHeavyCanvasDocumentWrite(method, url)
         ? HEAVY_CANVAS_DOCUMENT_TIMEOUT_MS
@@ -197,9 +202,11 @@ function send<T>(method: string, url: string, data?: unknown, config?: HttpReque
             ? CANVAS_PROJECT_LIST_READ_TIMEOUT_MS
             : isDirectorOrGenerationEstimate(url)
               ? DIRECTOR_OR_ESTIMATE_TIMEOUT_MS
-              : isTaskCreate(method, url)
-                ? TASK_CREATE_TIMEOUT_MS
-                : undefined;
+              : isSkillMarketInstall(method, url)
+                ? SKILL_MARKET_INSTALL_TIMEOUT_MS
+                : isTaskCreate(method, url)
+                  ? TASK_CREATE_TIMEOUT_MS
+                  : undefined;
     const timeout = config?.timeout ?? defaultTimeout;
     return request<T>(apiClient.request<BackendEnvelope<T>>({ method, url, data, ...(timeout !== undefined ? { timeout } : {}), ...config }));
 }

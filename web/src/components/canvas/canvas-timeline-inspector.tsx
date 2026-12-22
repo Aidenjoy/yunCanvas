@@ -4,7 +4,6 @@ import { Captions, Clapperboard, Scissors, Volume2, Wand2 } from "lucide-react";
 import type { CanvasTheme } from "@/lib/canvas-theme";
 import { MIN_CLIP_DURATION_MS, formatTimelineTime } from "@/lib/timeline/timeline-view";
 import type { TimelineClip, TimelineProject } from "@/types/timeline";
-import { YundashiCloudRenderButton } from "@/components/yundashi/yundashi-cloud-render-button";
 
 export type CanvasTimelineInspectorProps = {
     draft: TimelineProject;
@@ -267,7 +266,6 @@ export function CanvasTimelineInspector({
                     <Button size="small" type="primary" icon={<Clapperboard className="size-3.5" />} loading={exporting} disabled={!hasRenderableMedia} onClick={onExport}>
                         导出成片
                     </Button>
-                    <YundashiCloudRenderButton draft={draft} disabled={exporting || !hasRenderableMedia} />
                     <Button size="small" icon={<Wand2 className="size-3.5" />} loading={exporting} disabled={!hasRenderableMedia} onClick={onCreateAssembledNode}>
                         生成新片段
                     </Button>

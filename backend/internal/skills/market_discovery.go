@@ -19,7 +19,17 @@ func (s *Service) MarketSearch(ctx context.Context, query string, page, pageSize
 	if err != nil {
 		return nil, err
 	}
-	result, err := client.Search(ctx, query, "beeftv", []string{"beeftv.canvas"}, page, pageSize)
+	fetchPage, fetchSize := page, pageSize
+	if len(builtins) > 0 {
+		fetchPage = 1
+		if needed := page * pageSize; needed > fetchSize {
+			fetchSize = needed
+		}
+		if fetchSize > 100 {
+			fetchSize = 100
+		}
+	}
+	result, err := client.Search(ctx, query, "beeftv", []string{"beeftv.canvas"}, fetchPage, fetchSize)
 	if len(builtins) == 0 {
 		return result, err
 	}
@@ -30,10 +40,15 @@ func (s *Service) MarketSearch(ctx context.Context, query string, page, pageSize
 		builtinItems = append(builtinItems, builtinReleaseToSearchItem(rel))
 	}
 	if err != nil {
-		if page == 1 {
-			return &skillhub.SearchResult{Items: builtinItems, Total: len(builtinItems), Page: page, PageSize: pageSize, Target: "beeftv"}, nil
+		start := (page - 1) * pageSize
+		if start >= len(builtinItems) {
+			return nil, err
 		}
-		return nil, err
+		end := start + pageSize
+		if end > len(builtinItems) {
+			end = len(builtinItems)
+		}
+		return &skillhub.SearchResult{Items: builtinItems[start:end], Total: len(builtinItems), Page: page, PageSize: pageSize, Target: "beeftv"}, nil
 	}
 	filteredRemote := make([]skillhub.SearchItem, 0, len(result.Items))
 	removedCount := 0
@@ -44,17 +59,20 @@ func (s *Service) MarketSearch(ctx context.Context, query string, page, pageSize
 		}
 		filteredRemote = append(filteredRemote, item)
 	}
-	if page == 1 {
-		combined := make([]skillhub.SearchItem, 0, len(builtinItems)+len(filteredRemote))
-		combined = append(combined, builtinItems...)
-		combined = append(combined, filteredRemote...)
-		if len(combined) > pageSize {
-			combined = combined[:pageSize]
-		}
-		result.Items = combined
-	} else {
-		result.Items = filteredRemote
+	combined := make([]skillhub.SearchItem, 0, len(builtinItems)+len(filteredRemote))
+	combined = append(combined, builtinItems...)
+	combined = append(combined, filteredRemote...)
+	start := (page - 1) * pageSize
+	if start > len(combined) {
+		start = len(combined)
 	}
+	end := start + pageSize
+	if end > len(combined) {
+		end = len(combined)
+	}
+	result.Items = combined[start:end]
+	result.Page = page
+	result.PageSize = pageSize
 	result.Total = result.Total - removedCount + len(builtinItems)
 	return result, nil
 }

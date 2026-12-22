@@ -410,3 +410,52 @@ func TestFetchCatalogModelsSkipsUnauthenticatedRequestAndRetriesAfter401(t *test
 		t.Fatalf("expected upstream hit for stale key, got 0")
 	}
 }
+
+func TestBridgeCatalog401ReturnsAuthExpiredAndInvalidatesSession(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/modelsinfo/canvas":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{
+		DesktopToken:   "dt-expired",
+		LanguageAPIKey: "sk-expired",
+		UserID:         1,
+		Username:       "u",
+	})
+	b.catalog = newCatalogCache(b)
+
+	// handleModels must return HTTP 401 with auth_expired (never 502)
+	rec := httptest.NewRecorder()
+	b.handleModels(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("handleModels status = %d, want 401 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal 401 body: %v", err)
+	}
+	if body.Error.Code != "auth_expired" || body.Error.Type != "authentication_error" {
+		t.Fatalf("unexpected error body: %+v", body)
+	}
+
+	// Session must be invalidated so handleGetConnection returns 401 auth_expired
+	if b.isAuthenticated() {
+		t.Fatalf("expected session to be invalidated after upstream 401")
+	}
+	connRec := httptest.NewRecorder()
+	b.handleGetConnection(connRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+	if connRec.Code != http.StatusUnauthorized {
+		t.Fatalf("handleGetConnection status = %d, want 401", connRec.Code)
+	}
+}

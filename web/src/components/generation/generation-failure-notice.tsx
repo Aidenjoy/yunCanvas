@@ -2,6 +2,7 @@ import { ArrowUpRight, CheckCircle2, Copy, CopyPlus, Eye, Image as ImageIcon, Mu
 import { useState } from "react";
 
 import { CachedResourceImage } from "@/components/cached-resource-image";
+import { YundashiReloginAction } from "@/components/yundashi/yundashi-relogin-action";
 import { formatGenerationDiagnostics, formatUpstreamFailureDetail, type GenerationFailureContext, type GenerationFailureExplanation } from "@/lib/generation-error";
 import type { FailureBillingBadge, FailureReferenceTarget } from "@/lib/generation-failure-ux";
 import { getDiagnosticTraceId } from "@/services/diagnostics/client-diagnostics";
@@ -205,6 +206,7 @@ export function GenerationFailureNotice({
                         {explanation.uncertain ? "查看原任务" : "查看详情"}
                     </button>
                 ) : null}
+                <YundashiReloginAction category={explanation.category} />
                 {showInlineCopyDiagnostics ? (
                     <button
                         type="button"

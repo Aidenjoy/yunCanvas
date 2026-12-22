@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { listYundashiArkAssets, normalizeArkSourceUrl, syncYundashiArkAsset, type ArkVirtualAssetStatus } from "./ark-assets-api";
 import { YundashiArkAssetsPanel } from "./yundashi-ark-assets-panel";
-import { YundashiDirectorAssetsPanel } from "./yundashi-director-assets-panel";
 import {
     importYundashiSourceAssetToLocal,
     listYundashiSourceAssets,
@@ -16,7 +15,7 @@ import {
 export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => void }) {
     const { message } = App.useApp();
     const { connect } = useBeefTVConnection();
-    const [activeTab, setActiveTab] = useState<"source" | "director" | "ark">("source");
+    const [activeTab, setActiveTab] = useState<"source" | "ark">("source");
     const [mediaType, setMediaType] = useState<string>("all");
     const [keyword, setKeyword] = useState("");
     const [items, setItems] = useState<YundashiSourceAssetItem[]>([]);
@@ -153,10 +152,9 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         <div>
             <Segmented
                 value={activeTab}
-                onChange={(val) => setActiveTab(val as "source" | "director" | "ark")}
+                onChange={(val) => setActiveTab(val as "source" | "ark")}
                 options={[
                     { label: "云端源素材", value: "source" },
-                    { label: "云导演实体库", value: "director" },
                     { label: "方舟素材库", value: "ark" },
                 ]}
             />
@@ -168,15 +166,6 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
             <div className="flex flex-col gap-4 pt-2">
                 {tabHeader}
                 <YundashiArkAssetsPanel authenticated={authenticated} />
-            </div>
-        );
-    }
-
-    if (activeTab === "director") {
-        return (
-            <div className="flex flex-col gap-4 pt-2">
-                {tabHeader}
-                <YundashiDirectorAssetsPanel onImported={onImported} />
             </div>
         );
     }

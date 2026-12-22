@@ -36,6 +36,7 @@ type RuntimeContract struct {
 	Insecure          bool            `json:"insecure"`
 	UtokenOnly        bool            `json:"utokenOnly"`
 	HideUpstreamLinks bool            `json:"hideUpstreamLinks"`
+	GatewayDebugLog   bool            `json:"gatewayDebugLog,omitempty"`
 	AppVersion        string          `json:"appVersion"`
 	UpdateFeedURL     *string         `json:"updateFeedUrl"`
 	Update            *UpdateContract `json:"update"`
@@ -185,6 +186,19 @@ func (c RuntimeContract) EffectiveSkillHubBaseURL() string {
 		return v
 	}
 	return c.EffectiveBaseURL()
+}
+
+// EffectiveGatewayDebugLog returns whether upstream gateway JSONL debug logging is enabled.
+// YUNDASHI_GATEWAY_LOG (1|true / 0|false) takes precedence over the profile setting.
+func (c RuntimeContract) EffectiveGatewayDebugLog() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("YUNDASHI_GATEWAY_LOG"))) {
+	case "1", "true":
+		return true
+	case "0", "false":
+		return false
+	default:
+		return c.GatewayDebugLog
+	}
 }
 
 // ManagedOrigin returns the active managed origin (loopback bridge if set, else EffectiveBaseURL),

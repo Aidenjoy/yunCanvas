@@ -159,22 +159,31 @@ func StartBridge(dataDir string) (*Bridge, error) {
 		origin:   origin,
 		jar:      jar,
 		httpClient: &http.Client{
-			Jar:     jar,
-			Timeout: 30 * time.Second,
+			Jar:       jar,
+			Timeout:   30 * time.Second,
+			Transport: nil,
 		},
 		tokenClient: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout:   30 * time.Second,
+			Transport: nil,
 		},
 		mediaClient: &http.Client{
-			Timeout: mediaUpstreamTimeout,
+			Timeout:   mediaUpstreamTimeout,
+			Transport: nil,
 		},
 		uploadClient: &http.Client{
-			Jar:     jar,
-			Timeout: mediaUploadTimeout,
+			Jar:       jar,
+			Timeout:   mediaUploadTimeout,
+			Transport: nil,
 		},
 		pending: make(map[string]*pendingAuth),
 		uploads: make(map[string]*uploadTicket),
 	}
+	tr := b.upstreamTransport()
+	b.httpClient.Transport = tr
+	b.tokenClient.Transport = tr
+	b.mediaClient.Transport = tr
+	b.uploadClient.Transport = tr
 	b.keys = newKeyPool(b)
 	b.catalog = newCatalogCache(b)
 	_ = b.loadSession()
@@ -339,7 +348,7 @@ func (b *Bridge) requireBridgeAuth(next http.HandlerFunc) http.HandlerFunc {
 		sess := b.session
 		b.mu.RUnlock()
 		if sess == nil || token == "" || !strings.HasPrefix(auth, "Bearer ") || token != sess.BridgeAPIKey {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			writeAuthExpired(w)
 			return
 		}
 		next(w, r)
@@ -401,8 +410,8 @@ func (b *Bridge) resetCookieJarLocked() {
 		uploadTimeout = b.uploadClient.Timeout
 	}
 	b.jar = jar
-	b.httpClient = &http.Client{Jar: jar, Timeout: sessionTimeout}
-	b.uploadClient = &http.Client{Jar: jar, Timeout: uploadTimeout}
+	b.httpClient = &http.Client{Jar: jar, Timeout: sessionTimeout, Transport: b.upstreamTransport()}
+	b.uploadClient = &http.Client{Jar: jar, Timeout: uploadTimeout, Transport: b.upstreamTransport()}
 }
 
 func (b *Bridge) clearSession() {
