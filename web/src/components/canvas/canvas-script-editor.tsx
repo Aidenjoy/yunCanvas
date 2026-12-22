@@ -9,7 +9,6 @@ import { createStoryboardRow } from "@/lib/canvas/canvas-project-domain";
 import { applyAssetsToStoryboardRows, collectSelectedBindableAssetNodes } from "@/lib/canvas/canvas-storyboard-assets";
 import { resolveStoryboardVisibleColumns } from "@/lib/canvas/canvas-storyboard-columns";
 import type { CanvasNodeData, StoryboardColumn, StoryboardRow, StoryboardVideoInputMode } from "@/types/canvas";
-import { YundashiScriptToolsMenu } from "@/components/yundashi/yundashi-script-tools-menu";
 
 const EMPTY_STORYBOARD_ROWS: StoryboardRow[] = [];
 
@@ -228,7 +227,6 @@ export function CanvasScriptEditor({
                 <Button icon={<Plus className="size-4" />} disabled={readOnly} onClick={() => onUpdateRows([...rows, createStoryboardRow(rows.length + 1)])}>
                     新增镜头
                 </Button>
-                <YundashiScriptToolsMenu rows={rows} disabled={readOnly} onUpdateRows={onUpdateRows} />
                 <Button icon={<ImageIcon className="size-4" />} disabled={readOnly || !targetRowIds.length} onClick={() => onGenerateImages(targetRowIds)}>
                     {storyboardEditorImageButtonLabel(videoInputMode, selectedIds.length, filteredRows.length)}
                 </Button>

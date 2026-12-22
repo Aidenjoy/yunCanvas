@@ -645,11 +645,14 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 		c.JSON(http.StatusOK, gin.H{"code": 0, "data": item, "msg": "ok"})
 	})
 
-	registerDirectorAssetRoutes(api, b)
-	registerDirectorPipelineRoutes(api, b)
-	registerDirectorEditRoutes(api, b)
 	registerCanvasToolRoutes(api, b)
 	registerArkAssetRoutes(api, b)
 	registerPromptTemplateRoutes(api, b)
 	registerUpdateRoutes(api, b)
+}
+
+func (b *Bridge) isAuthenticated() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.session != nil
 }

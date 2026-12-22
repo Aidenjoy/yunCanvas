@@ -4,7 +4,6 @@ import { Check, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Columns2, Cop
 import { App, Button, Dropdown, Tooltip } from "antd";
 
 import { BrandLogoFrame } from "@/components/brand/brand-logo";
-import { YundashiDirectorEntry } from "@/components/yundashi/yundashi-director-entry";
 import { canvasDockStyle } from "@/lib/canvas/canvas-aceternity-style";
 import type { CanvasContextSummary } from "@/lib/canvas/canvas-context-summary";
 import type { CanvasShortDramaProgress } from "@/lib/canvas/canvas-short-drama";
@@ -410,7 +409,6 @@ export function CanvasTopBar({
                 ) : null}
 
                 <div className="canvas-topbar-cluster canvas-topbar-local-cluster pointer-events-auto hidden items-center gap-1 lg:flex" style={dockStyle}>
-                    <YundashiDirectorEntry compact />
                     {onOpenTimeline ? (
                         <Button
                             type="text"

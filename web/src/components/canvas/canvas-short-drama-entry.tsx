@@ -8,7 +8,6 @@ import type { CanvasShortDramaProgress, CanvasShortDramaStepId } from "@/lib/can
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 import { YundashiAgentDraftButton } from "@/components/yundashi/yundashi-agent-draft-button";
-import { YundashiDirectorEntry } from "@/components/yundashi/yundashi-director-entry";
 
 export function CanvasLinkedProjectEmptyState({ projectName, hasChapter, onAddFirstChapter, onOpenAssets, onAddText }: { projectName: string; hasChapter: boolean; onAddFirstChapter: () => void; onOpenAssets: () => void; onAddText: () => void }) {
     const theme = canvasThemes[useActiveTheme()];
@@ -65,7 +64,6 @@ export function CanvasShortDramaEmptyState({ onCreatePipeline, onStartFreeform, 
                     />
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                    <YundashiDirectorEntry />
                     <YundashiAgentDraftButton />
                     <Dropdown
                         trigger={["click"]}
@@ -133,7 +131,6 @@ export function CanvasFreeformEmptyState({ commands, onOpenAssistant }: { comman
                     </button>
                 ) : null}
                 <div className="pointer-events-auto mt-2.5 flex flex-wrap items-center justify-center gap-2" onDoubleClick={(event) => event.stopPropagation()}>
-                    <YundashiDirectorEntry />
                     <YundashiAgentDraftButton />
                 </div>
                 {showQuickStarts ? <div className="mt-6 grid w-full max-w-[984px] grid-cols-2 gap-2 sm:grid-cols-4">
@@ -264,7 +261,6 @@ export function CanvasShortDramaGuide({ progress, collapsed, onToggle, onSkip, o
                 </div>
             </div>
             <div className="mx-1 flex shrink-0 items-center gap-2" onDoubleClick={(event) => event.stopPropagation()}>
-                <YundashiDirectorEntry compact />
                 <YundashiAgentDraftButton />
             </div>
             <span className="mx-1 h-4 w-px shrink-0" style={{ background: theme.toolbar.border }} />
