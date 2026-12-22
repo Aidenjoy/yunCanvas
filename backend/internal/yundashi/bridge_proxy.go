@@ -27,6 +27,7 @@ func (b *Bridge) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proxy := &httputil.ReverseProxy{
+		Transport:     b.upstreamTransport(),
 		FlushInterval: -1, // Unbuffered SSE / streaming passthrough
 		Director: func(req *http.Request) {
 			req.URL.Scheme = target.Scheme

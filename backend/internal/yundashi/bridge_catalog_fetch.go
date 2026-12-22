@@ -125,6 +125,8 @@ func (c *catalogCache) fetchCatalogModels(ctx context.Context, sess *persistedSe
 			if refreshedKeys := collectSessionCatalogKeys(sess); len(refreshedKeys) > 0 {
 				runKeys(refreshedKeys)
 			}
+		} else {
+			log.Printf("[yundashi] catalog 401 session refresh failed: err=%v", redactGatewayText(err.Error()))
 		}
 	}
 	if succeededCount > 0 {
