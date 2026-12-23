@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-var errUpstreamAuthExpired = errors.New("登录状态已过期，请重新登录")
+var (
+	errUpstreamAuthExpired = errors.New("登录状态已过期，请重新登录")
+	errNoModelKeys         = errors.New("当前账号暂未配置可用模型密钥")
+)
 
 func writeAuthExpired(w http.ResponseWriter) {
 	writeJSON(w, http.StatusUnauthorized, map[string]any{
@@ -23,17 +26,28 @@ func writeAuthExpired(w http.ResponseWriter) {
 	})
 }
 
-func (b *Bridge) invalidateExpiredSession() {
+func (b *Bridge) clearCatalogCache() {
+	if b.catalog == nil {
+		return
+	}
+	b.catalog.mu.Lock()
+	b.catalog.modelsRaw = nil
+	b.catalog.etag = ""
+	b.catalog.expiresAt = time.Time{}
+	b.catalog.mu.Unlock()
+}
+
+func (b *Bridge) invalidateExpiredSession(expected *persistedSession) {
 	b.mu.Lock()
+	if expected != nil {
+		if b.session == nil || (b.session != expected && b.session.BridgeAPIKey != expected.BridgeAPIKey) {
+			b.mu.Unlock()
+			return
+		}
+	}
 	b.session = nil
 	b.mu.Unlock()
-	if b.catalog != nil {
-		b.catalog.mu.Lock()
-		b.catalog.modelsRaw = nil
-		b.catalog.etag = ""
-		b.catalog.expiresAt = time.Time{}
-		b.catalog.mu.Unlock()
-	}
+	b.clearCatalogCache()
 }
 
 type rawCatalogModel struct {
@@ -78,7 +92,10 @@ func (c *catalogCache) fetchCatalogModels(ctx context.Context, sess *persistedSe
 		}
 	}
 	if len(keys) == 0 {
-		return nil, errUpstreamAuthExpired
+		if sess == nil {
+			return nil, errUpstreamAuthExpired
+		}
+		return nil, errNoModelKeys
 	}
 
 	var merged []rawCatalogModel
@@ -146,7 +163,7 @@ func (c *catalogCache) fetchCatalogModels(ctx context.Context, sess *persistedSe
 		return items, nil
 	}
 	if succeededCount == 0 && saw401 {
-		c.bridge.invalidateExpiredSession()
+		c.bridge.invalidateExpiredSession(sess)
 		return nil, fmt.Errorf("%w: %v", errUpstreamAuthExpired, lastErr)
 	}
 	return nil, lastErr

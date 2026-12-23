@@ -251,6 +251,7 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	b.session = sess
 	b.resetCookieJarLocked()
 	b.mu.Unlock()
+	b.clearCatalogCache()
 	b.clearLocalKeyUnavailableResults()
 	_ = b.saveSession(sess)
 
