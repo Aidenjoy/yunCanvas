@@ -297,8 +297,8 @@ func TestMediaSubmitKeyUnavailableReturns400WithoutUpstreamCall(t *testing.T) {
 	if resp.Error.Code != "local_key_unavailable" || resp.Error.Category != "auth" {
 		t.Fatalf("unexpected error envelope: %+v", resp.Error)
 	}
-	if !strings.Contains(resp.Error.UserMessage, "视频密钥") {
-		t.Fatalf("user_message 应说明缺少视频密钥, got %q", resp.Error.UserMessage)
+	if !strings.Contains(resp.Error.UserMessage, "模型密钥") {
+		t.Fatalf("user_message 应说明缺少模型密钥, got %q", resp.Error.UserMessage)
 	}
 	if tokenCalls.Load() != 0 {
 		t.Fatalf("不应再调用 /api/token/*, got %d", tokenCalls.Load())

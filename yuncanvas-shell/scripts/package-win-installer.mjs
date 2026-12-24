@@ -326,6 +326,7 @@ if (rcedit) {
     '--set-version-string', 'ProductName', runtime.productName,
     '--set-version-string', 'FileDescription', runtime.productName,
     '--set-version-string', 'CompanyName', runtime.productName,
+    '--set-version-string', 'LegalCopyright', runtime.productName,
   ]
   const rcRes = spawnSync(rcedit, rcArgs, { stdio: 'inherit', shell: false })
   if (rcRes.status !== 0) {
@@ -398,7 +399,7 @@ const iconPath = join(SHELL_ROOT, 'assets', 'icon.ico')
 console.log(`[package-win-installer] compiling NSIS via ${makensis}`)
 const res = spawnSync(
   makensis,
-  [`/DVERSION=${version}`, `/DPAYLOAD=${payloadDir}`, `/DROOTFILES=${rootFilesPath}`, `/DOUTPUT=${outExe}`, `/DICON=${iconPath}`, nsiScript],
+  [`/DVERSION=${version}`, `/DPRODUCT_NAME=${runtime.productName}`, `/DPAYLOAD=${payloadDir}`, `/DROOTFILES=${rootFilesPath}`, `/DOUTPUT=${outExe}`, `/DICON=${iconPath}`, nsiScript],
   { stdio: 'inherit', shell: false },
 )
 if (res.status !== 0) {

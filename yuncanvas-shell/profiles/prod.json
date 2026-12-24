@@ -1,8 +1,10 @@
 {
   "version": 1,
   "env": "prod",
-  "productName": "云大师画布",
-  "shortName": "云大师画布",
+  "productName": "PLAVO",
+  "shortName": "PLAVO",
+  "installerPrefix": "PLAVO",
+  "brandSlug": "plavo",
   "appId": "com.yundashi.canvas",
   "protocolScheme": "yundashi-canvas",
   "artifactPrefix": "YundashiCanvas",
@@ -20,12 +22,12 @@
     "cliName": "yuncanvas",
     "skillPrefix": "yuncanvas",
     "envPrefix": "YUNCANVAS",
-    "displayName": "云大师画布"
+    "displayName": "PLAVO"
   },
   "appVersion": "1.1.0",
-  "updateFeedUrl": "https://canvas.yundashi.com/api/v2/releases/latest",
+  "updateFeedUrl": "https://token.yundashi.com/api/v2/releases/latest",
   "update": {
-    "feedUrl": "https://canvas.yundashi.com/api/v2/releases/latest",
+    "feedUrl": "https://token.yundashi.com/api/v2/releases/latest",
     "releaseTypes": {
       "windows": "desktop-windows",
       "darwin-arm64": "desktop-macos-arm64",

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -187,14 +188,9 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var tokenResp struct {
-		AccessToken    string            `json:"access_token"`
-		LanguageAPIKey string            `json:"language_api_key"`
-		ImageAPIKey    string            `json:"image_api_key"`
-		VideoAPIKey    string            `json:"video_api_key"`
-		VideoModel     string            `json:"video_model"`
-		Video4K        bool              `json:"video_4k"`
-		VideoAPIKeys   []DesktopVideoKey `json:"video_api_keys"`
-		User           struct {
+		AccessToken string `json:"access_token"`
+		APIKey      string `json:"api_key"`
+		User        struct {
 			ID          int    `json:"id"`
 			Username    string `json:"username"`
 			DisplayName string `json:"display_name"`
@@ -206,46 +202,14 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	videoKeys := make([]DesktopVideoKey, 0, len(tokenResp.VideoAPIKeys))
-	for _, vk := range tokenResp.VideoAPIKeys {
-		key := strings.TrimSpace(vk.APIKey)
-		if key == "" {
-			continue
-		}
-		videoKeys = append(videoKeys, DesktopVideoKey{
-			Model:   strings.TrimSpace(vk.Model),
-			APIKey:  key,
-			Video4K: vk.Video4K,
-		})
-	}
-	legacyKey := strings.TrimSpace(tokenResp.VideoAPIKey)
-	legacyModel := strings.TrimSpace(tokenResp.VideoModel)
-	legacy4K := tokenResp.Video4K
-	if len(videoKeys) == 0 && legacyKey != "" {
-		videoKeys = []DesktopVideoKey{{
-			Model:   legacyModel,
-			APIKey:  legacyKey,
-			Video4K: legacy4K,
-		}}
-	} else if legacyKey == "" && len(videoKeys) > 0 {
-		legacyKey = videoKeys[0].APIKey
-		legacyModel = videoKeys[0].Model
-		legacy4K = videoKeys[0].Video4K
-	}
-
 	sess := &persistedSession{
-		DesktopToken:   tokenResp.AccessToken,
-		LanguageAPIKey: tokenResp.LanguageAPIKey,
-		ImageAPIKey:    strings.TrimSpace(tokenResp.ImageAPIKey),
-		VideoAPIKey:    legacyKey,
-		VideoModel:     legacyModel,
-		Video4K:        legacy4K,
-		VideoKeys:      videoKeys,
-		BridgeAPIKey:   "sk-yundashi-" + randomHex(16),
-		UserID:         tokenResp.User.ID,
-		Username:       tokenResp.User.Username,
-		DisplayName:    tokenResp.User.DisplayName,
-		Group:          tokenResp.User.Group,
+		DesktopToken: tokenResp.AccessToken,
+		APIKey:       strings.TrimSpace(tokenResp.APIKey),
+		BridgeAPIKey: "sk-yundashi-" + randomHex(16),
+		UserID:       tokenResp.User.ID,
+		Username:     tokenResp.User.Username,
+		DisplayName:  tokenResp.User.DisplayName,
+		Group:        tokenResp.User.Group,
 	}
 	b.mu.Lock()
 	b.session = sess
@@ -269,9 +233,16 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	target.QuotaPerUnit = 500000
 	b.mu.Unlock()
 
+	brandName := strings.TrimSpace(b.contract.ProductName)
+	if brandName == "" {
+		brandName = strings.TrimSpace(ProductName())
+	}
+	if brandName == "" {
+		brandName = "PLAVO"
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`<!doctype html><html><meta charset="utf-8"><title>授权成功</title><body style="font-family:sans-serif;text-align:center;padding:48px;"><h2>授权成功，可返回云大师画布</h2></body></html>`))
+	_, _ = w.Write([]byte(`<!doctype html><html><meta charset="utf-8"><title>授权成功</title><body style="font-family:sans-serif;text-align:center;padding:48px;"><h2>授权成功，可返回` + html.EscapeString(brandName) + `</h2></body></html>`))
 }
 
 func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
@@ -302,12 +273,19 @@ func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	if displayName == "" {
 		displayName = sess.Username
 	}
+	keyName := strings.TrimSpace(b.contract.ProductName)
+	if keyName == "" {
+		keyName = strings.TrimSpace(ProductName())
+	}
+	if keyName == "" {
+		keyName = "PLAVO"
+	}
 	payload := map[string]any{
 		"api_key":  sess.BridgeAPIKey,
 		"base_url": b.origin + "/v1",
 		"market":   "enterprise",
 		"group":    "enterprise",
-		"key_name": "云大师画布",
+		"key_name": keyName,
 		"token_id": sess.UserID,
 		"account": map[string]any{
 			"id":           sess.UserID,

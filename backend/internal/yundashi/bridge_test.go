@@ -52,13 +52,11 @@ func TestBridgeEndToEnd(t *testing.T) {
 			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 			_ = base64.RawURLEncoding.EncodeToString(sum[:])
 			writeJSON(w, http.StatusOK, map[string]any{
-				"access_token":     "dt-access-token-xyz",
-				"token_type":       "Bearer",
-				"expires_in":       7776000,
-				"language_api_key": "sk-lang-123",
-				"image_api_key":    "sk-img-123",
-				"video_api_key":    "sk-video-99",
-				"video_model":      "doubao-seedance-1-0-pro",
+				"access_token": "dt-access-token-xyz",
+				"token_type":   "Bearer",
+				"expires_in":   7776000,
+				"api_key":      "sk-unified-123",
+				"video_model":  "doubao-seedance-1-0-pro",
 				"user": map[string]any{
 					"id":           42,
 					"username":     "alice",
@@ -120,7 +118,7 @@ func TestBridgeEndToEnd(t *testing.T) {
 			writeJSON(w, http.StatusOK, map[string]any{"id": "f1", "content_url": "https://tos.example.com/f1.png"})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
-			if r.Header.Get("Authorization") != "Bearer sk-video-99" {
+			if r.Header.Get("Authorization") != "Bearer sk-unified-123" {
 				http.Error(w, "wrong sk key: "+r.Header.Get("Authorization"), http.StatusForbidden)
 				return
 			}

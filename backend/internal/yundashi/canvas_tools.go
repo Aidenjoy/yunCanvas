@@ -144,7 +144,7 @@ func mapCanvasUpstreamError(status int, rawMsg string) *canvasToolError {
 		return &canvasToolError{
 			Status:  http.StatusPreconditionFailed,
 			Code:    "TEXT_MODEL_NOT_CONFIGURED",
-			Message: "尚未配置云导演文本模型，请先在云导演设置中配置文本模型",
+			Message: "尚未配置文本模型，请先在模型设置中配置文本模型",
 		}
 	}
 	if msg == "" {

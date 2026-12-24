@@ -14,6 +14,48 @@ if (process.platform === 'win32') {
 const args = process.argv.slice(2)
 const cmd = args[0] || 'check'
 
+function findRcedit(baseDir = '', maxDepth = 3) {
+  if (process.env.RCEDIT_PATH && existsSync(process.env.RCEDIT_PATH)) return process.env.RCEDIT_PATH
+  const dir = baseDir || (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'electron-builder', 'Cache', 'winCodeSign') : '')
+  if (!dir || !existsSync(dir) || maxDepth < 0) return null
+  let entries
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return null }
+  for (const e of entries) {
+    if (e.isFile() && e.name.toLowerCase() === 'rcedit-x64.exe') return join(dir, e.name)
+  }
+  for (const e of entries) {
+    if (e.isDirectory()) {
+      const found = findRcedit(join(dir, e.name), maxDepth - 1)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function applyWindowsVersionInfo(exePath, runtime) {
+  const rcedit = findRcedit()
+  if (!rcedit) {
+    console.warn('[yuncanvas:build] rcedit-x64.exe not found; skipping VersionInfo injection')
+    return
+  }
+  const version = runtime.appVersion || '1.0.0'
+  const ver4 = /^\d+\.\d+\.\d+$/.test(version) ? `${version}.0` : version
+  const rcArgs = [
+    exePath,
+    '--set-file-version', ver4,
+    '--set-product-version', ver4,
+    '--set-version-string', 'ProductName', runtime.productName,
+    '--set-version-string', 'FileDescription', runtime.productName,
+    '--set-version-string', 'CompanyName', runtime.productName,
+    '--set-version-string', 'LegalCopyright', runtime.productName,
+  ]
+  const res = spawnSync(rcedit, rcArgs, { stdio: 'inherit', shell: false })
+  if (res.status !== 0) {
+    throw new Error(`[yuncanvas:build] rcedit failed (${res.status}) on ${exePath}`)
+  }
+  console.log(`[yuncanvas:build] applied VersionInfo to ${exePath} (ProductName=${runtime.productName}, Version=${ver4})`)
+}
+
 function cleanDesktopSyso() {
   const desktopDir = join(REPO_ROOT, 'backend/cmd/desktop')
   if (!existsSync(desktopDir)) return
@@ -60,6 +102,9 @@ function verifyDistBranding(runtime) {
     'BEEF CREATIVE',
     'Sunnyender-org/beeftv-plugins',
     'beeftv.cn / beeftv.app',
+    '云大师画布',
+    '云导演',
+    '云剪辑',
   ]
   const hits = []
   // 静态资源回归：这两张上游二维码图已无引用，但会被 vite 的 publicDir 原样拷进 dist，
@@ -436,6 +481,8 @@ try {
     // 直接校验 wails 产物里的图标资源：尺寸帧、32bpp、图标组 bytesInRes 与真实资源长度、
     // 以及与 assets/icon.ico 的像素一致性。坏图标不进安装包。
     if (platformFlag.startsWith('windows')) {
+      const builtExe = join(REPO_ROOT, 'backend/cmd/desktop/build/bin', `${runtime.artifactPrefix}.exe`)
+      applyWindowsVersionInfo(builtExe, runtime)
       runSync('node', ['yuncanvas-shell/scripts/app-icon.mjs', 'verify-exe', `backend/cmd/desktop/build/bin/${runtime.artifactPrefix}.exe`], REPO_ROOT)
     }
 

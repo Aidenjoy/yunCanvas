@@ -1,193 +1,168 @@
 package yundashi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
-func TestPersistedSessionEffectiveVideoKeys(t *testing.T) {
-	// 1. Multi-key array takes precedence
-	s1 := &persistedSession{
-		VideoAPIKey: "sk-legacy",
-		VideoModel:  "legacy-model",
-		VideoKeys: []DesktopVideoKey{
-			{Model: " doubao-seedance-2.0 ", APIKey: " sk-sd-1 ", Video4K: false},
-			{Model: "wan3.0-video", APIKey: "   ", Video4K: false},
-			{Model: "wan3.0-video", APIKey: "sk-wan-1", Video4K: true},
-		},
-	}
-	got1 := s1.effectiveVideoKeys()
-	if len(got1) != 2 || got1[0].APIKey != "sk-sd-1" || got1[0].Model != "doubao-seedance-2.0" || got1[1].APIKey != "sk-wan-1" || !got1[1].Video4K {
-		t.Fatalf("unexpected effectiveVideoKeys: %+v", got1)
+func TestSingleAPIKeyLoginDecodeAndPersist(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop-auth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"dt-new-1","api_key":"sk-unified-51-char-test-key-0123456789abcdefghijklm","user":{"id":42,"username":"alice","display_name":"Alice","group":"vip"}}`))
+		case "/api/desktop-auth/session":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case "/api/desktop-auth/balance":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":{"wallet_balance":88.0,"wallet_quota":1000000}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, nil)
+	b.pending = map[string]*pendingAuth{
+		"dev-1": {DeviceCode: "dev-1", State: "st-1", CodeVerifier: "ver-1"},
 	}
 
-	// 2. Legacy single-key fallback when VideoKeys is empty
-	s2 := &persistedSession{
-		VideoAPIKey: " sk-legacy ",
-		VideoModel:  " kling-v2 ",
-		Video4K:     true,
+	rec := httptest.NewRecorder()
+	b.handleDesktopCallback(rec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=c1&state=st-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handleDesktopCallback status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
-	got2 := s2.effectiveVideoKeys()
-	if len(got2) != 1 || got2[0].APIKey != "sk-legacy" || got2[0].Model != "kling-v2" || !got2[0].Video4K {
-		t.Fatalf("unexpected legacy fallback: %+v", got2)
+
+	b.mu.RLock()
+	sess := b.session
+	b.mu.RUnlock()
+	const wantKey = "sk-unified-51-char-test-key-0123456789abcdefghijklm"
+	if sess == nil || sess.APIKey != wantKey {
+		t.Fatalf("expected persisted APIKey=%q, got %+v", wantKey, sess)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(b.dataDir, sessionFileName))
+	if err != nil {
+		t.Fatalf("read persisted session file: %v", err)
+	}
+	if !strings.Contains(string(raw), `"api_key": "`+wantKey+`"`) {
+		t.Fatalf("session file missing api_key: %s", string(raw))
 	}
 }
 
-func TestKeyPoolSelectsByModelAnd4K(t *testing.T) {
+func TestSingleAPIKeyResolvesAllRoutes(t *testing.T) {
 	b := &Bridge{
 		session: &persistedSession{
-			DesktopToken: "dt",
-			VideoKeys: []DesktopVideoKey{
-				{Model: "doubao-seedance-2.0", APIKey: "sk-sd-std", Video4K: false},
-				{Model: "doubao-seedance-2.0", APIKey: "sk-sd-4k", Video4K: true},
-				{Model: "wan3.0-video", APIKey: "sk-wan-4k-only", Video4K: true},
-			},
+			DesktopToken: "dt-1",
+			APIKey:       "sk-unified-all-routes",
+			BridgeAPIKey: "sk-yundashi-1",
+			UserID:       1,
 		},
 	}
 	kp := newKeyPool(b)
 	ctx := context.Background()
 
-	// Non-4K prefers non-4K key
-	if k, err := kp.ResolveKeyForRequest(ctx, "/api/v3/contents/generations/tasks", "doubao-seedance-2.0", false); err != nil || k != "sk-sd-std" {
-		t.Fatalf("std key = (%q, %v), want sk-sd-std", k, err)
+	cases := []struct {
+		name   string
+		path   string
+		model  string
+		is4K   bool
+		proxy  bool
+		method string
+	}{
+		{"text", "/v1/chat/completions", "gpt-4o", false, false, http.MethodPost},
+		{"image", "/v1/images/generations", "doubao-seedream-4.0", false, false, http.MethodPost},
+		{"video-any-model", "/v1/video/generations", "any-new-video-model", true, false, http.MethodPost},
+		{"proxy-get", "/v1/tasks/yh_123", "", false, true, http.MethodGet},
+		{"upload", "/v1/files", "", false, false, http.MethodPost},
 	}
-	// 4K strictly selects 4K key
-	if k, err := kp.ResolveKeyForRequest(ctx, "/api/v3/contents/generations/tasks", "doubao-seedance-2.0", true); err != nil || k != "sk-sd-4k" {
-		t.Fatalf("4k key = (%q, %v), want sk-sd-4k", k, err)
-	}
-	// Non-4K falls back to 4K-only key when model only has 4K key
-	if k, err := kp.ResolveKeyForRequest(ctx, "/api/v1/services/aigc/video-generation/video-synthesis", "wan3.0-video", false); err != nil || k != "sk-wan-4k-only" {
-		t.Fatalf("4k-only fallback = (%q, %v), want sk-wan-4k-only", k, err)
-	}
-	// Unconfigured model fails
-	if _, err := kp.ResolveKeyForRequest(ctx, "/v1/videos", "kling-v2", false); err == nil {
-		t.Fatalf("expected error for unconfigured model kling-v2")
+	for _, tc := range cases {
+		var got string
+		var err error
+		if tc.proxy {
+			got, err = kp.ResolveKeyForProxy(ctx, tc.method, tc.path, tc.model, tc.is4K)
+		} else {
+			got, err = kp.ResolveKeyForRequest(ctx, tc.path, tc.model, tc.is4K)
+		}
+		if err != nil || got != "sk-unified-all-routes" {
+			t.Fatalf("%s: got (%q, %v), want (sk-unified-all-routes, nil)", tc.name, got, err)
+		}
 	}
 }
 
-func TestCatalogFetchMergesMultipleVideoKeysAndDeduplicates(t *testing.T) {
-	var mu sync.Mutex
-	seenAuth := make([]string, 0, 4)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/modelsinfo/canvas" {
-			http.NotFound(w, r)
+func TestCatalogFetchSingleRequestWithAPIKey(t *testing.T) {
+	var hits atomic.Int32
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/modelsinfo/canvas" {
+			hits.Add(1)
+			if r.Header.Get("Authorization") != "Bearer sk-single-catalog" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o","object":"model","type":"text"},{"id":"doubao-seedance-2.5","object":"model","type":"video"}]}`))
 			return
 		}
-		auth := r.Header.Get("Authorization")
-		mu.Lock()
-		seenAuth = append(seenAuth, auth)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		switch auth {
-		case "Bearer sk-lang":
-			_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-v4","type":"text"}]}`))
-		case "Bearer sk-v1":
-			_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedance-2.0","type":"video"}]}`))
-		case "Bearer sk-v2":
-			_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedance-2.0","type":"video"},{"id":"wan3.0-video","type":"video"}]}`))
-		case "Bearer sk-v3":
-			_, _ = w.Write([]byte(`{"data":[{"id":"kling-v2","type":"video"}]}`))
-		default:
-			_, _ = w.Write([]byte(`{"data":[]}`))
-		}
+		w.WriteHeader(http.StatusNotFound)
 	}))
-	defer srv.Close()
+	defer utoken.Close()
 
-	b := newTestBridge(t, srv.URL, &persistedSession{
-		DesktopToken:   "dt",
-		LanguageAPIKey: "sk-lang",
-		VideoKeys: []DesktopVideoKey{
-			{Model: "doubao-seedance-2.0", APIKey: "sk-v1"},
-			{Model: "wan3.0-video", APIKey: "sk-v2"},
-			{Model: "kling-v2", APIKey: "sk-v3"},
-		},
+	b := newTestBridge(t, utoken.URL, &persistedSession{
+		DesktopToken: "dt-1",
+		APIKey:       "sk-single-catalog",
+		BridgeAPIKey: "sk-yundashi-1",
+		UserID:       1,
 	})
-	b.catalog = &catalogCache{bridge: b}
-	models, err := b.catalog.fetchCatalogModels(context.Background(), b.session)
-	if err != nil {
-		t.Fatalf("fetchCatalogModels failed: %v", err)
+	b.catalog = newCatalogCache(b)
+
+	rec := httptest.NewRecorder()
+	b.handleModels(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handleModels status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
-	if len(models) != 4 {
-		t.Fatalf("merged models count = %d, want 4: %+v", len(models), models)
-	}
-	if len(seenAuth) != 4 {
-		t.Fatalf("seenAuth count = %d, want 4: %+v", len(seenAuth), seenAuth)
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 /v1/modelsinfo/canvas request, got %d", got)
 	}
 }
 
-func TestMultiModelMediaSubmitAndQueryUsesBoundKey(t *testing.T) {
-	var mu sync.Mutex
-	authByPath := make(map[string]string)
+func TestLoadSessionDiscardsLegacyMultiKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	legacyJSON := `{"desktop_token":"dt-old","language_api_key":"sk-lang-old","image_api_key":"sk-img-old","video_api_key":"sk-vid-old","bridge_api_key":"sk-yundashi-old","user_id":1,"username":"old"}`
+	if err := os.WriteFile(filepath.Join(dir, sessionFileName), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy session: %v", err)
+	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		authByPath[r.Method+" "+r.URL.Path] = r.Header.Get("Authorization")
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/contents/generations/tasks":
-			_, _ = w.Write([]byte(`{"id":"cgt-sd-1"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/contents/generations/tasks/cgt-sd-1":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":      "cgt-sd-1",
-				"status":  "succeeded",
-				"content": map[string]any{"video_url": "https://cdn.example.com/sd.mp4"},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/services/aigc/video-generation/video-synthesis":
-			_, _ = w.Write([]byte(`{"output":{"task_id":"wan-1"}}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/wan-1":
-			_, _ = w.Write([]byte(`{"output":{"task_id":"wan-1","task_status":"SUCCEEDED","video_url":"https://cdn.example.com/wan.mp4"}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
+	b := &Bridge{dataDir: dir}
+	if err := b.loadSession(); err == nil {
+		t.Fatalf("expected legacy multi-key session to be discarded")
+	}
+	if b.session != nil {
+		t.Fatalf("expected b.session to remain nil after discarding legacy session")
+	}
 
-	b := newTestBridge(t, srv.URL, &persistedSession{
-		DesktopToken: "dt",
-		VideoKeys: []DesktopVideoKey{
-			{Model: "doubao-seedance-2.0", APIKey: "sk-sd-bound", Video4K: false},
-			{Model: "wan3.0-video", APIKey: "sk-wan-bound", Video4K: false},
-		},
+	// Verify new api_key session loads cleanly
+	newJSON, _ := json.Marshal(&persistedSession{
+		DesktopToken: "dt-new",
+		APIKey:       "sk-new-unified",
+		BridgeAPIKey: "sk-yundashi-new",
+		UserID:       2,
+		Username:     "newuser",
 	})
-
-	// Submit Seedance
-	r1 := httptest.NewRecorder()
-	b.handleMediaTaskSubmit(r1, httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-sd","media_type":"video","model":"doubao-seedance-2.0","input":{"prompt":"p1"}}`)))
-	if r1.Code != http.StatusOK {
-		t.Fatalf("seedance submit = %d %s", r1.Code, r1.Body.String())
+	if err := os.WriteFile(filepath.Join(dir, sessionFileName), newJSON, 0o600); err != nil {
+		t.Fatalf("write new session: %v", err)
 	}
-	q1 := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-sd?media_type=video", nil)
-	q1.SetPathValue("task_ref", "ref-sd")
-	qr1 := httptest.NewRecorder()
-	b.handleMediaTaskQuery(qr1, q1)
-	if qr1.Code != http.StatusOK {
-		t.Fatalf("seedance query = %d %s", qr1.Code, qr1.Body.String())
+	if err := b.loadSession(); err != nil {
+		t.Fatalf("expected new api_key session to load, got err=%v", err)
 	}
-
-	// Submit Wan3
-	r2 := httptest.NewRecorder()
-	b.handleMediaTaskSubmit(r2, httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-wan","media_type":"video","model":"wan3.0-video","input":{"prompt":"p2"}}`)))
-	if r2.Code != http.StatusOK {
-		t.Fatalf("wan submit = %d %s", r2.Code, r2.Body.String())
-	}
-	q2 := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/ref-wan?media_type=video", nil)
-	q2.SetPathValue("task_ref", "ref-wan")
-	qr2 := httptest.NewRecorder()
-	b.handleMediaTaskQuery(qr2, q2)
-	if qr2.Code != http.StatusOK {
-		t.Fatalf("wan query = %d %s", qr2.Code, qr2.Body.String())
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(authByPath) != 4 {
-		t.Fatalf("expected 4 upstream calls (submit+query for both models), got %+v", authByPath)
+	if b.session == nil || b.session.APIKey != "sk-new-unified" {
+		t.Fatalf("unexpected loaded session: %+v", b.session)
 	}
 }

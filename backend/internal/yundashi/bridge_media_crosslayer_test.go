@@ -66,13 +66,12 @@ func TestBridgeFailedVideoUserMessageAndRecoveryStopCrossLayer(t *testing.T) {
 	}
 	t.Setenv("YUNCANVAS_RUNTIME_CONFIG", contractPath)
 	sessBytes, _ := json.Marshal(map[string]any{
-		"desktop_token":    "dt-test",
-		"bridge_api_key":   "test-bridge-key",
-		"language_api_key": "test-lang-key",
-		"video_api_key":    "test-video-key",
-		"video_model":      "doubao-seedance-2.0-fast",
-		"user_id":          1,
-		"username":         "test",
+		"desktop_token":  "dt-test",
+		"bridge_api_key": "test-bridge-key",
+		"api_key":        "test-api-key",
+		"video_model":    "doubao-seedance-2.0-fast",
+		"user_id":        1,
+		"username":       "test",
 	})
 	if err := os.WriteFile(filepath.Join(dataDir, "yundashi-session.json"), sessBytes, 0o600); err != nil {
 		t.Fatalf("write session: %v", err)
