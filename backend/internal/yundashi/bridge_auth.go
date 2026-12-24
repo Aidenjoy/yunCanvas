@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
+	"html/template"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,6 +23,16 @@ const (
 	pendingAuthTTL        = 10 * time.Minute
 	maxPendingAuthCount   = 128
 )
+
+// 回调页由桌面端本机端口提供，随程序内嵌页面和分镜，不依赖官网静态资源。
+//
+//go:embed desktop_auth_success.html
+var desktopAuthSuccessHTML string
+
+//go:embed desktop_auth_orbit.jpg
+var desktopAuthOrbit []byte
+
+var desktopAuthSuccessPage = template.Must(template.New("desktop-auth-success").Parse(desktopAuthSuccessHTML))
 
 type pendingAuth struct {
 	DeviceCode   string
@@ -139,6 +150,7 @@ func (b *Bridge) handleDesktopAuth(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, b.utokenURL("/api/desktop-auth/authorize?"+q.Encode()), http.StatusFound)
 }
 
+// handleDesktopCallback 校验本机回调并完成换码，仅在会话就绪后向浏览器展示授权成功页。
 func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
@@ -240,9 +252,19 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	if brandName == "" {
 		brandName = "PLAVO"
 	}
+	// 成功页只接收品牌名和静态图片，不向外部资源发送带授权参数的回调地址。
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`<!doctype html><html><meta charset="utf-8"><title>授权成功</title><body style="font-family:sans-serif;text-align:center;padding:48px;"><h2>授权成功，可返回` + html.EscapeString(brandName) + `</h2></body></html>`))
+	_ = desktopAuthSuccessPage.Execute(w, struct {
+		Brand string
+		Orbit string
+	}{
+		Brand: brandName,
+		Orbit: base64.StdEncoding.EncodeToString(desktopAuthOrbit),
+	})
 }
 
 func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
