@@ -54,7 +54,8 @@
 | `backend/internal/beeftv/topup_test.go` | 覆盖 `normalizeRemoteBalance` 回退语义与刷新失败保留缓存余额（不覆盖内存与落盘） | 仅新增测试，不改产品行为 |
 | `web/src/services/api/request.ts` | 按路径分级超时：`POST /tasks` 30s、`/yundashi/director/*` 与 `/ops/generation.estimate` 120s，其余沿用原默认超时 | 未匹配路径仍走 `apiClient` 原 4s 默认超时 |
 | `web/src/lib/canvas/canvas-batch-download.ts` | 对象 URL 回收延迟从 1s 提高到 60s，避免批量下载被浏览器取消 | 仅调整回收延迟常量，下载逻辑不变 |
-| `backend/internal/beeftv/media.go` | `MediaTaskMissingError.Error()` 在契约激活时使用 `yundashi.ProductName()` 替代硬编码品牌名 | 未激活时回退 `"BeefTV 查不到这个编号的提交记录"` |
+| `backend/internal/beeftv/media.go` | `MediaTaskMissingError.Error()` 在契约激活时使用 `yundashi.ProductName()` 替代硬编码品牌名；`Execute`/`Resubmit`/`Query` 响应上限由 `4<<20` 提升至 `historicalReceiptLimit`（64MB）以支持大尺寸 Base64 生图响应 | 未激活时回退 `"BeefTV 查不到这个编号的提交记录"`；仅放宽 JSON 控制响应上限，行为兼容 |
+| `backend/internal/beeftv/media_result.go` | `Result()` 当 `output.Metadata["b64_json"]` 非空时跳过 `validURLContext(output.URL)`，直接走原生 `b64_json` 解码落盘（消除无意义占位 URL 与 DNS 依赖） | 纯外链场景（`b64_json` 为空）仍完整执行 `validURLContext` 公网 HTTPS 校验 |
 | `web/src/services/api/beeftv-connection.ts` | `BeefTVTopUpCheckoutResult` 增加可选 `checkoutUrl` 类型 | 可选字段，向后兼容 |
 | `web/src/lib/assistant-model.ts` | 助手默认模型与品牌兼容适配 | 无契约时保持原版模型选择 |
 | `web/src/stores/use-appearance-store.ts` | 初始化时优先读取 `__YUNCANVAS_BRAND__` 防止页面首屏品牌闪烁 | 无契约时回退默认 `"BeefTV"` |
@@ -122,6 +123,10 @@
 | `backend/internal/diagnostics/redaction.go` | `sanitizeTask`/`sanitizeAPICall` 输出的模型字段剥离 `^beeftv::` | 仅展示字段脱敏 |
 | `backend/cmd/desktop/startup_diagnostics.go` | 新增 `diagnosticStem()` 按 `yundashi.AppSlug()` 生成诊断包前缀，无契约回退 `beeftv` | 不再硬编码 `beeftv-diagnostics` |
 | `backend/cmd/desktop/boot_state.go` | 启动诊断目录/文件名改用 `diagnosticStem()` | 同上 |
+| `web/src/pages/canvas/use-canvas-node-operations.ts` | 分镜组创建放宽为允许空 `Image` 节点参与，不足 2 个图片节点时明确提示 | 对齐 LibTV 空镜头分镜组体验 |
+| `web/src/lib/canvas/canvas-node-metadata-contract.ts` | 从 `UPLOAD_REPLACEMENT_RESET_KEYS` 移除 `prompt`/`model`/`references`/模型参数键，手动替换图片时原地保留提示词、参数与引用 | 修复手动上传替换图片丢失提示词与引用 |
+| `web/src/lib/canvas/canvas-file-upload.ts` | 替换占位阶段不再显式清空 `metadata.size`，确保生图尺寸配置一并保留 | 保留原节点生图分辨率配置 |
+| `web/test/canvas-image-upload.test.tsx` | 同步更新替换元数据单测断言，对齐保留提示词/模型参数/引用的新语义 | 与新契约保持一致 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

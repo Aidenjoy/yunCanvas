@@ -292,10 +292,10 @@ export function useCanvasNodeOperations({
 
     const createStoryboardGroup = useCallback(() => {
         const images = nodesRef.current
-            .filter((node) => selectedNodeIdsRef.current.has(node.id) && !node.metadata?.locked && node.type === CanvasNodeType.Image && Boolean(node.metadata?.content))
+            .filter((node) => selectedNodeIdsRef.current.has(node.id) && !node.metadata?.locked && node.type === CanvasNodeType.Image)
             .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
         if (images.length < 2) {
-            message.warning("请至少选择两张已有图片");
+            message.warning("创建分镜组需要至少选中 2 个图片节点");
             return;
         }
         const gap = 24;

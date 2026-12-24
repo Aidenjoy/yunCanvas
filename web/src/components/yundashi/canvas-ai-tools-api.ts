@@ -28,7 +28,7 @@ export type CanvasAgentDraft = {
 };
 
 export async function optimizeCanvasPrompt(prompt: string): Promise<{ prompt: string }> {
-    return http.post<{ prompt: string }>("/yundashi/canvas/prompt/optimize", { prompt });
+    return http.post<{ prompt: string }>("/yundashi/canvas/prompt/optimize", { prompt }, { timeout: 90_000 });
 }
 
 export async function splitCanvasScript(input: {
@@ -36,11 +36,15 @@ export async function splitCanvasScript(input: {
     totalDuration?: number;
     perShotDuration?: number;
 }): Promise<{ shots: CanvasScriptShot[] }> {
-    return http.post<{ shots: CanvasScriptShot[] }>("/yundashi/canvas/script/split", input);
+    return http.post<{ shots: CanvasScriptShot[] }>("/yundashi/canvas/script/split", input, { timeout: 90_000 });
 }
 
-export async function generateCanvasAgentDraft(prompt: string): Promise<CanvasAgentDraft> {
-    return http.post<CanvasAgentDraft>("/yundashi/canvas/agent/draft", { prompt });
+export async function generateCanvasAgentDraft(prompt: string, model?: string): Promise<CanvasAgentDraft> {
+    return http.post<CanvasAgentDraft>(
+        "/yundashi/canvas/agent/draft",
+        model ? { prompt, model } : { prompt },
+        { timeout: 120_000 },
+    );
 }
 
 export function mapShotsToStoryboardRows(shots: CanvasScriptShot[]): StoryboardRow[] {
@@ -72,11 +76,33 @@ export function mapShotsToStoryboardRows(shots: CanvasScriptShot[]): StoryboardR
     }));
 }
 
+type CanvasRevisionLike = {
+    revision?: number;
+    result?: {
+        revision?: number;
+        canvas?: { revision?: number };
+    };
+};
+
+export function extractCanvasRevision(res: CanvasRevisionLike | null | undefined): number | undefined {
+    const candidates = [res?.result?.canvas?.revision, res?.result?.revision, res?.revision];
+    for (const val of candidates) {
+        if (typeof val === "number" && Number.isInteger(val) && val > 0) {
+            return val;
+        }
+    }
+    return undefined;
+}
+
 async function getCanvasRevision(canvasId: string): Promise<number> {
-    const res = await executeWorkspaceOperation<{ revision?: number }>("canvas.get", {
+    const res = await executeWorkspaceOperation<CanvasRevisionLike["result"]>("canvas.get", {
         params: { canvasId },
     });
-    return typeof res.revision === "number" ? res.revision : (res.result?.revision ?? 0);
+    const rev = extractCanvasRevision(res as CanvasRevisionLike);
+    if (!rev) {
+        throw new Error("无法获取当前画布版本号，请刷新画布后重试");
+    }
+    return rev;
 }
 
 function notifyCanvasRefresh(canvasId: string): void {
@@ -162,33 +188,15 @@ export async function applyAgentDraftToCanvas(canvasId: string, draft: CanvasAge
     );
 
     let expectedRevision = await getCanvasRevision(canvasId);
-    const nodeIds = draft.nodes.map(() => `draft-${crypto.randomUUID().slice(0, 8)}`);
+    const nodesPayload = draft.nodes.map((n, idx) => ({
+        title: n.title?.trim() || `节点 ${idx + 1}`,
+        type: n.type,
+        prompt: n.type === "text" ? (n.content || n.prompt || "") : (n.prompt || n.content || ""),
+    }));
 
-    // Compute topological depth for clean left-to-right layered layout.
-    const depths = new Array<number>(draft.nodes.length).fill(0);
-    for (let pass = 0; pass < draft.nodes.length; pass += 1) {
-        for (const edge of validConnections) {
-            depths[edge.to] = Math.max(depths[edge.to], depths[edge.from] + 1);
-        }
-    }
-    const rowCounters = new Map<number, number>();
-    const nodesPayload = draft.nodes.map((n, idx) => {
-        const col = depths[idx] ?? 0;
-        const row = rowCounters.get(col) ?? 0;
-        rowCounters.set(col, row + 1);
-        return {
-            id: nodeIds[idx],
-            type: n.type,
-            position: { x: 140 + col * 360, y: 140 + row * 240 },
-            data: {
-                title: n.title || `节点 ${idx + 1}`,
-                prompt: n.prompt ?? "",
-                content: n.content ?? "",
-            },
-        };
-    });
-
-    const createRes = await executeWorkspaceOperation<{ revision?: number }>("canvas.nodes.create", {
+    type CreatedNodeRef = { id?: string };
+    type CreateNodesResult = { revision?: number; created?: CreatedNodeRef[] };
+    const createRes = await executeWorkspaceOperation<CreateNodesResult>("canvas.nodes.create", {
         opId: crypto.randomUUID(),
         params: {
             canvasId,
@@ -196,27 +204,39 @@ export async function applyAgentDraftToCanvas(canvasId: string, draft: CanvasAge
             nodes: nodesPayload,
         },
     });
-    if (typeof createRes.revision === "number") {
-        expectedRevision = createRes.revision;
+    const nextRev = extractCanvasRevision(createRes as CanvasRevisionLike);
+    if (nextRev !== undefined) {
+        expectedRevision = nextRev;
     }
+
+    const createdList = Array.isArray(createRes.result?.created)
+        ? createRes.result.created
+        : Array.isArray((createRes as unknown as CreateNodesResult).created)
+            ? (createRes as unknown as CreateNodesResult).created!
+            : [];
+    const realNodeIds = createdList.map((item) => String(item?.id || "").trim());
 
     let createdEdges = 0;
     for (let i = 0; i < validConnections.length; i += 1) {
         const edge = validConnections[i];
-        const source = nodeIds[edge.from];
-        const target = nodeIds[edge.to];
+        const fromNodeId = realNodeIds[edge.from];
+        const toNodeId = realNodeIds[edge.to];
+        if (!fromNodeId || !toNodeId) {
+            continue;
+        }
         try {
             const edgeRes = await executeWorkspaceOperation<{ revision?: number }>("canvas.edge.create", {
                 opId: crypto.randomUUID(),
                 params: {
                     canvasId,
                     expectedRevision,
-                    source,
-                    target,
+                    fromNodeId,
+                    toNodeId,
                 },
             });
-            if (typeof edgeRes.revision === "number") {
-                expectedRevision = edgeRes.revision;
+            const edgeRev = extractCanvasRevision(edgeRes as CanvasRevisionLike);
+            if (edgeRev !== undefined) {
+                expectedRevision = edgeRev;
             }
             createdEdges += 1;
         } catch (err) {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { App, Button, Input, Modal } from "antd";
+import { Alert, App, Button, Input, Modal } from "antd";
 import { Sparkles } from "lucide-react";
 import {
     applyAgentDraftToCanvas,
@@ -19,15 +19,19 @@ export function YundashiAgentDraftButton() {
     const [goal, setGoal] = useState("");
     const [draft, setDraft] = useState<CanvasAgentDraft | null>(null);
     const [busy, setBusy] = useState(false);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
     const handleGenerate = async () => {
-        if (!goal.trim()) return;
+        if (busy || !goal.trim()) return;
         setBusy(true);
+        setErrorMsg(null);
         try {
             const res = await generateCanvasAgentDraft(goal.trim());
             setDraft(res);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "生成画布草案失败");
+            const msg = err instanceof Error ? err.message : "生成画布草案失败";
+            setErrorMsg(msg);
+            message.error(msg);
         } finally {
             setBusy(false);
         }
@@ -35,14 +39,17 @@ export function YundashiAgentDraftButton() {
 
     const handleApply = async () => {
         const canvasId = extractCanvasIdFromLocation();
-        if (!canvasId || !draft) return;
+        if (busy || !canvasId || !draft) return;
         setBusy(true);
+        setErrorMsg(null);
         try {
             await applyAgentDraftToCanvas(canvasId, draft);
             message.success("已应用画布草案到当前画布");
             setOpen(false);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "应用画布草案失败");
+            const msg = err instanceof Error ? err.message : "应用画布草案失败";
+            setErrorMsg(msg);
+            message.error(msg);
         } finally {
             setBusy(false);
         }
@@ -66,10 +73,26 @@ export function YundashiAgentDraftButton() {
                         rows={4}
                         placeholder="输入创作需求，AI 将生成完整画布节点与连线草案…"
                         value={goal}
-                        onChange={(e) => setGoal(e.target.value)}
+                        onChange={(e) => {
+                            setGoal(e.target.value);
+                            if (errorMsg) setErrorMsg(null);
+                        }}
                     />
-                    <Button type="primary" loading={busy} disabled={!goal.trim()} onClick={() => void handleGenerate()}>
-                        生成草案
+                    {errorMsg ? (
+                        <Alert
+                            type="error"
+                            showIcon
+                            message={errorMsg}
+                            className="text-xs"
+                        />
+                    ) : null}
+                    <Button
+                        type="primary"
+                        loading={busy}
+                        disabled={busy || !goal.trim()}
+                        onClick={() => void handleGenerate()}
+                    >
+                        {busy ? "正在生成草案…" : "生成草案"}
                     </Button>
                     {draft && (
                         <div className="flex flex-col gap-2 rounded border border-border bg-muted/20 p-2.5">
@@ -84,7 +107,7 @@ export function YundashiAgentDraftButton() {
                                     </div>
                                 ))}
                             </div>
-                            <Button type="primary" loading={busy} onClick={() => void handleApply()}>
+                            <Button type="primary" loading={busy} disabled={busy} onClick={() => void handleApply()}>
                                 一键应用到画布
                             </Button>
                         </div>

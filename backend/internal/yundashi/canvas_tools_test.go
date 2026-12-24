@@ -4,221 +4,165 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
-	"net/url"
-	"sync/atomic"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 )
 
-func newTestCanvasToolsBridge(t *testing.T, handler http.HandlerFunc) (*Bridge, *httptest.Server) {
+func setupCanvasToolsTestRouter(t *testing.T, upstreamURL string, sess *persistedSession) (*gin.Engine, *Bridge) {
 	t.Helper()
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		t.Fatalf("cookiejar: %v", err)
-	}
-	u, _ := url.Parse(srv.URL)
-	jar.SetCookies(u, []*http.Cookie{{Name: "session", Value: "secret-cookie-token"}})
-
-	b := &Bridge{
-		contract:   RuntimeContract{CanvasBaseURL: srv.URL},
-		httpClient: srv.Client(),
-		jar:        jar,
-		session: &persistedSession{
-			UserID:   42,
-			Username: "tester",
-		},
-	}
-	globalCanvasDraftCache.del(b.draftCacheKey())
-	return b, srv
+	gin.SetMode(gin.TestMode)
+	b := newTestBridge(t, upstreamURL, sess)
+	b.catalog = newCatalogCache(b)
+	r := gin.New()
+	api := r.Group("/api")
+	registerCanvasToolRoutes(api, b)
+	return r, b
 }
 
-func TestCanvasToolsRoutesHappyPathAndDraftReuse(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	var createCalls int32
+func TestCanvasAgentDraftChatCompletionsPureAndFencedJSON(t *testing.T) {
+	var seenModel string
+	var returnFenced bool
 
-	b, _ := newTestCanvasToolsBridge(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("New-Api-User") != "42" {
-			t.Errorf("expected New-Api-User=42, got %q", r.Header.Get("New-Api-User"))
-		}
-		w.Header().Set("Content-Type", "application/json")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/canvas/prompt/optimize":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data":    map[string]any{"prompt": "optimized cinematic lighting"},
-			})
-		case "/api/canvas/script/split":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data": map[string]any{
-					"shots": []map[string]any{
-						{"title": "开场", "description": "远景城市", "dialogue": "", "narration": "旁白", "duration": 5},
-					},
-				},
-			})
-		case "/api/canvas/project/list":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data": map[string]any{
-					"list": []map[string]any{
-						{"id": 99, "title": desktopDraftProjectTitle},
-					},
-				},
-			})
-		case "/api/canvas/project":
-			atomic.AddInt32(&createCalls, 1)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data":    map[string]any{"id": 100},
-			})
-		case "/api/canvas/agent/draft":
-			var body struct {
-				ProjectID int    `json:"projectId"`
-				Prompt    string `json:"prompt"`
+		case "/v1/modelsinfo/canvas":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedream-4.0","type":"image"},{"id":"deepseek-v3-flash","type":"text"}]}`))
+		case "/v1/chat/completions":
+			if r.Header.Get("Authorization") != "Bearer sk-draft-key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body.ProjectID != 99 {
-				t.Errorf("expected reused projectId=99, got %d", body.ProjectID)
+			var req struct {
+				Model string `json:"model"`
 			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			seenModel = req.Model
+
+			content := `{"nodes":[{"type":"text","title":"故事梗概","prompt":"","content":"赛博雨夜"},{"type":"image","title":"镜头1","prompt":"neon rain","content":""}],"connections":[{"from":0,"to":1},{"from":0,"to":99}]}`
+			if returnFenced {
+				content = "```json\n" + content + "\n```"
+			}
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data": map[string]any{
-					"nodes": []map[string]any{
-						{"type": "text", "title": "脚本", "prompt": "", "content": "内容"},
-					},
-					"connections": []map[string]any{},
+				"choices": []map[string]any{
+					{"message": map[string]string{"content": content}},
 				},
 			})
 		default:
-			w.WriteHeader(http.StatusNotFound)
+			http.NotFound(w, r)
 		}
+	}))
+	defer upstream.Close()
+
+	r, _ := setupCanvasToolsTestRouter(t, upstream.URL, &persistedSession{
+		DesktopToken: "dt-1",
+		APIKey:       "sk-draft-key",
+		BridgeAPIKey: "sk-yundashi-1",
+		UserID:       1,
 	})
 
-	r := gin.New()
-	registerCanvasToolRoutes(r, b)
-
-	// 1. Optimize
-	req := httptest.NewRequest(http.MethodPost, "/yundashi/canvas/prompt/optimize", bytes.NewBufferString(`{"prompt":"cat"}`))
+	// 1. Pure JSON + auto-pick text model from catalog
+	returnFenced = false
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"做一个赛博朋克短片"}`))
 	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("optimized cinematic lighting")) {
-		t.Fatalf("optimize failed: %d %s", rec.Code, rec.Body.String())
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pure JSON draft status = %d, want 200 (body=%s)", w.Code, w.Body.String())
+	}
+	if seenModel != "deepseek-v3-flash" {
+		t.Fatalf("auto-selected model = %q, want deepseek-v3-flash", seenModel)
+	}
+	var env struct {
+		Code int                    `json:"code"`
+		Data CanvasAgentDraftResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Code != 0 {
+		t.Fatalf("invalid response: %v %s", err, w.Body.String())
+	}
+	if len(env.Data.Nodes) != 2 || len(env.Data.Connections) != 1 {
+		t.Fatalf("expected 2 nodes and 1 valid connection (out-of-range filtered), got %+v", env.Data)
 	}
 
-	// 2. Script split
-	req = httptest.NewRequest(http.MethodPost, "/yundashi/canvas/script/split", bytes.NewBufferString(`{"script":"主角走进房间"}`))
+	// 2. Markdown fenced JSON
+	returnFenced = true
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"做一个短片"}`))
 	req.Header.Set("Content-Type", "application/json")
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("开场")) {
-		t.Fatalf("split failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 3. Agent draft (reuses existing __yuncanvas_desktop_draft__ id=99)
-	req = httptest.NewRequest(http.MethodPost, "/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"做一个短片"}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("脚本")) {
-		t.Fatalf("agent draft failed: %d %s", rec.Code, rec.Body.String())
-	}
-	if atomic.LoadInt32(&createCalls) != 0 {
-		t.Fatalf("expected 0 project creations when reusing existing draft project, got %d", createCalls)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("fenced JSON draft status = %d, want 200 (body=%s)", w.Code, w.Body.String())
 	}
 }
 
-func TestCanvasAgentDraftRecreatesDeletedProjectAndRetries(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	var draftCalls int32
-	var listCalls int32
-
-	b, _ := newTestCanvasToolsBridge(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+func TestCanvasAgentDraftErrorMappings(t *testing.T) {
+	var upstreamMode string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/canvas/project/list":
-			n := atomic.AddInt32(&listCalls, 1)
-			if n == 1 {
+		case "/v1/modelsinfo/canvas":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o-mini","type":"text"}]}`))
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			switch upstreamMode {
+			case "402":
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = w.Write([]byte(`{"error":{"code":"insufficient_points","message":"insufficient_points"}}`))
+			case "nonjson":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"success": true,
-					"data":    map[string]any{"list": []map[string]any{{"id": 77, "title": desktopDraftProjectTitle}}},
+					"choices": []map[string]any{
+						{"message": map[string]string{"content": "抱歉，我无法生成草案"}},
+					},
 				})
-				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data":    map[string]any{"list": []map[string]any{}},
-			})
-		case "/api/canvas/project":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data":    map[string]any{"id": 88},
-			})
-		case "/api/canvas/agent/draft":
-			n := atomic.AddInt32(&draftCalls, 1)
-			var body struct {
-				ProjectID int `json:"projectId"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if n == 1 {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"success": false,
-					"message": "项目不存在",
-				})
-				return
-			}
-			if body.ProjectID != 88 {
-				t.Errorf("expected recreated projectId=88, got %d", body.ProjectID)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"data": map[string]any{
-					"nodes":       []map[string]any{{"type": "image", "title": "主图", "prompt": "p", "content": ""}},
-					"connections": []map[string]any{},
-				},
-			})
+		default:
+			http.NotFound(w, r)
 		}
-	})
+	}))
+	defer upstream.Close()
 
-	r := gin.New()
-	registerCanvasToolRoutes(r, b)
-
-	req := httptest.NewRequest(http.MethodPost, "/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"赛博朋克"}`))
+	// 1. Unauthenticated -> 401
+	rNoAuth, _ := setupCanvasToolsTestRouter(t, upstream.URL, nil)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || atomic.LoadInt32(&draftCalls) != 2 {
-		t.Fatalf("expected retry success on deleted project, code=%d calls=%d body=%s", rec.Code, draftCalls, rec.Body.String())
+	rNoAuth.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "请先登录") {
+		t.Fatalf("expected 401 login message, got %d %s", w.Code, w.Body.String())
 	}
-}
 
-func TestCanvasToolsErrorMappingAndNoSecretLeak(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	b, _ := newTestCanvasToolsBridge(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"success": false,
-			"message": "请先配置云导演文本模型",
-		})
-	})
-
-	r := gin.New()
-	registerCanvasToolRoutes(r, b)
-
-	req := httptest.NewRequest(http.MethodPost, "/yundashi/canvas/prompt/optimize", bytes.NewBufferString(`{"prompt":"hello"}`))
+	// 2. Missing APIKey -> 422
+	rNoKey, _ := setupCanvasToolsTestRouter(t, upstream.URL, &persistedSession{DesktopToken: "dt-1", APIKey: "", UserID: 1})
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusPreconditionFailed {
-		t.Fatalf("expected 412, got %d %s", rec.Code, rec.Body.String())
+	rNoKey.ServeHTTP(w, req)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "暂未配置可用模型密钥") {
+		t.Fatalf("expected 422 no key message, got %d %s", w.Code, w.Body.String())
 	}
-	if bytes.Contains(rec.Body.Bytes(), []byte("secret-cookie-token")) {
-		t.Fatalf("response leaked cookie token")
+
+	// 3. Upstream 402 -> 402 Chinese message
+	rAuth, _ := setupCanvasToolsTestRouter(t, upstream.URL, &persistedSession{DesktopToken: "dt-1", APIKey: "sk-ok", UserID: 1})
+	upstreamMode = "402"
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"test"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rAuth.ServeHTTP(w, req)
+	if w.Code != http.StatusPaymentRequired || !strings.Contains(w.Body.String(), "余额或积分不足") {
+		t.Fatalf("expected 402 insufficient points message, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 4. Non-JSON AI output -> readable INVALID_DRAFT_JSON
+	upstreamMode = "nonjson"
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"test"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rAuth.ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), "INVALID_DRAFT_JSON") || !strings.Contains(w.Body.String(), "无法解析") {
+		t.Fatalf("expected INVALID_DRAFT_JSON Chinese message, got %d %s", w.Code, w.Body.String())
 	}
 }

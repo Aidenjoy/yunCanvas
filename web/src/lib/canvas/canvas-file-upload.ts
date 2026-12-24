@@ -164,7 +164,6 @@ export function applyInitialReplacementUploadPlaceholder(
             fileUploadAttemptId: attemptId,
             fileUploadProgress: undefined,
             status: undefined,
-            size: undefined,
             manualSize: undefined,
             freeResize: undefined,
         };
@@ -202,7 +201,6 @@ export function applyDecodedUploadPlaceholder(
             fileUploadAttemptId: attemptId,
             fileUploadProgress: undefined,
             status: undefined,
-            size: undefined,
             ...(keepManualResize ? {} : { manualSize: undefined, freeResize: undefined }),
         };
         return {

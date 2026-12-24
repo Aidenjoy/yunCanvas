@@ -80,7 +80,7 @@ func TestAppSlugPrefersBrandSlug(t *testing.T) {
 
 	tmp := t.TempDir()
 	cfg := filepath.Join(tmp, RuntimeFileName)
-	body := `{"version":1,"env":"dev","productName":"PLAVO","shortName":"PLAVO","brandSlug":"plavo","artifactPrefix":"YundashiCanvas","dataDirName":"YundashiCanvas","canvasBaseUrl":"https://canvas.yundashi.com"}`
+	body := `{"version":1,"env":"dev","productName":"PLAVO","shortName":"PLAVO","brandSlug":"plavo","artifactPrefix":"YundashiCanvas","dataDirName":"YundashiCanvas","canvasBaseUrl":"https://plavo.yundashi.com"}`
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
