@@ -141,4 +141,74 @@ describe("image replacement preserves prompt, model params, and references", () 
             spy.mockRestore();
         }
     });
+
+    test("supports 13 nodes + 21 connections with sequential revision increment and deduplicates edges", async () => {
+        const calls: Array<{ op: string; body: Record<string, unknown> }> = [];
+        let rev = 5;
+        const spy = spyOn(http, "post").mockImplementation(async (url, body) => {
+            const op = String(url).replace(/^\/ops\//, "");
+            calls.push({ op, body: body as Record<string, unknown> });
+            if (op === "canvas.get") {
+                return { result: { canvas: { revision: rev }, canvasId: "canvas-13" } } as never;
+            }
+            if (op === "canvas.nodes.create") {
+                rev += 1;
+                const params = (body as { params: { nodes: unknown[] } }).params;
+                return {
+                    result: {
+                        revision: rev,
+                        created: params.nodes.map((_, idx) => ({ id: `node-${idx}` })),
+                    },
+                } as never;
+            }
+            if (op === "canvas.edge.create") {
+                rev += 1;
+                return { result: { revision: rev } } as never;
+            }
+            return { result: {} } as never;
+        });
+
+        try {
+            const nodes = Array.from({ length: 13 }, (_, idx) => ({
+                type: idx === 0 ? ("text" as const) : ("image" as const),
+                title: `节点 ${idx + 1}`,
+                prompt: `prompt-${idx + 1}`,
+                content: idx === 0 ? "script" : "",
+            }));
+            // 21 unique connections + 1 duplicate + 1 self-loop
+            const connections = [
+                ...Array.from({ length: 12 }, (_, idx) => ({ from: 0, to: idx + 1 })),
+                ...Array.from({ length: 9 }, (_, idx) => ({ from: idx + 1, to: idx + 2 })),
+                { from: 0, to: 1 }, // duplicate -> filtered
+                { from: 2, to: 2 }, // self-loop -> filtered
+            ];
+
+            await applyAgentDraftToCanvas("canvas-13", { nodes, connections });
+
+            const createCall = calls.find((c) => c.op === "canvas.nodes.create");
+            expect(createCall).toBeDefined();
+            expect((createCall!.body.params as { expectedRevision: number }).expectedRevision).toBe(5);
+
+            const edgeCalls = calls.filter((c) => c.op === "canvas.edge.create");
+            expect(edgeCalls.length).toBe(21);
+            expect((edgeCalls[0].body.params as { expectedRevision: number }).expectedRevision).toBe(6);
+            expect((edgeCalls[20].body.params as { expectedRevision: number }).expectedRevision).toBe(26);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    test("throws a clear Chinese error instead of silently returning when canvasId is empty", async () => {
+        let caught: unknown = null;
+        try {
+            await applyAgentDraftToCanvas("   ", {
+                nodes: [{ type: "text", title: "剧本", prompt: "", content: "hello" }],
+                connections: [],
+            });
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as Error).message).toContain("未识别到当前画布");
+    });
 });

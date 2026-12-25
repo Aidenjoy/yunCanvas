@@ -158,13 +158,19 @@ export async function createScriptNodeOnCanvas(canvasId: string, shots: CanvasSc
 }
 
 const ALLOWED_DRAFT_NODE_TYPES = new Set(["text", "image", "video"]);
+export const CANVAS_DRAFT_MAX_NODES = 30;
+export const CANVAS_DRAFT_MAX_CONNECTIONS = 60;
 
 export async function applyAgentDraftToCanvas(canvasId: string, draft: CanvasAgentDraft): Promise<void> {
+    const normalizedCanvasId = canvasId.trim();
+    if (!normalizedCanvasId) {
+        throw new Error("未识别到当前画布，请先打开一个画布后再应用");
+    }
     if (!draft || !Array.isArray(draft.nodes) || draft.nodes.length === 0) {
         throw new Error("草案节点为空，无法应用到画布");
     }
-    if (draft.nodes.length > 12) {
-        throw new Error(`草案节点数 (${draft.nodes.length}) 超过上限 12`);
+    if (draft.nodes.length > CANVAS_DRAFT_MAX_NODES) {
+        throw new Error(`草案节点数 (${draft.nodes.length}) 超过上限 ${CANVAS_DRAFT_MAX_NODES}`);
     }
     for (let i = 0; i < draft.nodes.length; i += 1) {
         const n = draft.nodes[i];
@@ -173,21 +179,29 @@ export async function applyAgentDraftToCanvas(canvasId: string, draft: CanvasAge
         }
     }
     const rawConnections = Array.isArray(draft.connections) ? draft.connections : [];
-    if (rawConnections.length > 24) {
-        throw new Error(`草案连线数 (${rawConnections.length}) 超过上限 24`);
+    if (rawConnections.length > CANVAS_DRAFT_MAX_CONNECTIONS) {
+        throw new Error(`草案连线数 (${rawConnections.length}) 超过上限 ${CANVAS_DRAFT_MAX_CONNECTIONS}`);
     }
-    const validConnections = rawConnections.filter(
-        (edge) =>
-            Number.isInteger(edge?.from) &&
-            Number.isInteger(edge?.to) &&
-            edge.from >= 0 &&
-            edge.to >= 0 &&
-            edge.from < draft.nodes.length &&
-            edge.to < draft.nodes.length &&
-            edge.from !== edge.to,
-    );
+    const seenEdges = new Set<string>();
+    const validConnections = rawConnections.filter((edge) => {
+        if (
+            !Number.isInteger(edge?.from) ||
+            !Number.isInteger(edge?.to) ||
+            edge.from < 0 ||
+            edge.to < 0 ||
+            edge.from >= draft.nodes.length ||
+            edge.to >= draft.nodes.length ||
+            edge.from === edge.to
+        ) {
+            return false;
+        }
+        const key = `${edge.from}->${edge.to}`;
+        if (seenEdges.has(key)) return false;
+        seenEdges.add(key);
+        return true;
+    });
 
-    let expectedRevision = await getCanvasRevision(canvasId);
+    let expectedRevision = await getCanvasRevision(normalizedCanvasId);
     const nodesPayload = draft.nodes.map((n, idx) => ({
         title: n.title?.trim() || `节点 ${idx + 1}`,
         type: n.type,
@@ -199,7 +213,7 @@ export async function applyAgentDraftToCanvas(canvasId: string, draft: CanvasAge
     const createRes = await executeWorkspaceOperation<CreateNodesResult>("canvas.nodes.create", {
         opId: crypto.randomUUID(),
         params: {
-            canvasId,
+            canvasId: normalizedCanvasId,
             expectedRevision,
             nodes: nodesPayload,
         },
@@ -228,7 +242,7 @@ export async function applyAgentDraftToCanvas(canvasId: string, draft: CanvasAge
             const edgeRes = await executeWorkspaceOperation<{ revision?: number }>("canvas.edge.create", {
                 opId: crypto.randomUUID(),
                 params: {
-                    canvasId,
+                    canvasId: normalizedCanvasId,
                     expectedRevision,
                     fromNodeId,
                     toNodeId,
@@ -240,12 +254,12 @@ export async function applyAgentDraftToCanvas(canvasId: string, draft: CanvasAge
             }
             createdEdges += 1;
         } catch (err) {
-            notifyCanvasRefresh(canvasId);
+            notifyCanvasRefresh(normalizedCanvasId);
             const detail = err instanceof Error ? err.message : "未知错误";
             throw new Error(
                 `已创建 ${nodesPayload.length} 个节点与 ${createdEdges}/${validConnections.length} 条连线，第 ${i + 1} 条连线失败：${detail}`,
             );
         }
     }
-    notifyCanvasRefresh(canvasId);
+    notifyCanvasRefresh(normalizedCanvasId);
 }

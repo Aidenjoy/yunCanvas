@@ -16,6 +16,12 @@ export type CanvasNodeActionContextValue = {
     updateMetadata?: (nodeId: string, patch: CanvasNodeMetadata) => void;
     /** 更新单个节点；媒体尺寸回写使用它，避免触发全量节点时间戳归并。 */
     updateNode?: (nodeId: string, update: (node: CanvasNodeData) => CanvasNodeData) => void;
+    /** 在画布新增独立节点（用于历史版本分支等场景）。 */
+    appendNode?: (node: CanvasNodeData) => void;
+    /** 从本地文件上传并自动在左侧新建参考图节点与连线。 */
+    attachReferenceFiles?: (targetNodeId: string, files: File[]) => Promise<void>;
+    /** 从资产库选择图片并零上传在左侧新建参考图节点与连线。 */
+    attachReferenceAssets?: (targetNodeId: string, assets: import("@/stores/use-asset-store").Asset[]) => Promise<void>;
     /** 合并延迟提交媒体测量结果，避免首屏图片同时解码时反复刷新画布。 */
     updateMediaNode?: (nodeId: string, update: (node: CanvasNodeData) => CanvasNodeData) => void;
     /** 改节点宽高；图片首次量到真实尺寸后按比例校正节点用。 */

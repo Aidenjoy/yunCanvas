@@ -547,14 +547,10 @@ describe("canvas image node history stack & viewer workbench", () => {
             { replace: true },
         );
         const uploadReplacedNode: CanvasNodeData = { ...generatedNode, metadata: replacedMeta };
-        expect(uploadReplacedNode.metadata?.imageHistoryResetAt).toBeTruthy();
-        expect(discoverNodeImageHistoryFromTasks(uploadReplacedNode, [oldTask])).toEqual([]);
-        const syncedUploadNode = syncDiscoveredCanvasNodeHistory(
-            uploadReplacedNode,
-            discoverNodeImageHistoryFromTasks(uploadReplacedNode, [oldTask]),
-        );
-        expect(syncedUploadNode.metadata?.imageHistory).toBeUndefined();
-        expect(isCanvasImageSourceNode(syncedUploadNode)).toBe(true);
+        expect(uploadReplacedNode.metadata?.imageHistoryResetAt).toBeUndefined();
+        expect(uploadReplacedNode.metadata?.imageHistory?.length).toBe(2);
+        expect(uploadReplacedNode.metadata?.imageHistory?.some((item) => item.storageKey === "resource:res-uploaded")).toBe(true);
+        expect(uploadReplacedNode.metadata?.resultOrigin).toBe("upload");
 
         // (b) Task-discovered item with a GC-deleted/unready resource is excluded before persisting
         const deletedTask: GenerationTask = {

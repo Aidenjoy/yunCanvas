@@ -166,3 +166,74 @@ func TestCanvasAgentDraftErrorMappings(t *testing.T) {
 		t.Fatalf("expected INVALID_DRAFT_JSON Chinese message, got %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestGenerateCanvasAgentDraftTruncatesAndSanitizesEdges(t *testing.T) {
+	// Build a draft with 35 nodes (>30), self-loop, duplicate edge, out-of-range edge, and 65 valid edges (>60)
+	var nodes []CanvasDraftNode
+	for i := 0; i < 35; i++ {
+		nodes = append(nodes, CanvasDraftNode{Type: "image", Title: "Shot", Prompt: "p"})
+	}
+	conns := []CanvasDraftConnection{
+		{From: 0, To: 0},  // self-loop -> drop
+		{From: 0, To: 1},  // valid
+		{From: 0, To: 1},  // duplicate -> drop
+		{From: 1, To: 32}, // out of truncated bounds (>=30) -> drop
+		{From: -1, To: 2}, // negative -> drop
+	}
+	for i := 1; i < 30; i++ {
+		conns = append(conns, CanvasDraftConnection{From: 0, To: i})
+		conns = append(conns, CanvasDraftConnection{From: 1, To: i})
+		conns = append(conns, CanvasDraftConnection{From: 2, To: i})
+	}
+	draftPayload, _ := json.Marshal(CanvasAgentDraftResult{Nodes: nodes, Connections: conns})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/modelsinfo/canvas" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o-mini","type":"text"}]}`))
+			return
+		}
+		if r.URL.Path == "/v1/chat/completions" {
+			resp, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": string(draftPayload)}}},
+			})
+			_, _ = w.Write(resp)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	r, _ := setupCanvasToolsTestRouter(t, upstream.URL, &persistedSession{DesktopToken: "dt-1", APIKey: "sk-ok", UserID: 1})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/yundashi/canvas/agent/draft", bytes.NewBufferString(`{"prompt":"large storyboard"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+	}
+	var envelope struct {
+		Data CanvasAgentDraftResult `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	out := envelope.Data
+	if len(out.Nodes) != canvasDraftMaxNodes {
+		t.Fatalf("nodes = %d, want %d", len(out.Nodes), canvasDraftMaxNodes)
+	}
+	if len(out.Connections) != canvasDraftMaxConnections {
+		t.Fatalf("connections = %d, want %d", len(out.Connections), canvasDraftMaxConnections)
+	}
+	seen := make(map[[2]int]bool)
+	for _, c := range out.Connections {
+		if c.From == c.To || c.From < 0 || c.To < 0 || c.From >= len(out.Nodes) || c.To >= len(out.Nodes) {
+			t.Fatalf("invalid edge leaked: %+v", c)
+		}
+		k := [2]int{c.From, c.To}
+		if seen[k] {
+			t.Fatalf("duplicate edge leaked: %+v", c)
+		}
+		seen[k] = true
+	}
+}

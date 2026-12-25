@@ -127,6 +127,22 @@
 | `web/src/lib/canvas/canvas-node-metadata-contract.ts` | 从 `UPLOAD_REPLACEMENT_RESET_KEYS` 移除 `prompt`/`model`/`references`/模型参数键，手动替换图片时原地保留提示词、参数与引用 | 修复手动上传替换图片丢失提示词与引用 |
 | `web/src/lib/canvas/canvas-file-upload.ts` | 替换占位阶段不再显式清空 `metadata.size`，确保生图尺寸配置一并保留 | 保留原节点生图分辨率配置 |
 | `web/test/canvas-image-upload.test.tsx` | 同步更新替换元数据单测断言，对齐保留提示词/模型参数/引用的新语义 | 与新契约保持一致 |
+| `web/src/components/canvas/canvas-node.tsx` | 紧邻 `CanvasImageCropEditor` 挂载 Layer 1 `<YundashiGridSplitOverlay />` | 未激活时返回 `null`，0 副作用 |
+| `web/src/pages/canvas/canvas-project-overlays.tsx` | 宫格切分选择器改入交互式可调宫格编辑态，并与裁切态互斥 | 保留原有选行列交互，升级为所见即所得裁切 |
+| `web/src/pages/canvas/use-canvas-image-tools.ts` | `splitImageNode` 支持自定义百分比分割线、选区掩码及「发送到画布 / 创建分镜组 / 高清放大」三动作 | 未传自定义分割线时完全兼容原均分切分 |
+| `backend/internal/asset/library_canvas_guard.go` | `CanvasMediaReferences` 放宽至同时保护 `video` 节点 `imageHistory` 及其 `poster` 封面资源防 GC 误删 | 向下兼容已有 `image` 历史防删逻辑 |
+| `backend/internal/asset/image_history_gc_test.go` | 补充视频历史与封面防 GC 回归单测 `TestCanvasVideoHistoryAndPosterRetainedByGC` | 纯单测补充 |
+| `backend/internal/canvas/image_history.go` | 允许 `video` 节点归档进 `imageHistory` 并透传 `poster`/`duration`/`durationMs`/`mediaType` | 图片节点历史逻辑完全不变 |
+| `backend/internal/canvas/task_bind.go` | `applyGenerationBindMetadata` 将视频节点纳入 `imageHistory` 归档范围 | 图片节点逻辑不变 |
+| `web/src/types/canvas.ts` | `CanvasImageHistoryItem` 补充可选字段 `poster`/`duration`/`mediaType` | 纯可选类型扩展 |
+| `web/src/components/canvas/canvas-node-action-context.ts` | 补充可选 `appendNode` / `attachReferenceFiles` / `attachReferenceAssets` 回调 | 无 Provider 时降级 no-op |
+| `web/src/pages/canvas/use-canvas-project-media-and-selection.ts` | 注入 `appendNode` 与 Composer 参考图本地上传/资产库零上传建节点连线回调 | 只读态为 `undefined` |
+| `web/src/components/canvas/canvas-node-prompt-sections.tsx` | 在 `CanvasNodePromptComposerHeader` 仅展开态（`expanded`）挂载 `<YundashiComposerUploadMenu />`（避免与内联态重复） | 音频/文本节点与只读态不渲染 |
+| `web/src/lib/canvas/canvas-generation-layout.ts` | `canGenerateMediaInPlace` 统一图片与视频节点默认原地重生成（不再裂变新节点，旧图/旧视频自动进右上角历史） | 显式声明 `generationResultPlacement: "new-version"` 时仍新建节点 |
+| `web/src/pages/canvas/canvas-media-generation-executors.ts` | 视频节点原地重生成前通过 `resolveNodeMediaHistory` 归档旧视频至 `imageHistory` | 与图片节点历史归档行为一致 |
+| `web/src/components/canvas/canvas-connections.tsx` | 重构激活态/生成态连线为 LibTV 4 层结构：中性细底线 + 随动纯矢量电光蓝光晕（`46 154`）+ 蓝光主体（`42 158`）+ 冰白亮芯（`24 176`）+ 端口微光点与确定性相位错拍 | 未激活边保持原低对比度静态细线；零 blur filter |
+| `web/src/styles/globals/canvas/canvas-node-inspector.css` | 移除 `data-canvas-editor-panel-open` 对连线脉冲动画的误杀；新增总周期 `200` 正向流光脉冲动画（激活 `1.6s` / 生成态 `0.95s`），保留平移缩放期自动暂停隐藏与 `prefers-reduced-motion` / `.no-motion` 保护 | 严格保留 60fps 交互期防线 |
+| `web/test/canvas-image-history.test.tsx` | 更新手动上传替换单测断言，对齐「上传替换自动归档旧图与新图进 `imageHistory`、不再写入 `imageHistoryResetAt`」契约 | 纯单测对齐 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

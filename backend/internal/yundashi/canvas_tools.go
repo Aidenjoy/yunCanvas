@@ -333,6 +333,11 @@ func extractJSONObject(raw string) (string, error) {
 	return s[start : end+1], nil
 }
 
+const (
+	canvasDraftMaxNodes       = 30
+	canvasDraftMaxConnections = 60
+)
+
 const agentDraftSystemPrompt = `你是一个专业的 AI 视觉创作与分镜画布规划助手。
 请根据用户的创作需求，拆解为结构化的画布节点与连线，并严格只输出一个 JSON 对象（不要输出任何解释或多余文字），Schema 如下：
 {
@@ -349,8 +354,8 @@ const agentDraftSystemPrompt = `你是一个专业的 AI 视觉创作与分镜�
   ]
 }
 要求：
-1. nodes 至少包含 2 个节点（例如 1 个脚本/设定 text 节点 + 若干 image/video 镜头节点）；
-2. connections 中的 from 和 to 为 nodes 数组的 0-based 整数索引，且不能指向自身或越界。`
+1. nodes 建议生成 2–20 个节点（最多不超过 30 个，例如 1 个脚本/设定 text 节点 + 若干 image/video 镜头节点）；
+2. connections 中的 from 和 to 为 nodes 数组的 0-based 整数索引，合理控制连线数量（最多不超过 60 条），不能指向自身、重复或越界。`
 
 func (b *Bridge) GenerateCanvasAgentDraft(ctx context.Context, prompt string) (*CanvasAgentDraftResult, error) {
 	return b.GenerateCanvasAgentDraftWithModel(ctx, prompt, "")
@@ -395,7 +400,10 @@ func (b *Bridge) GenerateCanvasAgentDraftWithModel(ctx context.Context, prompt, 
 		}
 	}
 
-	// 规范化节点与连线，防止缺失字段或越界索引导致前端崩溃
+	// 规范化节点与连线，超出上限做安全截断，过滤自环/越界/重复边，避免前端无法应用
+	if len(parsed.Nodes) > canvasDraftMaxNodes {
+		parsed.Nodes = parsed.Nodes[:canvasDraftMaxNodes]
+	}
 	for i := range parsed.Nodes {
 		t := strings.ToLower(strings.TrimSpace(parsed.Nodes[i].Type))
 		switch t {
@@ -408,11 +416,21 @@ func (b *Bridge) GenerateCanvasAgentDraftWithModel(ctx context.Context, prompt, 
 			parsed.Nodes[i].Title = fmt.Sprintf("节点 %d", i+1)
 		}
 	}
-	validConns := make([]CanvasDraftConnection, 0, len(parsed.Connections))
+	validConns := make([]CanvasDraftConnection, 0, min(len(parsed.Connections), canvasDraftMaxConnections))
+	seenConns := make(map[[2]int]struct{}, len(parsed.Connections))
 	for _, conn := range parsed.Connections {
-		if conn.From >= 0 && conn.From < len(parsed.Nodes) && conn.To >= 0 && conn.To < len(parsed.Nodes) && conn.From != conn.To {
-			validConns = append(validConns, conn)
+		if len(validConns) >= canvasDraftMaxConnections {
+			break
 		}
+		if conn.From < 0 || conn.From >= len(parsed.Nodes) || conn.To < 0 || conn.To >= len(parsed.Nodes) || conn.From == conn.To {
+			continue
+		}
+		edgeKey := [2]int{conn.From, conn.To}
+		if _, dup := seenConns[edgeKey]; dup {
+			continue
+		}
+		seenConns[edgeKey] = struct{}{}
+		validConns = append(validConns, conn)
 	}
 	parsed.Connections = validConns
 	return &parsed, nil

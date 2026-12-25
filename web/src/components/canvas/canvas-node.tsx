@@ -22,6 +22,9 @@ import { CanvasNodeContent } from "./canvas-node-content";
 import { NodeExternalHeader } from "./node-external-header";
 import { CanvasVideoCropEditor, type CanvasVideoCropRect } from "./canvas-video-crop-dialog";
 import { CanvasImageCropEditor, type CanvasImageCropRect } from "./canvas-node-crop-dialog";
+import { YundashiGridSplitOverlay } from "@/components/yundashi/yundashi-grid-split-editor";
+import { YundashiNodeHistoryBadge } from "@/components/yundashi/yundashi-node-history-popover";
+import { resolveNodeMediaHistory } from "@/components/yundashi/yundashi-node-history-utils";
 import { CanvasImageAnnotationEditor } from "./canvas-node-annotation-dialog";
 import { CanvasImageMaskEditor, type CanvasImageMaskEditPayload } from "./canvas-node-mask-edit-dialog";
 import type { AiConfig } from "@/stores/use-config-store";
@@ -163,7 +166,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [titleDraft, setTitleDraft] = useState(data.title);
     const imageToolActive = data.type === CanvasNodeType.Image && (imageCropActive || annotationActive || maskEditActive);
     const canEditTitle = !readOnly && !data.metadata?.locked && !data.metadata?.reusableWorkflow && Boolean(onTitleChange);
-    const { download: downloadNode, duplicate: duplicateNode, deleteNode, updateNode, stepImageHistory } = useCanvasNodeActions();
+    const { download: downloadNode, duplicate: duplicateNode, deleteNode, updateNode, appendNode, stepImageHistory } = useCanvasNodeActions();
     const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content);
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content || data.metadata?.storageKey);
@@ -171,8 +174,10 @@ export const CanvasNode = React.memo(function CanvasNode({
     const isDirectorNode = data.type === CanvasNodeType.Director || Boolean(data.metadata?.directorSceneId);
     const isBatchRoot = data.type === CanvasNodeType.Image && Boolean(data.metadata?.isBatchRoot) && batchCount > 1;
     const isBatchChild = data.type === CanvasNodeType.Image && Boolean(data.metadata?.batchRootId);
-    const resolvedImageHistory = data.type === CanvasNodeType.Image && !isBatchRoot ? resolveCanvasNodeImageHistory(data) : [];
-    const hasImageHistory = resolvedImageHistory.length > 1 || (resolvedImageHistory.length === 1 && !hasImageContent && !Boolean(data.metadata?.storageKey));
+    const resolvedMediaHistory = (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video) && !isBatchRoot ? resolveNodeMediaHistory(data) : [];
+    const hasMediaHistory = resolvedMediaHistory.length > 0;
+    const resolvedImageHistory = data.type === CanvasNodeType.Image ? resolvedMediaHistory : [];
+    const hasImageHistory = data.type === CanvasNodeType.Image && (resolvedImageHistory.length > 1 || (resolvedImageHistory.length === 1 && !hasImageContent && !Boolean(data.metadata?.storageKey)));
     const failureView = canvasNodeFailureView(data);
     const statusBadge = data.type !== CanvasNodeType.Frame && data.metadata?.status !== "success"
         ? nodeBadgeFromOutcome(failureView.outcome, data.metadata?.status, {
@@ -186,7 +191,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             status: data.metadata?.taskStatus,
             stage: data.metadata?.taskStage,
         }) !== null;
-    const showStatusTrack = Boolean(data.metadata?.locked || isBatchRoot || hasImageHistory || (isBatchChild && !readOnly));
+    const showStatusTrack = Boolean(data.metadata?.locked || isBatchRoot || hasMediaHistory || (isBatchChild && !readOnly));
     const isActive = isConnectionTarget || isSelected || isFocusRelated;
     const nodeState = isFocusRelated ? "focus" : isConnectionTarget ? "target" : isSelected ? "selected" : isRelated && !isBatchChild ? "related" : "idle";
     const showInputConnection = canNodeAcceptInputConnection(data);
@@ -538,6 +543,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                             onConfirm={(crop) => onConfirmImageCrop?.(data, crop)}
                         />
                     ) : null}
+                    <YundashiGridSplitOverlay node={data} hasImageContent={hasImageContent} isSelected={isSelected} />
                     {annotationActive && hasImageContent ? (
                         <CanvasImageAnnotationEditor
                             image={{ url: data.metadata?.content || "", storageKey: data.metadata?.storageKey }}
@@ -612,13 +618,15 @@ export const CanvasNode = React.memo(function CanvasNode({
                 {showStatusTrack ? (
                     <div className={`absolute right-3 top-3 z-[var(--node-z-overlay)] flex min-w-0 items-center justify-end gap-1 ${data.metadata?.versionLabel ? "max-w-[calc(100%-104px)]" : "max-w-[calc(100%-24px)]"}`}>
                         {isBatchRoot ? <BatchToggleBadge count={batchCount} expanded={batchExpanded} theme={theme} onToggle={() => onToggleBatch?.(data.id)} /> : null}
-                        {hasImageHistory ? (
-                            <CanvasHistoryStackBadge
+                        {hasMediaHistory ? (
+                            <YundashiNodeHistoryBadge
                                 node={data}
                                 theme={theme}
-                                interactiveSwitch={!readOnly && data.metadata?.status !== "loading" && !failureView.canReload && (hovered || isSelected)}
-                                onOpenViewer={onViewImage}
-                                onStepHistory={stepImageHistory ? (target, offset) => { void stepImageHistory(target.id, offset); } : updateNode ? (target, offset) => updateNode(target.id, (current) => stepCanvasNodeImageHistory(current, offset, useAssetStore.getState().assets)) : undefined}
+                                hovered={hovered}
+                                isSelected={isSelected}
+                                readOnly={readOnly}
+                                onUpdateNode={updateNode}
+                                onAppendNode={appendNode}
                             />
                         ) : null}
                         {isBatchChild && !readOnly ? <BatchPrimaryBadge visible={batchPrimary || hovered || isSelected} selected={batchPrimary} theme={theme} onSelect={() => onSetBatchPrimary?.(data)} /> : null}

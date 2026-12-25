@@ -16,6 +16,7 @@ import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { isCanvasMediaNode, mediaResultMetadata } from "@/lib/canvas/canvas-node-semantics";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
+import { archiveMediaOnUploadReplace } from "@/components/yundashi/yundashi-node-history-utils";
 
 export {
     clearReplacedGenerationTaskMetadata,
@@ -135,13 +136,15 @@ export function buildSettledUploadNodeMetadata(
         delete next[key];
     }
     if (options?.replace) {
+        const mediaType: "image" | "video" =
+            ((typeof next.mimeType === "string" && next.mimeType.startsWith("video/")) || typeof next.durationMs === "number") ? "video" : "image";
+        const archived = archiveMediaOnUploadReplace(currentMetadata, next as CanvasNodeMetadata, mediaType);
         delete next.assetId;
         for (const key of UPLOAD_REPLACEMENT_RESET_KEYS) {
             delete next[key];
         }
-        next.imageHistoryResetAt = (currentMetadata?.imageHistoryResetAt && typeof currentMetadata.imageHistoryResetAt === "string")
-            ? currentMetadata.imageHistoryResetAt
-            : new Date().toISOString();
+        if (archived?.length) next.imageHistory = archived;
+        delete next.imageHistoryResetAt;
         next.freeResize = Boolean(options.preserveFreeResize);
     }
     for (const key of Object.keys(next)) {
@@ -159,7 +162,6 @@ export function applyInitialReplacementUploadPlaceholder(
         if (item.id !== nodeId) return item;
         const baseMeta: CanvasNodeMetadata = {
             ...clearReplacedGenerationTaskMetadata(item.metadata),
-            imageHistoryResetAt: new Date().toISOString(),
             fileUpload: "uploading",
             fileUploadAttemptId: attemptId,
             fileUploadProgress: undefined,
