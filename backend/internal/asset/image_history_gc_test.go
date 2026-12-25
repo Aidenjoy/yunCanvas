@@ -128,6 +128,43 @@ func TestDeleteUserAssetRetainsPhysicalResourceWhenReferencedOnlyInCanvasImageHi
 	}
 }
 
+func TestCanvasVideoHistoryAndPosterRetainedByGC(t *testing.T) {
+	refs, err := CanvasMediaReferences([]byte(`{
+		"nodes": [{
+			"id": "vid-1",
+			"type": "video",
+			"metadata": {
+				"assetId": "asset-vid-v2",
+				"storageKey": "resource:res-vid-v2",
+				"content": "/api/resources/res-vid-v2/file",
+				"imageHistory": [
+					{
+						"id": "task-vid-1:0",
+						"assetId": "asset-vid-v1",
+						"storageKey": "resource:res-vid-v1",
+						"content": "/api/resources/res-vid-v1/file",
+						"poster": "/api/resources/res-poster-v1/file",
+						"duration": 6,
+						"mediaType": "video"
+					}
+				]
+			}
+		}]
+	}`))
+	if err != nil {
+		t.Fatalf("CanvasMediaReferences() error = %v", err)
+	}
+	got := make(map[string]bool)
+	for _, r := range refs {
+		got[r.ResourceID] = true
+	}
+	for _, want := range []string{"res-vid-v2", "res-vid-v1", "res-poster-v1"} {
+		if !got[want] {
+			t.Fatalf("expected resource %q to be retained by video history guard, got %+v", want, refs)
+		}
+	}
+}
+
 func TestGuardReplacementCanvasReferencesSkipsUnboundCanvasMediaNodes(t *testing.T) {
 	lib, db := newLibraryFixture(t)
 	canvasDoc := model.CanvasProject{

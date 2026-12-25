@@ -469,7 +469,7 @@ func (c *MediaClient) Execute(ctx context.Context, request MediaRequest, refs []
 		return nil, err
 	}
 	if !already {
-		data, _, sendErr := c.send(req, 4<<20)
+		data, _, sendErr := c.send(req, historicalReceiptLimit)
 		if sendErr == nil {
 			task, decodeErr := decodeMediaTask(data, request.TaskRef, request.MediaType)
 			if decodeErr == nil && c.Project != nil {
@@ -525,7 +525,7 @@ func (c *MediaClient) Resubmit(ctx context.Context, rawURL string, header http.H
 	req.Header = header.Clone()
 	req.Header.Del("Content-Length")
 	req.GetBody = nil
-	data, _, err := c.send(req, 4<<20)
+	data, _, err := c.send(req, historicalReceiptLimit)
 	if err != nil {
 		return MediaTask{}, err
 	}
@@ -547,7 +547,7 @@ func (c *MediaClient) Query(ctx context.Context, ref, kind string) (MediaTask, e
 	q := req.URL.Query()
 	q.Set("media_type", kind)
 	req.URL.RawQuery = q.Encode()
-	data, _, err := c.send(req, 4<<20)
+	data, _, err := c.send(req, historicalReceiptLimit)
 	if httpErr := (*MediaHTTPError)(nil); errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
 		return MediaTask{}, &MediaTaskMissingError{Code: httpErr.TaskError.Code, RequestID: httpErr.RequestID}
 	}

@@ -25,6 +25,8 @@ type RuntimeContract struct {
 	Env               string          `json:"env"`
 	ProductName       string          `json:"productName"`
 	ShortName         string          `json:"shortName"`
+	InstallerPrefix   string          `json:"installerPrefix,omitempty"`
+	BrandSlug         string          `json:"brandSlug,omitempty"`
 	AppID             string          `json:"appId"`
 	ProtocolScheme    string          `json:"protocolScheme"`
 	ArtifactPrefix    string          `json:"artifactPrefix"`
@@ -156,6 +158,9 @@ func AppSlug() string {
 	load()
 	if !loaded {
 		return ""
+	}
+	if slug := strings.TrimSpace(loadedContract.BrandSlug); slug != "" {
+		return strings.ToLower(slug)
 	}
 	if prefix := strings.TrimSpace(loadedContract.ArtifactPrefix); prefix != "" {
 		return strings.ToLower(prefix)

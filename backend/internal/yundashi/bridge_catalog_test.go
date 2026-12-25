@@ -186,10 +186,10 @@ func TestCatalogRefreshCanvasEndpointAndFallback(t *testing.T) {
 		defer utoken.Close()
 
 		b := newTestBridge(t, utoken.URL, &persistedSession{
-			DesktopToken:   "dt-test",
-			UserID:         1,
-			Username:       "test",
-			LanguageAPIKey: "sk-lang-test",
+			DesktopToken: "dt-test",
+			UserID:       1,
+			Username:     "test",
+			APIKey:       "sk-lang-test",
 		})
 		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
 		if err != nil {
@@ -224,10 +224,10 @@ func TestCatalogRefreshCanvasEndpointAndFallback(t *testing.T) {
 		defer utoken.Close()
 
 		b := newTestBridge(t, utoken.URL, &persistedSession{
-			DesktopToken:   "dt-test",
-			UserID:         1,
-			Username:       "test",
-			LanguageAPIKey: "sk-lang-test",
+			DesktopToken: "dt-test",
+			UserID:       1,
+			Username:     "test",
+			APIKey:       "sk-lang-test",
 		})
 		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
 		if err != nil {
@@ -264,10 +264,8 @@ func TestCatalogRefreshMultiKeyIsolationMergeAndPartialMissing(t *testing.T) {
 		defer utoken.Close()
 
 		b := newTestBridge(t, utoken.URL, &persistedSession{
-			DesktopToken:   "dt-test",
-			LanguageAPIKey: "sk-lang",
-			ImageAPIKey:    "sk-img",
-			VideoAPIKey:    "sk-vid",
+			DesktopToken: "dt-test",
+			APIKey:       "sk-lang",
 		})
 		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
 		if err != nil {
@@ -285,7 +283,7 @@ func TestCatalogRefreshMultiKeyIsolationMergeAndPartialMissing(t *testing.T) {
 		for _, item := range parsed.Data {
 			counts[item.ID]++
 		}
-		for _, wantID := range []string{"gpt-4o", "doubao-seedream-4.0", "doubao-seedance-2.0", "shared-model"} {
+		for _, wantID := range []string{"gpt-4o", "shared-model"} {
 			if counts[wantID] != 1 {
 				t.Fatalf("model %s count = %d, want 1 (all=%v)", wantID, counts[wantID], counts)
 			}
@@ -308,8 +306,8 @@ func TestCatalogRefreshMultiKeyIsolationMergeAndPartialMissing(t *testing.T) {
 		defer utoken.Close()
 
 		b := newTestBridge(t, utoken.URL, &persistedSession{
-			DesktopToken:   "dt-test",
-			LanguageAPIKey: "sk-lang-only",
+			DesktopToken: "dt-test",
+			APIKey:       "sk-lang-only",
 		})
 		res, err := (&catalogCache{bridge: b}).refresh(t.Context())
 		if err != nil {
@@ -339,8 +337,8 @@ func TestCatalogRefreshDoesNotFallbackOn500(t *testing.T) {
 	defer utoken.Close()
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{
-		DesktopToken:   "dt-test",
-		LanguageAPIKey: "sk-lang-test",
+		DesktopToken: "dt-test",
+		APIKey:       "sk-lang-test",
 	})
 	_, err := (&catalogCache{bridge: b}).refresh(t.Context())
 	if err == nil {
@@ -382,7 +380,7 @@ func TestFetchCatalogModelsSkipsUnauthenticatedRequestAndRetriesAfter401(t *test
 			w.WriteHeader(http.StatusUnauthorized)
 		case "/api/user/self", "/api/desktop/token":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"success":true,"data":{"id":1,"username":"u","token":"sk-fresh","language_api_key":"sk-fresh"}}`))
+			_, _ = w.Write([]byte(`{"success":true,"data":{"id":1,"username":"u","token":"sk-fresh","api_key":"sk-fresh"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -400,8 +398,8 @@ func TestFetchCatalogModelsSkipsUnauthenticatedRequestAndRetriesAfter401(t *test
 
 	// 2. Stale key gets 401 -> returns error without falling back to /v1/models
 	bStale := newTestBridge(t, utoken.URL, &persistedSession{
-		DesktopToken:   "dt-valid",
-		LanguageAPIKey: "sk-stale",
+		DesktopToken: "dt-valid",
+		APIKey:       "sk-stale",
 	})
 	if _, err := (&catalogCache{bridge: bStale}).fetchCatalogModels(context.Background(), bStale.session); err == nil {
 		t.Fatalf("expected 401 error for stale key")
@@ -423,10 +421,10 @@ func TestBridgeCatalog401ReturnsAuthExpiredAndInvalidatesSession(t *testing.T) {
 	defer utoken.Close()
 
 	b := newTestBridge(t, utoken.URL, &persistedSession{
-		DesktopToken:   "dt-expired",
-		LanguageAPIKey: "sk-expired",
-		UserID:         1,
-		Username:       "u",
+		DesktopToken: "dt-expired",
+		APIKey:       "sk-expired",
+		UserID:       1,
+		Username:     "u",
 	})
 	b.catalog = newCatalogCache(b)
 
@@ -457,5 +455,149 @@ func TestBridgeCatalog401ReturnsAuthExpiredAndInvalidatesSession(t *testing.T) {
 	b.handleGetConnection(connRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
 	if connRec.Code != http.StatusUnauthorized {
 		t.Fatalf("handleGetConnection status = %d, want 401", connRec.Code)
+	}
+}
+
+func TestStale401DoesNotInvalidateReloggedSession(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/modelsinfo/canvas":
+			if r.Header.Get("Authorization") == "Bearer sk-new" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o","object":"model","type":"text"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/api/desktop-auth/balance":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":{"wallet_balance":10.0,"wallet_quota":5000000}}`))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer utoken.Close()
+
+	oldSess := &persistedSession{
+		DesktopToken: "dt-old",
+		APIKey:       "sk-old",
+		BridgeAPIKey: "sk-yundashi-old",
+		UserID:       1,
+		Username:     "u",
+	}
+	newSess := &persistedSession{
+		DesktopToken: "dt-new",
+		APIKey:       "sk-new",
+		BridgeAPIKey: "sk-yundashi-new",
+		UserID:       1,
+		Username:     "u",
+	}
+
+	b := newTestBridge(t, utoken.URL, newSess)
+	b.catalog = newCatalogCache(b)
+
+	// Simulate an in-flight 401 from oldSess arriving after newSess was saved.
+	b.invalidateExpiredSession(oldSess)
+
+	if !b.isAuthenticated() {
+		t.Fatalf("expected newSess to remain authenticated after stale oldSess invalidation")
+	}
+	connRec := httptest.NewRecorder()
+	b.handleGetConnection(connRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+	if connRec.Code != http.StatusOK {
+		t.Fatalf("handleGetConnection status = %d, want 200 (body=%s)", connRec.Code, connRec.Body.String())
+	}
+}
+
+func TestSessionWithNoModelKeysDoesNotTriggerAuthExpired(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop-auth/balance":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":{"wallet_balance":0.0,"wallet_quota":0}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{
+		DesktopToken: "",
+		BridgeAPIKey: "sk-yundashi-nokey",
+		UserID:       2,
+		Username:     "nokey-user",
+	})
+	b.catalog = newCatalogCache(b)
+
+	connRec := httptest.NewRecorder()
+	b.handleGetConnection(connRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+	if connRec.Code != http.StatusOK {
+		t.Fatalf("handleGetConnection status = %d, want 200 (body=%s)", connRec.Code, connRec.Body.String())
+	}
+	if !b.isAuthenticated() {
+		t.Fatalf("expected session with no model keys to stay authenticated")
+	}
+}
+
+func TestReloginAfter401ClearsCatalogAndRecovers(t *testing.T) {
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop-auth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"dt-fresh","api_key":"sk-fresh","user":{"id":7,"username":"tester","display_name":"Tester"}}`))
+		case "/api/desktop-auth/session":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case "/api/desktop-auth/balance":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":{"wallet_balance":99.5,"wallet_quota":1000000}}`))
+		case "/v1/modelsinfo/canvas":
+			if r.Header.Get("Authorization") == "Bearer sk-fresh" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o","object":"model","type":"text"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{
+		DesktopToken: "dt-expired",
+		APIKey:       "sk-expired",
+		BridgeAPIKey: "sk-yundashi-expired",
+		UserID:       7,
+		Username:     "tester",
+	})
+	b.catalog = newCatalogCache(b)
+	b.pending = map[string]*pendingAuth{
+		"dev-1": {DeviceCode: "dev-1", State: "st-relogin", CodeVerifier: "ver-1"},
+	}
+
+	// 1. Trigger 401 expiry
+	mRec := httptest.NewRecorder()
+	b.handleModels(mRec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if mRec.Code != http.StatusUnauthorized || b.isAuthenticated() {
+		t.Fatalf("expected 401 and invalidated session, got status=%d auth=%v", mRec.Code, b.isAuthenticated())
+	}
+
+	// 2. Relogin via handleDesktopCallback
+	cbRec := httptest.NewRecorder()
+	b.handleDesktopCallback(cbRec, httptest.NewRequest(http.MethodGet, "/auth/callback?code=c1&state=st-relogin", nil))
+	if cbRec.Code != http.StatusOK || !b.isAuthenticated() {
+		t.Fatalf("relogin callback failed: status=%d auth=%v body=%s", cbRec.Code, b.isAuthenticated(), cbRec.Body.String())
+	}
+
+	// 3. Both handleGetConnection and handleModels must immediately return 200
+	connRec := httptest.NewRecorder()
+	b.handleGetConnection(connRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+	if connRec.Code != http.StatusOK {
+		t.Fatalf("handleGetConnection after relogin status = %d, want 200 (body=%s)", connRec.Code, connRec.Body.String())
+	}
+	mRec2 := httptest.NewRecorder()
+	b.handleModels(mRec2, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if mRec2.Code != http.StatusOK {
+		t.Fatalf("handleModels after relogin status = %d, want 200 (body=%s)", mRec2.Code, mRec2.Body.String())
 	}
 }

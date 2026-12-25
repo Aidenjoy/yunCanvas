@@ -26,6 +26,7 @@ func CanvasMediaReferences(raw json.RawMessage) ([]CanvasMediaReference, error) 
 					AssetID    string `json:"assetId"`
 					StorageKey string `json:"storageKey"`
 					Content    string `json:"content"`
+					Poster     string `json:"poster"`
 				} `json:"imageHistory"`
 			} `json:"metadata"`
 		} `json:"nodes"`
@@ -55,16 +56,19 @@ func CanvasMediaReferences(raw json.RawMessage) ([]CanvasMediaReference, error) 
 				AssetID: strings.TrimSpace(node.Metadata.AssetID), ResourceID: resourceID,
 			})
 		}
-		if strings.EqualFold(strings.TrimSpace(node.Type), "image") {
+		if strings.EqualFold(strings.TrimSpace(node.Type), "image") || strings.EqualFold(strings.TrimSpace(node.Type), "video") {
 			for _, hist := range node.Metadata.ImageHistory {
-				histResID := firstCanvasResourceID(hist.StorageKey, hist.Content)
-				if histResID == "" {
-					continue
+				if histResID := firstCanvasResourceID(hist.StorageKey, hist.Content); histResID != "" {
+					references = append(references, CanvasMediaReference{
+						AssetID:    strings.TrimSpace(hist.AssetID),
+						ResourceID: histResID,
+					})
 				}
-				references = append(references, CanvasMediaReference{
-					AssetID:    strings.TrimSpace(hist.AssetID),
-					ResourceID: histResID,
-				})
+				if posterResID := firstCanvasResourceID(hist.Poster); posterResID != "" {
+					references = append(references, CanvasMediaReference{
+						ResourceID: posterResID,
+					})
+				}
 			}
 		}
 	}

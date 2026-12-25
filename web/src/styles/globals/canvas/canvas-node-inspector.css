@@ -42,8 +42,7 @@
         }
     }
 
-    [data-canvas-viewport-interacting="true"] :where(.canvas-connection-flow, .canvas-connection-comet, .canvas-connection-draft) { animation: none !important; }
-    .canvas-editor-shell[data-canvas-editor-panel-open="true"] :where(.canvas-connection-flow, .canvas-connection-comet) { animation: none !important; }
+    [data-canvas-viewport-interacting="true"] :where(.canvas-connection-flow, .canvas-connection-comet, .canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core, .canvas-connection-draft) { animation: none !important; }
     [data-canvas-viewport-interacting="true"] :where(.canvas-node-toolbar, [data-canvas-node-panel]) { will-change: transform; }
 
     [data-canvas-viewport-interacting="true"] :where(.canvas-node-toolbar, .canvas-node-toolbar > div, [data-canvas-node-panel], [data-canvas-node-panel] .canvas-floating-panel, [data-canvas-node-panel] .canvas-node-panel-placement-change) {
@@ -91,16 +90,36 @@
         }
     }
 
-    /* 选中节点时播放有限次流光脉冲后静止为清晰高亮线，避免非合成的 stroke-dashoffset
-       无限重绘导致大画布和 Windows ANGLE GPU 进程持续满载。 */
-    .canvas-connection-flow {
-        animation: canvas-connection-flow 1.25s var(--motion-ease-linear) 2;
+    /* 随动蓝白光束脉冲：三层共用固定总周期 200（from 200 -> to 0 从源节点正向流向目标节点）。 */
+    .canvas-connection-pulse-halo,
+    .canvas-connection-pulse-body {
+        animation: canvas-connection-pulse 1.6s var(--motion-ease-linear) infinite;
     }
 
-    /* 流光：一小段高亮沿连线跑。周期与上面的虚线流动刻意错开，两者同频会锁成
-       一条整体平移的虚线、看不出「有光在走」。只在选中/关联态渲染（见 canvas-connections.tsx）。 */
+    .canvas-connection-pulse-core {
+        animation: canvas-connection-pulse-core 1.6s var(--motion-ease-linear) infinite;
+    }
+
+    g[data-connection-generating="true"] > :where(.canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core) {
+        animation-duration: 0.95s;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        :where(.canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core) {
+            animation: none;
+        }
+    }
+
+    .no-motion :where(.canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core) {
+        animation: none;
+    }
+
+    .canvas-connection-flow {
+        animation: canvas-connection-flow 1.35s var(--motion-ease-linear) infinite;
+    }
+
     .canvas-connection-comet {
-        animation: canvas-connection-comet 2.1s var(--motion-ease-out) 1 forwards;
+        animation: canvas-connection-comet 2.1s var(--motion-ease-linear) infinite;
     }
 
     .canvas-connection-draft {
@@ -126,6 +145,25 @@
 
     .canvas-node-panel-placement-change {
         animation: canvas-node-panel-placement-blur 180ms var(--motion-ease-out) both;
+    }
+
+    @keyframes canvas-connection-pulse {
+        from {
+            stroke-dashoffset: 200;
+        }
+        to {
+            stroke-dashoffset: 0;
+        }
+    }
+
+    /* 亮芯比主体短 18px，偏置 -8 使 24px 冰白亮芯始终稳稳落在 42px 蓝光主体前中段 */
+    @keyframes canvas-connection-pulse-core {
+        from {
+            stroke-dashoffset: 192;
+        }
+        to {
+            stroke-dashoffset: -8;
+        }
     }
 
     @keyframes canvas-connection-flow {

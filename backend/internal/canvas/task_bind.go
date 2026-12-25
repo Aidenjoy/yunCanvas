@@ -572,7 +572,7 @@ func hasStaleGenerationOutcome(metadata map[string]any) bool {
 
 func applyGenerationBindMetadata(metadata map[string]any, patch TaskOutputBind) {
 	isBatchRoot, _ := metadata["isBatchRoot"].(bool)
-	trackImageHistory := patch.MediaType == "image" && !isBatchRoot
+	trackImageHistory := (patch.MediaType == "image" || patch.MediaType == "video") && !isBatchRoot
 	var history []any
 	if trackImageHistory {
 		history = upsertImageHistorySlice(metadata["imageHistory"], buildOutgoingHistoryEntryForBind(metadata, patch.TaskID), false, metadata["imageHistoryRemovedIds"])

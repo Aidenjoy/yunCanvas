@@ -284,13 +284,13 @@ describe("图片上传占位", () => {
             expect(replacedFailed.taskErrorCode).toBeUndefined();
             expect(replacedFailed.generationEffectKeys).toBeUndefined();
             expect(replacedFailed.errorDetails).toBeUndefined();
-            expect(replacedFailed.model).toBeUndefined();
-            expect(replacedFailed.workflowProvider).toBeUndefined();
+            expect(replacedFailed.model).toBe("nano-banana");
+            expect(replacedFailed.workflowProvider).toBe("model");
             expect(replacedFailed.generationMode).toBeUndefined();
             expect(replacedFailed.generationType).toBeUndefined();
-            expect(replacedFailed.seedreamMode).toBeUndefined();
-            expect(replacedFailed.seconds).toBeUndefined();
-            expect(replacedFailed.vquality).toBeUndefined();
+            expect(replacedFailed.seedreamMode).toBe("sequential");
+            expect(replacedFailed.seconds).toBe("10");
+            expect(replacedFailed.vquality).toBe("1080");
             expect(replacedFailed.videoDraftTaskId).toBeUndefined();
             expect(replacedFailed.videoEditOperation).toBeUndefined();
             expect(replacedFailed.lastFrameUrl).toBeUndefined();
@@ -299,7 +299,7 @@ describe("图片上传占位", () => {
             expect(replacedFailed.videoTrimSource).toBeUndefined();
             expect(replacedFailed.videoTrimStartMs).toBeUndefined();
             expect(replacedFailed.mediaOperationError).toBeUndefined();
-            expect(replacedFailed.composerContent).toBeUndefined();
+            expect(replacedFailed.composerContent).toBe("旧提示词");
             expect(replacedFailed.freeResize).toBe(false);
             expect(replacedFailed.locked).toBe(true);
             expect(readNodeTaskOutcome(replacedFailed)).toEqual({ phase: "ready", regenerate: "allowed", reason: "result_ready" });

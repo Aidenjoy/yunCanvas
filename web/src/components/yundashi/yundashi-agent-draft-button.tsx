@@ -1,50 +1,92 @@
 import { useState } from "react";
-import { App, Button, Input, Modal } from "antd";
+import { useLocation, useParams } from "react-router";
+import { Alert, App, Button, Input, Modal } from "antd";
 import { Sparkles } from "lucide-react";
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import {
     applyAgentDraftToCanvas,
     generateCanvasAgentDraft,
     type CanvasAgentDraft,
 } from "./canvas-ai-tools-api";
 
-function extractCanvasIdFromLocation(): string {
-    if (typeof window === "undefined") return "";
-    const match = window.location.pathname.match(/^\/(?:canvas|projects)\/([^/]+)/);
-    return match?.[1] ? decodeURIComponent(match[1]) : "";
+export function resolveActiveCanvasId(routeCanvasId?: string, pathname?: string, hash?: string): string {
+    const trimmedRouteId = (routeCanvasId || "").trim();
+    const effectivePath = pathname ?? (typeof window !== "undefined" ? window.location.pathname : "");
+    const effectiveHash = hash ?? (typeof window !== "undefined" ? window.location.hash : "");
+
+    // 1. 优先使用画布路由参数 (/canvas/:id) 或在 useCanvasStore 中匹配到的真实画布 ID
+    if (trimmedRouteId) {
+        if (effectivePath.startsWith("/canvas/")) {
+            return trimmedRouteId;
+        }
+        const existsInStore = useCanvasStore.getState().projects.some((p) => p.id === trimmedRouteId);
+        if (existsInStore) {
+            return trimmedRouteId;
+        }
+    }
+
+    // 2. 兜底从 pathname 或 hash 解析 /canvas/:id（不误把 /projects/:projectId 当作 canvasId）
+    for (const candidate of [effectivePath, effectiveHash.replace(/^#/, "")]) {
+        const match = candidate.match(/^\/canvas\/([^/?#]+)/);
+        if (match?.[1]) {
+            return decodeURIComponent(match[1]);
+        }
+    }
+    return "";
 }
 
 export function YundashiAgentDraftButton() {
     const { message } = App.useApp();
+    const params = useParams<{ id?: string }>();
+    const location = useLocation();
     const [open, setOpen] = useState(false);
     const [goal, setGoal] = useState("");
     const [draft, setDraft] = useState<CanvasAgentDraft | null>(null);
-    const [busy, setBusy] = useState(false);
+    const [generating, setGenerating] = useState(false);
+    const [applying, setApplying] = useState(false);
+    const [generateError, setGenerateError] = useState<string | null>(null);
+    const [applyError, setApplyError] = useState<string | null>(null);
+
+    const busy = generating || applying;
 
     const handleGenerate = async () => {
-        if (!goal.trim()) return;
-        setBusy(true);
+        if (busy || !goal.trim()) return;
+        setGenerating(true);
+        setGenerateError(null);
+        setApplyError(null);
         try {
             const res = await generateCanvasAgentDraft(goal.trim());
             setDraft(res);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "生成画布草案失败");
+            const msg = err instanceof Error ? err.message : "生成画布草案失败";
+            setGenerateError(msg);
+            message.error(msg);
         } finally {
-            setBusy(false);
+            setGenerating(false);
         }
     };
 
     const handleApply = async () => {
-        const canvasId = extractCanvasIdFromLocation();
-        if (!canvasId || !draft) return;
-        setBusy(true);
+        if (busy || !draft) return;
+        const canvasId = resolveActiveCanvasId(params.id, location.pathname, location.hash);
+        if (!canvasId) {
+            const msg = "未识别到当前画布，请先打开一个画布后再应用";
+            setApplyError(msg);
+            message.error(msg);
+            return;
+        }
+        setApplying(true);
+        setApplyError(null);
         try {
             await applyAgentDraftToCanvas(canvasId, draft);
             message.success("已应用画布草案到当前画布");
             setOpen(false);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "应用画布草案失败");
+            const msg = err instanceof Error ? err.message : "应用画布草案失败";
+            setApplyError(msg);
+            message.error(msg);
         } finally {
-            setBusy(false);
+            setApplying(false);
         }
     };
 
@@ -56,7 +98,9 @@ export function YundashiAgentDraftButton() {
             <Modal
                 title="AI 生成画布草案"
                 open={open}
-                onCancel={() => setOpen(false)}
+                onCancel={() => {
+                    if (!applying) setOpen(false);
+                }}
                 footer={null}
                 width={520}
                 destroyOnHidden
@@ -66,10 +110,26 @@ export function YundashiAgentDraftButton() {
                         rows={4}
                         placeholder="输入创作需求，AI 将生成完整画布节点与连线草案…"
                         value={goal}
-                        onChange={(e) => setGoal(e.target.value)}
+                        onChange={(e) => {
+                            setGoal(e.target.value);
+                            if (generateError) setGenerateError(null);
+                        }}
                     />
-                    <Button type="primary" loading={busy} disabled={!goal.trim()} onClick={() => void handleGenerate()}>
-                        生成草案
+                    {generateError ? (
+                        <Alert
+                            type="error"
+                            showIcon
+                            message={generateError}
+                            className="text-xs"
+                        />
+                    ) : null}
+                    <Button
+                        type="primary"
+                        loading={generating}
+                        disabled={busy || !goal.trim()}
+                        onClick={() => void handleGenerate()}
+                    >
+                        {generating ? "正在生成草案…" : "生成草案"}
                     </Button>
                     {draft && (
                         <div className="flex flex-col gap-2 rounded border border-border bg-muted/20 p-2.5">
@@ -84,8 +144,16 @@ export function YundashiAgentDraftButton() {
                                     </div>
                                 ))}
                             </div>
-                            <Button type="primary" loading={busy} onClick={() => void handleApply()}>
-                                一键应用到画布
+                            {applyError ? (
+                                <Alert
+                                    type="error"
+                                    showIcon
+                                    message={applyError}
+                                    className="text-xs"
+                                />
+                            ) : null}
+                            <Button type="primary" loading={applying} disabled={busy} onClick={() => void handleApply()}>
+                                {applying ? "正在写入画布…" : "一键应用到画布"}
                             </Button>
                         </div>
                     )}

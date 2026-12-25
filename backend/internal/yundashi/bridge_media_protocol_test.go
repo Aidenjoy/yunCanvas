@@ -397,16 +397,12 @@ func TestSessionKeyDispatchAndCallbackPersistence(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/token":
 			_, _ = w.Write([]byte(`{
 				"access_token":"dt-new",
-				"language_api_key":"sk-lang-new",
-				"image_api_key":"sk-img-new",
-				"video_api_key":"sk-vid-new",
-				"video_model":"doubao-seedance-2.0",
-				"video_4k":false,
+				"api_key":"sk-unified-new",
 				"user":{"id":7,"username":"bob","display_name":"Bob","group":"vip"}
 			}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/contents/generations/tasks":
-			if got := r.Header.Get("Authorization"); got != "Bearer sk-vid-new" {
-				t.Fatalf("Authorization = %q, want Bearer sk-vid-new", got)
+			if got := r.Header.Get("Authorization"); got != "Bearer sk-unified-new" {
+				t.Fatalf("Authorization = %q, want Bearer sk-unified-new", got)
 			}
 			_, _ = w.Write([]byte(`{"id":"cgt-sess-1"}`))
 		default:
@@ -433,11 +429,11 @@ func TestSessionKeyDispatchAndCallbackPersistence(t *testing.T) {
 	bridge.mu.RLock()
 	sess := bridge.session
 	bridge.mu.RUnlock()
-	if sess.ImageAPIKey != "sk-img-new" || sess.VideoAPIKey != "sk-vid-new" || sess.VideoModel != "doubao-seedance-2.0" || sess.Video4K {
+	if sess.APIKey != "sk-unified-new" {
 		t.Fatalf("unexpected persisted session: %+v", sess)
 	}
 
-	// 1. doubao-seedance-2.0 非 4K 命中 video_api_key
+	// 1. 视频模型命中统一 api_key
 	okReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{
 		"task_ref":"ref-sd-ok",
 		"media_type":"video",
@@ -451,40 +447,9 @@ func TestSessionKeyDispatchAndCallbackPersistence(t *testing.T) {
 		t.Fatalf("seedance-2.0 submit status = %d, body = %s", okRec.Code, okRec.Body.String())
 	}
 
-	// 2. 非 2.0 模型（doubao-seedance-2.5 / wan3.0-video）与 4K 请求直接返回 400 且写拒单缓存
-	for _, tc := range []struct {
-		ref     string
-		model   string
-		options string
-	}{
-		{"ref-sd-25", "doubao-seedance-2.5", `{"resolution":"720p"}`},
-		{"ref-wan3", "wan3.0-video", `{"resolution":"720p"}`},
-		{"ref-sd-4k", "doubao-seedance-2.0", `{"resolution":"4k"}`},
-	} {
-		badReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{
-			"task_ref":"`+tc.ref+`",
-			"media_type":"video",
-			"model":"`+tc.model+`",
-			"input":{"prompt":"bad"},
-			"options":`+tc.options+`
-		}`))
-		badRec := httptest.NewRecorder()
-		bridge.handleMediaTaskSubmit(badRec, badReq)
-		if badRec.Code != http.StatusBadRequest {
-			t.Fatalf("%s submit status = %d, want 400, body = %s", tc.ref, badRec.Code, badRec.Body.String())
-		}
-		qReq := httptest.NewRequest(http.MethodGet, "/v1/media/tasks/"+tc.ref, nil)
-		qReq.SetPathValue("task_ref", tc.ref)
-		qRec := httptest.NewRecorder()
-		bridge.handleMediaTaskQuery(qRec, qReq)
-		if qRec.Code != http.StatusBadRequest {
-			t.Fatalf("%s query status = %d, want cached 400 (not 404), body = %s", tc.ref, qRec.Code, qRec.Body.String())
-		}
-	}
-
-	// 3. 图片缺 image_api_key 返回 400 且不发 /api/token/ 请求
+	// 2. 缺 api_key 返回 400 且不发 /api/token/ 请求
 	bridge.mu.Lock()
-	bridge.session.ImageAPIKey = ""
+	bridge.session.APIKey = ""
 	bridge.mu.Unlock()
 	imgReq := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(`{
 		"task_ref":"ref-img-nokey",
@@ -495,7 +460,7 @@ func TestSessionKeyDispatchAndCallbackPersistence(t *testing.T) {
 	imgRec := httptest.NewRecorder()
 	bridge.handleMediaTaskSubmit(imgRec, imgReq)
 	if imgRec.Code != http.StatusBadRequest {
-		t.Fatalf("missing image_api_key status = %d, want 400, body = %s", imgRec.Code, imgRec.Body.String())
+		t.Fatalf("missing api_key status = %d, want 400, body = %s", imgRec.Code, imgRec.Body.String())
 	}
 }
 
@@ -506,11 +471,7 @@ func TestLocalKeyUnavailableReloginResubmitAndWhitelistChecks(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/token":
 			_, _ = w.Write([]byte(`{
 				"access_token":"dt-relogin",
-				"language_api_key":"sk-lang-relogin",
-				"image_api_key":"sk-img-relogin",
-				"video_api_key":"sk-vid-relogin",
-				"video_model":"doubao-seedance-2.0",
-				"video_4k":true,
+				"api_key":"sk-unified-relogin",
 				"user":{"id":9,"username":"carol","display_name":"Carol","group":"vip"}
 			}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/contents/generations/tasks":
@@ -523,31 +484,26 @@ func TestLocalKeyUnavailableReloginResubmitAndWhitelistChecks(t *testing.T) {
 	defer utoken.Close()
 
 	bridge := newTestBridge(t, utoken.URL, &persistedSession{
-		DesktopToken:   "dt-old",
-		LanguageAPIKey: "sk-lang-1",
-		ImageAPIKey:    "sk-img-1",
-		UserID:         9,
+		DesktopToken: "dt-old",
+		APIKey:       "sk-unified-1",
+		UserID:       9,
 	})
 	bridge.keys = newKeyPool(bridge)
 
-	// 1. ResolveKeyForRequest 路由校验：语言、图片、空模型视频拦截
-	if k, err := bridge.keys.ResolveKeyForRequest(t.Context(), "/v1/chat/completions", "gpt-4o", false); err != nil || k != "sk-lang-1" {
-		t.Fatalf("text route key = (%q, %v), want sk-lang-1", k, err)
+	// 1. ResolveKeyForRequest 路由校验：文本、图片、视频均解析为统一 api_key
+	if k, err := bridge.keys.ResolveKeyForRequest(t.Context(), "/v1/chat/completions", "gpt-4o", false); err != nil || k != "sk-unified-1" {
+		t.Fatalf("text route key = (%q, %v), want sk-unified-1", k, err)
 	}
-	if k, err := bridge.keys.ResolveKeyForRequest(t.Context(), "/v1/images/generations", "doubao-seedream-4.0", false); err != nil || k != "sk-img-1" {
-		t.Fatalf("image route key = (%q, %v), want sk-img-1", k, err)
+	if k, err := bridge.keys.ResolveKeyForRequest(t.Context(), "/v1/images/generations", "doubao-seedream-4.0", false); err != nil || k != "sk-unified-1" {
+		t.Fatalf("image route key = (%q, %v), want sk-unified-1", k, err)
 	}
-	bridge.mu.Lock()
-	bridge.session.VideoAPIKey = "sk-vid-tmp"
-	bridge.session.VideoModel = "doubao-seedance-2.0"
-	bridge.mu.Unlock()
-	if _, err := bridge.keys.ResolveKeyForRequest(t.Context(), "/v1/videos", "", false); err == nil {
-		t.Fatalf("expected error when video modelName is empty")
+	if k, err := bridge.keys.ResolveKeyForRequest(t.Context(), "/v1/videos", "", false); err != nil || k != "sk-unified-1" {
+		t.Fatalf("video route key = (%q, %v), want sk-unified-1", k, err)
 	}
 
-	// 2. 缺 video_api_key 提交 -> 400 拒单缓存；查询仍可回放 400；重登录后同一 task_ref 可成功重发
+	// 2. 缺 api_key 提交 -> 400 拒单缓存；查询仍可回放 400；重登录后同一 task_ref 可成功重发
 	bridge.mu.Lock()
-	bridge.session.VideoAPIKey = ""
+	bridge.session.APIKey = ""
 	bridge.mu.Unlock()
 
 	subBody := `{"task_ref":"ref-relogin-1","media_type":"video","model":"doubao-seedance-2.0","input":{"prompt":"hi"},"options":{"resolution":"4k"}}`
@@ -600,8 +556,7 @@ func TestProxyBodylessVideoAndLargePayloadAndSelectiveCacheClear(t *testing.T) {
 
 	bridge := newTestBridge(t, utoken.URL, &persistedSession{
 		DesktopToken: "dt-test",
-		VideoAPIKey:  "sk-vid-proxy",
-		VideoModel:   "doubao-seedance-2.0",
+		APIKey:       "sk-vid-proxy",
 		UserID:       1,
 	})
 	bridge.keys = newKeyPool(bridge)
@@ -650,7 +605,7 @@ func TestUploadCookieJarSyncAfterClearSessionAndRelogin(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{
 				"access_token":"dt-new",
-				"language_api_key":"sk-lang",
+				"api_key":"sk-lang",
 				"user":{"id":2,"username":"alice","display_name":"Alice","group":"vip"}
 			}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/session":

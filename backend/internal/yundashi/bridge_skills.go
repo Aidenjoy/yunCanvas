@@ -30,7 +30,10 @@ func (b *Bridge) skillHubBrandName() string {
 	if name := strings.TrimSpace(b.contract.ProductName); name != "" {
 		return name
 	}
-	return "云大师"
+	if name := strings.TrimSpace(ProductName()); name != "" {
+		return name
+	}
+	return "PLAVO"
 }
 
 func sanitizeSkillHubBrandText(s, brandName string) string {
@@ -38,7 +41,10 @@ func sanitizeSkillHubBrandText(s, brandName string) string {
 		return s
 	}
 	if brandName == "" {
-		brandName = "云大师"
+		brandName = strings.TrimSpace(ProductName())
+	}
+	if brandName == "" {
+		brandName = "PLAVO"
 	}
 	legacyBrand := "Beef" + "TV"
 	legacyDomain := "beeftv" + ".cn"
@@ -65,7 +71,7 @@ func (b *Bridge) skillHubAuthToken() string {
 	if tok := strings.TrimSpace(sess.DesktopToken); tok != "" {
 		return tok
 	}
-	return strings.TrimSpace(sess.LanguageAPIKey)
+	return strings.TrimSpace(sess.APIKey)
 }
 
 func (b *Bridge) doSkillHubRequest(ctx context.Context, method, path string) (*http.Response, error) {

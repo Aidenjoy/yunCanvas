@@ -18,6 +18,7 @@ export function canGenerateImageInPlace(sourceNode: CanvasNodeData | undefined) 
 export function canGenerateMediaInPlace(sourceNode: CanvasNodeData | undefined, mediaType: typeof CanvasNodeType.Image | typeof CanvasNodeType.Video | typeof CanvasNodeType.Audio) {
     if (sourceNode?.type !== mediaType) return false;
     if (sourceNode.metadata?.generationResultPlacement) return sourceNode.metadata.generationResultPlacement === "replace-node";
+    if (mediaType === CanvasNodeType.Image || mediaType === CanvasNodeType.Video) return true;
     return !sourceNode.metadata?.content;
 }
 

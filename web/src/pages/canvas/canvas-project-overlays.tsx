@@ -26,6 +26,7 @@ import { isFileUploadOverlayActive } from "@/lib/canvas/canvas-file-upload";
 import { isCanvasMediaResultNode } from "@/lib/canvas/canvas-node-semantics";
 import { isCanvasNodeGenerating } from "@/lib/canvas/canvas-node-task-state";
 import { useCanvasPickConnectStore } from "@/lib/canvas/canvas-text-mention";
+import { useYundashiGridSplitStore } from "@/components/yundashi/yundashi-grid-split-utils";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { shouldMountCanvasPromptPanel } from "./canvas-pointer-chrome";
 import { CanvasProjectSelectionToolbar } from "./canvas-project-selection-toolbar";
@@ -269,13 +270,13 @@ export function CanvasProjectStageOverlays(props: CanvasProjectStageOverlaysProp
                     dragOffset={dragPreview?.nodeIds.has(dialogNode.id) ? { x: dragPreview.x, y: dragPreview.y } : null}
                     isDragging={isNodeDragging && Boolean(dragPreview?.nodeIds.has(dialogNode.id))}
                 >
-                    {isUpscalePanel ? (
-                        <CanvasNodeActionContext.Provider value={mediaSelection.canvasNodeActions}>
+                    <CanvasNodeActionContext.Provider value={mediaSelection.canvasNodeActions}>
+                        {isUpscalePanel ? (
                             <CanvasNodeGraphContext.Provider value={nodeGraphContext}>
                                 <UpscaleNodePanel key={dialogNode.id} node={dialogNode} theme={theme} readOnly={readOnly} />
                             </CanvasNodeGraphContext.Provider>
-                        </CanvasNodeActionContext.Provider>
-                    ) : renderCanvasNodePanel(dialogNode)}
+                        ) : renderCanvasNodePanel(dialogNode)}
+                    </CanvasNodeActionContext.Provider>
                 </CanvasNodePanelOverlay>
             ) : null}
 
@@ -346,8 +347,8 @@ export function CanvasProjectStageOverlays(props: CanvasProjectStageOverlaysProp
                 onMaskEdit={(node) => { setDialogNodeId(null); setMaskEditNodeId(node.id); }}
                 onEmotion={(node) => { setDialogNodeId(null); setEmotionNodeId((current) => (current === node.id ? null : node.id)); }}
                 onPortraitTexture={openPortraitTextureEditor}
-                onCrop={(node) => node.type === CanvasNodeType.Video ? openVideoCrop(node) : setCropNodeId(node.id)}
-                onSplit={(node, params) => void splitImageNode(node, params)}
+                onCrop={(node) => { useYundashiGridSplitStore.getState().close(); if (node.type === CanvasNodeType.Video) openVideoCrop(node); else setCropNodeId(node.id); }}
+                onSplit={(node, params) => { setCropNodeId(null); useYundashiGridSplitStore.getState().open(node.id, params, (req) => splitImageNode(node, req)); }}
                 onLayerSplit={readOnly ? undefined : (node) => void generation.generateImageLayers(node)}
                 onUpscale={(node) => setUpscaleNodeId(node.id)}
                 onSuperResolve={createUpscaleProcessingNode}

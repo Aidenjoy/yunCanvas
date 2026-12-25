@@ -157,7 +157,7 @@ func (b *Bridge) resolveArkVideoAPIKey(ctx context.Context, model string) (strin
 			return "", targetModel, fmt.Errorf("%w: 方舟素材库仅支持 Seedance 系列视频模型", errArkBadRequest)
 		}
 		if b.keys == nil {
-			return "", targetModel, fmt.Errorf("%w: 当前账号未配置视频密钥，请退出重新登录或检查账号视频密钥配置", errArkBadRequest)
+			return "", targetModel, fmt.Errorf("%w: 当前账号未配置可用模型密钥，请退出重新登录或检查账号配置", errArkBadRequest)
 		}
 		key, err := b.keys.ResolveKeyForRequest(ctx, "/api/v3/contents/generations/tasks", targetModel, false)
 		if err != nil {
@@ -166,18 +166,11 @@ func (b *Bridge) resolveArkVideoAPIKey(ctx context.Context, model string) (strin
 		return key, targetModel, nil
 	}
 
-	videoKeys := sess.effectiveVideoKeys()
-	for _, vk := range videoKeys {
-		if strings.EqualFold(vk.Model, arkDefaultVideoModel) && vk.APIKey != "" {
-			return vk.APIKey, vk.Model, nil
-		}
+	apiKey := strings.TrimSpace(sess.APIKey)
+	if apiKey != "" {
+		return apiKey, arkDefaultVideoModel, nil
 	}
-	for _, vk := range videoKeys {
-		if isSeedanceVideoModel(vk.Model) && vk.APIKey != "" {
-			return vk.APIKey, vk.Model, nil
-		}
-	}
-	return "", "", fmt.Errorf("%w: 当前账号未开通 Seedance 系列视频模型，无法使用方舟素材库", errArkBadRequest)
+	return "", "", fmt.Errorf("%w: 当前账号未配置可用模型密钥，无法使用方舟素材库", errArkBadRequest)
 }
 
 func (b *Bridge) doArkVideoKeyJSON(ctx context.Context, method, path, apiKey string, reqBody any) (int, map[string]any, error) {

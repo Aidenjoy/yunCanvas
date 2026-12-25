@@ -33,12 +33,15 @@ export const ConnectionPath = React.memo(function ConnectionPath({
     onSelect: (connectionId: string) => void;
     onContextMenu?: (event: ReactMouseEvent<SVGPathElement>, connectionId: string) => void;
 }) {
-    const theme = canvasThemes[useActiveTheme()];
+    const themeName = useActiveTheme();
+    const theme = canvasThemes[themeName];
+    const isDark = themeName === "dark";
     const { pathD, startX, startY, endX, endY } = useMemo(
         () => canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop),
         [connection, from, to, fromScrollTop, toScrollTop],
     );
-    const emphasized = active && !spotlight;
+    const isGenerating = to.metadata?.status === "loading";
+    const emphasized = (active && !spotlight) || isGenerating;
     // The public read-only LibTV overview uses hairline, low-contrast graph
     // wires at 10% zoom. Keep the fixture's wires visually faithful without
     // changing the normal interactive connection treatment.
@@ -47,41 +50,29 @@ export const ConnectionPath = React.memo(function ConnectionPath({
     // filters/gradients or invalidates the live-drag geometry.
     const showVisual = !hideVisual;
     const showEmphasis = !hideVisual && emphasized && !denseReadonlyWire;
-    const gradientId = `canvas-flow-${connection.id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    const phaseDelayMs = useMemo(() => {
+        let hash = 0;
+        for (let i = 0; i < connection.id.length; i += 1) {
+            hash = (hash * 31 + connection.id.charCodeAt(i)) % 1200;
+        }
+        return hash;
+    }, [connection.id]);
+    const baseEmphasizedStroke = isDark ? "rgba(203, 213, 225, 0.72)" : "rgba(100, 116, 139, 0.58)";
+    const haloStroke = isDark ? "#3b82f6" : "#2563eb";
+    const bodyStroke = isDark ? "#38bdf8" : "#0ea5e9";
+    const coreStroke = isDark ? "#e0f2fe" : "#bae6fd";
+    const portGlowColor = isDark ? "#38bdf8" : "#2563eb";
 
     return (
         <g
             data-canvas-connection-id={connection.id}
             data-connection-visual-mode={visualMode}
-            data-connection-active={active ? "true" : undefined}
+            data-connection-active={active || isGenerating ? "true" : undefined}
+            data-connection-generating={isGenerating ? "true" : undefined}
             data-connection-spotlight={spotlight ? "true" : undefined}
             data-connection-dense={denseReadonlyWire ? "true" : undefined}
-            style={{ "--connection-hover-color": theme.accent.primary } as React.CSSProperties}
+            style={{ "--connection-hover-color": baseEmphasizedStroke } as React.CSSProperties}
         >
-            {showEmphasis ? <defs>
-                <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1={startX} y1={startY} x2={endX} y2={endY}>
-                    <stop offset="0%" stopColor={theme.node.muted} stopOpacity={0.18} />
-                    <stop offset="48%" stopColor={theme.accent.primary} stopOpacity={0.58} />
-                    <stop offset="100%" stopColor={theme.accent.primary} stopOpacity={0.34} />
-                </linearGradient>
-                {/* 流光头部的软化渐变：两端透明、中间亮，避免短划线看起来是硬色块 */}
-                <linearGradient id={`${gradientId}-comet`} x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stopColor={theme.accent.primary} stopOpacity={0} />
-                    <stop offset="45%" stopColor={theme.accent.primary} stopOpacity={0.95} />
-                    <stop offset="100%" stopColor={theme.accent.primary} stopOpacity={0} />
-                </linearGradient>
-            </defs> : null}
-            {/* 纯矢量半透明外晕：不使用 SVG/CSS blur filter，避免大画布缩放时分配数百 MB GPU 模糊纹理。 */}
-            {showEmphasis ? <path
-                d={pathD}
-                stroke={theme.accent.primary}
-                strokeWidth="7"
-                vectorEffect="non-scaling-stroke"
-                strokeOpacity={0.14}
-                fill="none"
-                strokeLinecap="round"
-                style={{ pointerEvents: "none" }}
-            /> : null}
             <path
                 data-connection-id={connection.id}
                 data-connection-active={active ? "true" : "false"}
@@ -101,62 +92,68 @@ export const ConnectionPath = React.memo(function ConnectionPath({
                     onContextMenu?.(event, connection.id);
                 }}
             />
-            {showVisual ? <path
-                d={pathD}
-                stroke={theme.node.muted}
-                strokeWidth={denseReadonlyWire ? 0.75 : emphasized ? 5 : 2.5}
-                vectorEffect="non-scaling-stroke"
-                strokeOpacity={denseReadonlyWire ? 0.12 : emphasized ? 0.18 : 0.1}
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeDasharray={denseReadonlyWire ? "2 12" : undefined}
-                style={{ pointerEvents: "none" }}
-            /> : null}
-            {/* 主线。平移、缩放期间连线组里只保留这一条（见 globals.css），其余几层手势结束后再画。 */}
+            {/* 1. 中性细底线：激活态也保持干净中性灰白细线，把视觉对比度留给随动蓝白光束。 */}
             {showVisual ? <path
                 className="canvas-connection-line"
                 d={pathD}
-                stroke={spotlight || emphasized ? theme.accent.primary : theme.node.muted}
-                strokeWidth={denseReadonlyWire ? 0.75 : spotlight ? 1.8 : emphasized ? 2.8 : 1.5}
+                stroke={showEmphasis ? baseEmphasizedStroke : spotlight ? theme.accent.primary : theme.node.muted}
+                strokeWidth={denseReadonlyWire ? 0.75 : spotlight ? 1.8 : emphasized ? 1.6 : 1.5}
                 vectorEffect="non-scaling-stroke"
-                strokeOpacity={denseReadonlyWire ? 0.16 : spotlight ? 0.52 : emphasized ? 0.95 : 0.62}
+                strokeOpacity={denseReadonlyWire ? 0.16 : spotlight ? 0.52 : emphasized ? 1 : 0.56}
                 fill="none"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 strokeDasharray={denseReadonlyWire ? "2 12" : undefined}
                 style={{ pointerEvents: "none" }}
             /> : null}
-            {showVisual ? <>
-                <circle cx={startX} cy={startY} r={denseReadonlyWire ? 0.35 : spotlight ? 2.5 : emphasized ? 3.5 : 2} fill={spotlight || emphasized ? theme.accent.primary : theme.node.muted} fillOpacity={denseReadonlyWire ? 0.12 : spotlight ? 0.56 : emphasized ? 0.9 : 0.56} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
-                <circle cx={endX} cy={endY} r={denseReadonlyWire ? 0.35 : spotlight ? 2.5 : emphasized ? 3.5 : 2} fill={spotlight || emphasized ? theme.accent.primary : theme.node.muted} fillOpacity={denseReadonlyWire ? 0.12 : spotlight ? 0.56 : emphasized ? 0.9 : 0.56} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
-            </> : null}
-            {showVisual && emphasized ? <path
-                className="canvas-connection-flow"
-                d={pathD}
-                stroke={`url(#${gradientId})`}
-                strokeWidth="2.2"
-                vectorEffect="non-scaling-stroke"
-                strokeOpacity="0.84"
-                strokeDasharray="18 26"
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{ pointerEvents: "none" }}
-            /> : null}
-            {/* 流光：一小段高亮沿路径跑。周期与虚线流动刻意不同（2.1s vs 1.25s），
-                两者错拍才像有光在走；同频会锁成一条整体平移的虚线。 */}
+            {/* 2. 随动光晕层（纯矢量短段虚线，严丝合缝包裹移动光束，无全线实色外晕、无 blur filter） */}
             {showEmphasis ? <path
-                className="canvas-connection-comet"
+                className="canvas-connection-pulse-halo"
                 d={pathD}
-                stroke={`url(#${gradientId}-comet)`}
-                strokeWidth="2.6"
+                stroke={haloStroke}
+                strokeWidth="8"
                 vectorEffect="non-scaling-stroke"
-                strokeDasharray="16 118"
+                strokeOpacity={isDark ? 0.32 : 0.24}
+                strokeDasharray="46 154"
                 fill="none"
                 strokeLinecap="round"
-                style={{ pointerEvents: "none" }}
+                style={{ pointerEvents: "none", animationDelay: `-${phaseDelayMs}ms` }}
             /> : null}
+            {/* 3. 随动蓝光主体层 */}
+            {showEmphasis ? <path
+                className="canvas-connection-pulse-body"
+                d={pathD}
+                stroke={bodyStroke}
+                strokeWidth="2.8"
+                vectorEffect="non-scaling-stroke"
+                strokeOpacity={0.95}
+                strokeDasharray="42 158"
+                fill="none"
+                strokeLinecap="round"
+                style={{ pointerEvents: "none", animationDelay: `-${phaseDelayMs}ms` }}
+            /> : null}
+            {/* 4. 随动高光亮芯层（锁定在每节光束前中段，形成白芯+电光蓝晕立体感） */}
+            {showEmphasis ? <path
+                className="canvas-connection-pulse-core"
+                d={pathD}
+                stroke={coreStroke}
+                strokeWidth="1.2"
+                vectorEffect="non-scaling-stroke"
+                strokeOpacity={0.98}
+                strokeDasharray="24 176"
+                fill="none"
+                strokeLinecap="round"
+                style={{ pointerEvents: "none", animationDelay: `-${phaseDelayMs}ms` }}
+            /> : null}
+            {/* 端口微光点 */}
+            {showVisual ? <>
+                {showEmphasis ? <>
+                    <circle cx={startX} cy={startY} r={5.5} fill={portGlowColor} fillOpacity={0.22} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+                    <circle cx={endX} cy={endY} r={5.5} fill={portGlowColor} fillOpacity={0.24} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+                </> : null}
+                <circle cx={startX} cy={startY} r={denseReadonlyWire ? 0.35 : spotlight ? 2.5 : emphasized ? 3 : 2} fill={showEmphasis ? bodyStroke : spotlight ? theme.accent.primary : theme.node.muted} fillOpacity={denseReadonlyWire ? 0.12 : spotlight ? 0.56 : emphasized ? 0.92 : 0.54} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+                <circle cx={endX} cy={endY} r={denseReadonlyWire ? 0.35 : spotlight ? 2.5 : emphasized ? 3 : 2} fill={showEmphasis ? bodyStroke : spotlight ? theme.accent.primary : theme.node.muted} fillOpacity={denseReadonlyWire ? 0.12 : spotlight ? 0.56 : emphasized ? 0.92 : 0.54} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+            </> : null}
         </g>
     );
 });

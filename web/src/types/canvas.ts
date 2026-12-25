@@ -233,6 +233,9 @@ export type CanvasImageHistoryItem = {
     quality?: string;
     prompt?: string;
     createdAt?: string;
+    poster?: string;
+    duration?: number;
+    mediaType?: "image" | "video";
 };
 
 export type CanvasNodeMetadata = {

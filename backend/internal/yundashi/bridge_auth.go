@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,6 +23,16 @@ const (
 	pendingAuthTTL        = 10 * time.Minute
 	maxPendingAuthCount   = 128
 )
+
+// 回调页由桌面端本机端口提供，随程序内嵌页面和分镜，不依赖官网静态资源。
+//
+//go:embed desktop_auth_success.html
+var desktopAuthSuccessHTML string
+
+//go:embed desktop_auth_orbit.jpg
+var desktopAuthOrbit []byte
+
+var desktopAuthSuccessPage = template.Must(template.New("desktop-auth-success").Parse(desktopAuthSuccessHTML))
 
 type pendingAuth struct {
 	DeviceCode   string
@@ -138,6 +150,7 @@ func (b *Bridge) handleDesktopAuth(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, b.utokenURL("/api/desktop-auth/authorize?"+q.Encode()), http.StatusFound)
 }
 
+// handleDesktopCallback 校验本机回调并完成换码，仅在会话就绪后向浏览器展示授权成功页。
 func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
@@ -187,14 +200,9 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var tokenResp struct {
-		AccessToken    string            `json:"access_token"`
-		LanguageAPIKey string            `json:"language_api_key"`
-		ImageAPIKey    string            `json:"image_api_key"`
-		VideoAPIKey    string            `json:"video_api_key"`
-		VideoModel     string            `json:"video_model"`
-		Video4K        bool              `json:"video_4k"`
-		VideoAPIKeys   []DesktopVideoKey `json:"video_api_keys"`
-		User           struct {
+		AccessToken string `json:"access_token"`
+		APIKey      string `json:"api_key"`
+		User        struct {
 			ID          int    `json:"id"`
 			Username    string `json:"username"`
 			DisplayName string `json:"display_name"`
@@ -206,51 +214,20 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	videoKeys := make([]DesktopVideoKey, 0, len(tokenResp.VideoAPIKeys))
-	for _, vk := range tokenResp.VideoAPIKeys {
-		key := strings.TrimSpace(vk.APIKey)
-		if key == "" {
-			continue
-		}
-		videoKeys = append(videoKeys, DesktopVideoKey{
-			Model:   strings.TrimSpace(vk.Model),
-			APIKey:  key,
-			Video4K: vk.Video4K,
-		})
-	}
-	legacyKey := strings.TrimSpace(tokenResp.VideoAPIKey)
-	legacyModel := strings.TrimSpace(tokenResp.VideoModel)
-	legacy4K := tokenResp.Video4K
-	if len(videoKeys) == 0 && legacyKey != "" {
-		videoKeys = []DesktopVideoKey{{
-			Model:   legacyModel,
-			APIKey:  legacyKey,
-			Video4K: legacy4K,
-		}}
-	} else if legacyKey == "" && len(videoKeys) > 0 {
-		legacyKey = videoKeys[0].APIKey
-		legacyModel = videoKeys[0].Model
-		legacy4K = videoKeys[0].Video4K
-	}
-
 	sess := &persistedSession{
-		DesktopToken:   tokenResp.AccessToken,
-		LanguageAPIKey: tokenResp.LanguageAPIKey,
-		ImageAPIKey:    strings.TrimSpace(tokenResp.ImageAPIKey),
-		VideoAPIKey:    legacyKey,
-		VideoModel:     legacyModel,
-		Video4K:        legacy4K,
-		VideoKeys:      videoKeys,
-		BridgeAPIKey:   "sk-yundashi-" + randomHex(16),
-		UserID:         tokenResp.User.ID,
-		Username:       tokenResp.User.Username,
-		DisplayName:    tokenResp.User.DisplayName,
-		Group:          tokenResp.User.Group,
+		DesktopToken: tokenResp.AccessToken,
+		APIKey:       strings.TrimSpace(tokenResp.APIKey),
+		BridgeAPIKey: "sk-yundashi-" + randomHex(16),
+		UserID:       tokenResp.User.ID,
+		Username:     tokenResp.User.Username,
+		DisplayName:  tokenResp.User.DisplayName,
+		Group:        tokenResp.User.Group,
 	}
 	b.mu.Lock()
 	b.session = sess
 	b.resetCookieJarLocked()
 	b.mu.Unlock()
+	b.clearCatalogCache()
 	b.clearLocalKeyUnavailableResults()
 	_ = b.saveSession(sess)
 
@@ -268,9 +245,26 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	target.QuotaPerUnit = 500000
 	b.mu.Unlock()
 
+	brandName := strings.TrimSpace(b.contract.ProductName)
+	if brandName == "" {
+		brandName = strings.TrimSpace(ProductName())
+	}
+	if brandName == "" {
+		brandName = "PLAVO"
+	}
+	// 成功页只接收品牌名和静态图片，不向外部资源发送带授权参数的回调地址。
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`<!doctype html><html><meta charset="utf-8"><title>授权成功</title><body style="font-family:sans-serif;text-align:center;padding:48px;"><h2>授权成功，可返回云大师画布</h2></body></html>`))
+	_ = desktopAuthSuccessPage.Execute(w, struct {
+		Brand string
+		Orbit string
+	}{
+		Brand: brandName,
+		Orbit: base64.StdEncoding.EncodeToString(desktopAuthOrbit),
+	})
 }
 
 func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
@@ -301,12 +295,19 @@ func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	if displayName == "" {
 		displayName = sess.Username
 	}
+	keyName := strings.TrimSpace(b.contract.ProductName)
+	if keyName == "" {
+		keyName = strings.TrimSpace(ProductName())
+	}
+	if keyName == "" {
+		keyName = "PLAVO"
+	}
 	payload := map[string]any{
 		"api_key":  sess.BridgeAPIKey,
 		"base_url": b.origin + "/v1",
 		"market":   "enterprise",
 		"group":    "enterprise",
-		"key_name": "云大师画布",
+		"key_name": keyName,
 		"token_id": sess.UserID,
 		"account": map[string]any{
 			"id":           sess.UserID,

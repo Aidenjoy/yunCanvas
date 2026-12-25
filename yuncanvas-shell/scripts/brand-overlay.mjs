@@ -42,7 +42,7 @@ export function applyWebOverlay(runtime) {
       .replace(/BeefTV/g, runtime.productName)
     const brandPayload = JSON.stringify({
       productName: runtime.productName,
-      slug: String(runtime.artifactPrefix || '').toLowerCase(),
+      slug: String(runtime.brandSlug || runtime.artifactPrefix || '').toLowerCase(),
       utokenOnly: Boolean(runtime.utokenOnly),
       hideUpstreamLinks: Boolean(runtime.hideUpstreamLinks),
     })
@@ -316,7 +316,7 @@ const EXTRA_HOOKS = [
     pairs: [
       [
         'const DEFAULT_USER_AGENT = "BeefTV/1.0 (+https://github.com/glanderness/BeefTV)";',
-        (r) => `const DEFAULT_USER_AGENT = "${r.artifactPrefix}/1.0";`,
+        (r) => `const DEFAULT_USER_AGENT = "${r.installerPrefix || r.productName || r.artifactPrefix}/1.0";`,
       ],
     ],
   },
@@ -426,7 +426,7 @@ const UPDATER_PREFIX = 'backend/internal/desktopupdate/'
 // 出站 UA 把上游品牌与仓库地址发给了所有第三方，按整行精确替换。
 const OUTBOUND_UA_FILE = 'backend/internal/outbound/outbound.go'
 const OUTBOUND_UA_FROM = 'DefaultOutboundUserAgent = "BeefTV/1.0 (+https://github.com/glanderness/BeefTV)"'
-const outboundUATo = (runtime) => `DefaultOutboundUserAgent = "${runtime.artifactPrefix}/1.0"`
+const outboundUATo = (runtime) => `DefaultOutboundUserAgent = "${runtime.installerPrefix || runtime.productName || runtime.artifactPrefix}/1.0"`
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
@@ -1123,6 +1123,7 @@ export function applyOverlay(runtime) {
       wails.info.productName = runtime.productName
       wails.info.productVersion = runtime.appVersion
       wails.info.companyName = runtime.productName
+      wails.info.copyright = runtime.productName
       wails.info.comments = runtime.productName
       if (Array.isArray(wails.info.protocols)) {
         wails.info.protocols = wails.info.protocols.map((p) => ({

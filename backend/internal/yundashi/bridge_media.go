@@ -3,6 +3,7 @@ package yundashi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -334,7 +335,7 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 		return mediaResult{}, err
 	}
 	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 
 	if resp.StatusCode >= 400 {
 		return b.mediaSubmitFailure(req, resp, respBytes), nil
@@ -375,8 +376,8 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 			}
 			return jsonMediaResult(http.StatusBadRequest, code, "upstream", msg), nil
 		}
-		outputs := extractImageOutputs(parsed)
-		if len(outputs) == 0 {
+		outputs, hasImage := normalizeImageResponsePayload(parsed)
+		if !hasImage {
 			return jsonMediaResult(http.StatusBadRequest, "empty_image_outputs", "upstream", "上游未返回有效的图片结果"), nil
 		}
 		out := map[string]any{
@@ -386,8 +387,10 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 			"media_type":  req.MediaType,
 			"status":      "completed",
 			"usage_state": "completed",
-			"outputs":     outputs,
 			"result":      parsed,
+		}
+		if len(outputs) > 0 {
+			out["outputs"] = outputs
 		}
 		if usage, ok := parsed["usage"]; ok && usage != nil {
 			out["usage"] = usage
@@ -532,13 +535,96 @@ func isCacheableMediaSubmitRejection(status int) bool {
 	return false
 }
 
-func extractImageOutputs(parsed map[string]any) []map[string]any {
+func normalizeBase64ToStd(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if strings.HasPrefix(strings.ToLower(s), "data:") {
+		if _, after, ok := strings.Cut(s, ","); ok {
+			s = after
+		}
+	}
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		default:
+			return r
+		}
+	}, s)
+	if s == "" {
+		return "", false
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if decoded, err := enc.DecodeString(s); err == nil && len(decoded) > 0 {
+			return base64.StdEncoding.EncodeToString(decoded), true
+		}
+	}
+	return "", false
+}
+
+// normalizeImageResponsePayload normalizes upstream image responses (OpenAI b64_json,
+// data:image/... URL, or Gemini candidates[].content.parts[].inlineData / inline_data)
+// into standard parsed["data"][i]["b64_json"] for Layer 2 native decoding, and only
+// populates outputs[] for real http(s) URLs (never data: URIs).
+func normalizeImageResponsePayload(parsed map[string]any) ([]map[string]any, bool) {
+	if parsed == nil {
+		return nil, false
+	}
+	// 1. Gemini native candidates[].content.parts[].inlineData / inline_data
+	if rawData, ok := parsed["data"].([]any); !ok || len(rawData) == 0 {
+		if cands, ok := parsed["candidates"].([]any); ok && len(cands) > 0 {
+			var extracted []any
+			for _, cand := range cands {
+				cm, ok := cand.(map[string]any)
+				if !ok {
+					continue
+				}
+				content, ok := cm["content"].(map[string]any)
+				if !ok {
+					continue
+				}
+				parts, ok := content["parts"].([]any)
+				if !ok {
+					continue
+				}
+				for _, part := range parts {
+					pm, ok := part.(map[string]any)
+					if !ok {
+						continue
+					}
+					inline, _ := pm["inlineData"].(map[string]any)
+					if inline == nil {
+						inline, _ = pm["inline_data"].(map[string]any)
+					}
+					if inline == nil {
+						continue
+					}
+					rawB64, _ := inline["data"].(string)
+					if stdB64, ok := normalizeBase64ToStd(rawB64); ok {
+						extracted = append(extracted, map[string]any{"b64_json": stdB64})
+					}
+				}
+			}
+			if len(extracted) > 0 {
+				parsed["data"] = extracted
+			}
+		}
+	}
+
 	rawData, ok := parsed["data"].([]any)
 	if !ok || len(rawData) == 0 {
-		return nil
+		return nil, false
 	}
 	outputs := make([]map[string]any, 0, len(rawData))
-	for _, entry := range rawData {
+	hasImage := false
+	for idx, entry := range rawData {
 		item, ok := entry.(map[string]any)
 		if !ok {
 			continue
@@ -547,12 +633,53 @@ func extractImageOutputs(parsed map[string]any) []map[string]any {
 		u = strings.TrimSpace(u)
 		b64, _ := item["b64_json"].(string)
 		b64 = strings.TrimSpace(b64)
-		if u == "" && b64 == "" {
+
+		if b64 == "" && strings.HasPrefix(strings.ToLower(u), "data:") {
+			if stdB64, ok := normalizeBase64ToStd(u); ok {
+				b64 = stdB64
+				item["b64_json"] = stdB64
+				delete(item, "url")
+				u = ""
+			}
+		} else if b64 != "" {
+			if stdB64, ok := normalizeBase64ToStd(b64); ok {
+				b64 = stdB64
+				item["b64_json"] = stdB64
+				if strings.HasPrefix(strings.ToLower(u), "data:") {
+					delete(item, "url")
+					u = ""
+				}
+			} else {
+				b64 = ""
+			}
+		}
+
+		if b64 != "" {
+			hasImage = true
+			outURL := u
+			if !strings.HasPrefix(strings.ToLower(outURL), "https://") {
+				outURL = ""
+			}
+			meta := make(map[string]any, len(item)+1)
+			for k, v := range item {
+				if k != "url" {
+					meta[k] = v
+				}
+			}
+			meta["b64_json"] = b64
+			outputs = append(outputs, map[string]any{
+				"index":    idx,
+				"kind":     "image",
+				"url":      outURL,
+				"metadata": meta,
+			})
 			continue
 		}
-		if u == "" && b64 != "" {
-			u = "data:image/png;base64," + b64
+
+		if u == "" {
+			continue
 		}
+		hasImage = true
 		meta := make(map[string]any)
 		for k, v := range item {
 			if k != "url" {
@@ -560,14 +687,20 @@ func extractImageOutputs(parsed map[string]any) []map[string]any {
 			}
 		}
 		outItem := map[string]any{
-			"kind": "image",
-			"url":  u,
+			"index": idx,
+			"kind":  "image",
+			"url":   u,
 		}
 		if len(meta) > 0 {
 			outItem["metadata"] = meta
 		}
 		outputs = append(outputs, outItem)
 	}
+	return outputs, hasImage
+}
+
+func extractImageOutputs(parsed map[string]any) []map[string]any {
+	outputs, _ := normalizeImageResponsePayload(parsed)
 	return outputs
 }
 
@@ -735,7 +868,7 @@ func (b *Bridge) doVideoQuery(r *http.Request, prefix, upstreamTaskID, model str
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	return resp.StatusCode, resp.Header, respBytes, nil
 }
 

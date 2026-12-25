@@ -85,12 +85,17 @@ func buildHistoryEntryFromMetadataExcludingTask(metadata map[string]any, exclude
 	if rawContent != "" {
 		entry["content"] = rawContent
 	}
-	for _, key := range []string{"assetId", "mimeType", "model", "size", "quality", "prompt"} {
+	for _, key := range []string{"assetId", "mimeType", "model", "size", "quality", "prompt", "poster", "mediaType"} {
 		if val := strings.TrimSpace(nodeString(metadata, key)); val != "" {
 			entry[key] = val
 		}
 	}
-	for _, key := range []string{"naturalWidth", "naturalHeight", "bytes"} {
+	if _, hasPoster := entry["poster"]; !hasPoster {
+		if preview := nonDataHistoryURL(nodeString(metadata, "previewContent")); preview != "" {
+			entry["poster"] = preview
+		}
+	}
+	for _, key := range []string{"naturalWidth", "naturalHeight", "bytes", "duration", "durationMs"} {
 		if num, ok := positiveNumberFromAny(metadata[key]); ok {
 			entry[key] = num
 		}
@@ -106,7 +111,8 @@ func buildHistoryEntryFromMetadataExcludingTask(metadata map[string]any, exclude
 }
 
 func archiveImageNodeHistoryBeforeClear(node map[string]any) bool {
-	if nodeString(node, "type") != "image" {
+	nodeType := nodeString(node, "type")
+	if nodeType != "image" && nodeType != "video" {
 		return false
 	}
 	metadata, _ := node["metadata"].(map[string]any)

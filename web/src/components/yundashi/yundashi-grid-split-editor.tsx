@@ -1,0 +1,374 @@
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Check, CheckSquare, LayoutGrid, LoaderCircle, RotateCcw, Send, Sparkles, Square, X } from "lucide-react";
+
+import type { CanvasNodeData } from "@/types/canvas";
+import {
+    clampGridSplitLine,
+    computeGridCellRects,
+    createAllSelectedCellKeys,
+    createUniformSplits,
+    gridCellKey,
+    resolveEffectiveMinGap,
+    useYundashiGridSplitStore,
+    type GridSplitAction,
+    type GridSplitConfirmPayload,
+} from "./yundashi-grid-split-utils";
+
+type YundashiGridSplitEditorProps = {
+    rows: number;
+    columns: number;
+    imageDimensions: { width: number; height: number };
+    onCancel: () => void;
+    onConfirm: (payload: GridSplitConfirmPayload) => void | Promise<void>;
+};
+
+export function YundashiGridSplitEditor({
+    rows,
+    columns,
+    imageDimensions,
+    onCancel,
+    onConfirm,
+}: YundashiGridSplitEditorProps) {
+    const frameRef = useRef<HTMLDivElement>(null);
+    const [rowSplits, setRowSplits] = useState<number[]>(() => createUniformSplits(rows));
+    const [colSplits, setColSplits] = useState<number[]>(() => createUniformSplits(columns));
+    const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set(createAllSelectedCellKeys(rows, columns)));
+    const [submittingAction, setSubmittingAction] = useState<GridSplitAction | null>(null);
+
+    useEffect(() => {
+        setRowSplits(createUniformSplits(rows));
+        setColSplits(createUniformSplits(columns));
+        setSelectedSet(new Set(createAllSelectedCellKeys(rows, columns)));
+    }, [rows, columns]);
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                onCancel();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [onCancel]);
+
+    const totalCells = rows * columns;
+    const selectedCount = selectedSet.size;
+    const allSelected = selectedCount === totalCells;
+
+    const rects = useMemo(
+        () => computeGridCellRects(imageDimensions.width, imageDimensions.height, rowSplits, colSplits),
+        [imageDimensions.width, imageDimensions.height, rowSplits, colSplits],
+    );
+
+    const yStops = useMemo(() => [0, ...rowSplits, 1], [rowSplits]);
+    const xStops = useMemo(() => [0, ...colSplits, 1], [colSplits]);
+
+    const beginSplitDrag = (event: ReactPointerEvent, axis: "row" | "col", index: number) => {
+        const frame = frameRef.current?.getBoundingClientRect();
+        if (!frame?.width || !frame.height) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const startClient = axis === "row" ? event.clientY : event.clientX;
+        const startSplits = axis === "row" ? rowSplits : colSplits;
+        const frameSpan = axis === "row" ? frame.height : frame.width;
+        const imageSpan = axis === "row" ? imageDimensions.height : imageDimensions.width;
+        const count = axis === "row" ? rows : columns;
+        const minGap = resolveEffectiveMinGap(imageSpan, count);
+        const startValue = startSplits[index];
+
+        const onMove = (moveEvent: PointerEvent) => {
+            const currentClient = axis === "row" ? moveEvent.clientY : moveEvent.clientX;
+            const deltaRatio = (currentClient - startClient) / frameSpan;
+            const nextSplits = clampGridSplitLine(startSplits, index, startValue + deltaRatio, minGap);
+            if (axis === "row") {
+                setRowSplits(nextSplits);
+            } else {
+                setColSplits(nextSplits);
+            }
+        };
+        const onUp = () => {
+            document.removeEventListener("pointermove", onMove);
+            document.removeEventListener("pointerup", onUp);
+        };
+        document.addEventListener("pointermove", onMove);
+        document.addEventListener("pointerup", onUp);
+    };
+
+    const toggleCell = (key: string) => {
+        setSelectedSet((prev) => {
+            const next = new Set(prev);
+            if (next.has(key)) {
+                next.delete(key);
+            } else {
+                next.add(key);
+            }
+            return next;
+        });
+    };
+
+    const toggleAll = () => {
+        if (allSelected) {
+            setSelectedSet(new Set());
+        } else {
+            setSelectedSet(new Set(createAllSelectedCellKeys(rows, columns)));
+        }
+    };
+
+    const resetUniform = () => {
+        setRowSplits(createUniformSplits(rows));
+        setColSplits(createUniformSplits(columns));
+    };
+
+    const handleAction = async (action: GridSplitAction) => {
+        if (submittingAction || selectedCount === 0) return;
+        if (action === "storyboard" && selectedCount < 2) return;
+        setSubmittingAction(action);
+        try {
+            await onConfirm({
+                rows,
+                columns,
+                rowSplits,
+                colSplits,
+                selectedCells: Array.from(selectedSet),
+                action,
+            });
+            onCancel();
+        } finally {
+            setSubmittingAction(null);
+        }
+    };
+
+    const screenScale = "scale(var(--canvas-live-inverse-scale, 1))";
+
+    return (
+        <div
+            ref={frameRef}
+            data-canvas-keyboard-scope
+            data-grid-split-inline="true"
+            aria-label="可调宫格裁切选区"
+            className="absolute inset-0 z-[calc(var(--node-z-overlay)+2)] overflow-visible rounded-[inherit] select-none"
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+        >
+            {/* 格子选区层 */}
+            <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
+                {rects.map((rect) => {
+                    const leftPct = xStops[rect.column] * 100;
+                    const topPct = yStops[rect.row] * 100;
+                    const widthPct = (xStops[rect.column + 1] - xStops[rect.column]) * 100;
+                    const heightPct = (yStops[rect.row + 1] - yStops[rect.row]) * 100;
+                    const checked = selectedSet.has(rect.key);
+                    return (
+                        <div
+                            key={rect.key}
+                            role="checkbox"
+                            aria-checked={checked}
+                            aria-label={`宫格 ${rect.row + 1}-${rect.column + 1} (${rect.sw}×${rect.sh})`}
+                            onClick={() => toggleCell(rect.key)}
+                            className={`absolute cursor-pointer transition-colors ${checked ? "bg-transparent hover:bg-white/6" : "bg-black/58 hover:bg-black/48"}`}
+                            style={{
+                                left: `${leftPct}%`,
+                                top: `${topPct}%`,
+                                width: `${widthPct}%`,
+                                height: `${heightPct}%`,
+                                boxShadow: checked ? "inset 0 0 0 1px rgba(255,255,255,0.68)" : "inset 0 0 0 1px rgba(255,255,255,0.22)",
+                            }}
+                        >
+                            {/* 格子像素尺寸徽标 */}
+                            <span
+                                data-canvas-live-scale
+                                data-canvas-no-zoom
+                                className="pointer-events-none absolute left-1.5 bottom-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white/90 shadow-sm"
+                                style={{ transform: screenScale, transformOrigin: "left bottom" }}
+                            >
+                                {rect.sw} × {rect.sh}
+                            </span>
+                            {/* 右上角复选框 */}
+                            <button
+                                type="button"
+                                tabIndex={-1}
+                                aria-label={checked ? `取消勾选 ${rect.row + 1}-${rect.column + 1}` : `勾选 ${rect.row + 1}-${rect.column + 1}`}
+                                data-canvas-live-scale
+                                data-canvas-no-zoom
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    toggleCell(rect.key);
+                                }}
+                                className={`absolute right-1.5 top-1.5 grid size-5 place-items-center rounded-md border transition ${checked ? "border-white bg-white text-black shadow-sm" : "border-white/65 bg-black/45 text-transparent hover:border-white"}`}
+                                style={{ transform: screenScale, transformOrigin: "right top" }}
+                            >
+                                <Check className="size-3.5" strokeWidth={2.8} />
+                            </button>
+                        </div>
+                    );
+                })}
+
+                {/* 可拖拽水平分割线 */}
+                {rowSplits.map((ratio, index) => (
+                    <div
+                        key={`row-line-${index}`}
+                        role="separator"
+                        aria-orientation="horizontal"
+                        aria-label={`拖动第 ${index + 1} 条水平分割线`}
+                        onPointerDown={(event) => beginSplitDrag(event, "row", index)}
+                        className="group absolute left-0 right-0 z-10 h-3 -translate-y-1/2 cursor-row-resize"
+                        style={{ top: `${ratio * 100}%` }}
+                    >
+                        <div className="absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-white/90 shadow-[0_0_4px_rgba(0,0,0,0.65)] transition group-hover:h-[3px] group-hover:bg-sky-300" />
+                        <span
+                            data-canvas-live-scale
+                            data-canvas-no-zoom
+                            className="pointer-events-none absolute left-1/2 top-1/2 h-2 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/30 bg-white shadow"
+                            style={{ transform: `translate(-50%, -50%) ${screenScale}`, transformOrigin: "center" }}
+                        />
+                    </div>
+                ))}
+
+                {/* 可拖拽垂直分割线 */}
+                {colSplits.map((ratio, index) => (
+                    <div
+                        key={`col-line-${index}`}
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={`拖动第 ${index + 1} 条垂直分割线`}
+                        onPointerDown={(event) => beginSplitDrag(event, "col", index)}
+                        className="group absolute bottom-0 top-0 z-10 w-3 -translate-x-1/2 cursor-col-resize"
+                        style={{ left: `${ratio * 100}%` }}
+                    >
+                        <div className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-white/90 shadow-[0_0_4px_rgba(0,0,0,0.65)] transition group-hover:w-[3px] group-hover:bg-sky-300" />
+                        <span
+                            data-canvas-live-scale
+                            data-canvas-no-zoom
+                            className="pointer-events-none absolute left-1/2 top-1/2 h-8 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/30 bg-white shadow"
+                            style={{ transform: `translate(-50%, -50%) ${screenScale}`, transformOrigin: "center" }}
+                        />
+                    </div>
+                ))}
+            </div>
+
+            {/* 左上角快捷条：重置均分 & 全选切换 */}
+            <div
+                data-canvas-live-scale
+                data-canvas-no-zoom
+                className="absolute left-2 top-2 z-20 flex items-center gap-1.5"
+                style={{ transform: screenScale, transformOrigin: "left top" }}
+            >
+                <button
+                    type="button"
+                    onClick={resetUniform}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-[#1b1b1d]/88 px-2.5 text-xs font-medium text-white shadow-md backdrop-blur-md transition hover:bg-[#2a2a2e]"
+                >
+                    <RotateCcw className="size-3.5" />
+                    <span>重置均分</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={toggleAll}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-[#1b1b1d]/88 px-2.5 text-xs font-medium text-white shadow-md backdrop-blur-md transition hover:bg-[#2a2a2e]"
+                >
+                    {allSelected ? <CheckSquare className="size-3.5" /> : <Square className="size-3.5" />}
+                    <span>{allSelected ? "取消全选" : "全选"}</span>
+                </button>
+            </div>
+
+            {/* 底部浮动操作栏 */}
+            <div
+                data-canvas-live-scale
+                data-canvas-no-zoom
+                className="absolute left-1/2 z-20 flex h-11 items-center gap-1.5 whitespace-nowrap rounded-2xl border border-white/12 bg-[#202020]/94 px-2 text-white shadow-xl backdrop-blur-xl"
+                style={{
+                    top: "calc(100% + 12px * var(--canvas-live-inverse-scale, 1))",
+                    transform: `translateX(-50%) ${screenScale}`,
+                    transformOrigin: "center top",
+                }}
+            >
+                <button
+                    type="button"
+                    aria-label="取消宫格切分"
+                    title="取消宫格切分 (Esc)"
+                    onClick={onCancel}
+                    disabled={Boolean(submittingAction)}
+                    className="inline-flex h-8 items-center gap-1 rounded-xl px-2 text-xs text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+                >
+                    <X className="size-3.5" />
+                    <span>宫格切分</span>
+                </button>
+                <span className="border-l border-white/12 pl-2.5 pr-1 text-xs font-medium tabular-nums text-white/80">
+                    已选择 {selectedCount} 项
+                </span>
+                <button
+                    type="button"
+                    title={selectedCount < 2 ? "创建分镜组需要至少选择 2 格" : "将勾选格子打包为分镜组"}
+                    disabled={Boolean(submittingAction) || selectedCount < 2}
+                    onClick={() => void handleAction("storyboard")}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                    {submittingAction === "storyboard" ? <LoaderCircle className="size-3.5 animate-spin" /> : <LayoutGrid className="size-3.5" />}
+                    <span>创建分镜组</span>
+                </button>
+                <button
+                    type="button"
+                    title="切分后自动创建 AI 画质提升批量节点（需确认后执行）"
+                    disabled={Boolean(submittingAction) || selectedCount === 0}
+                    onClick={() => void handleAction("upscale")}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                    {submittingAction === "upscale" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                    <span>高清放大</span>
+                </button>
+                <button
+                    type="button"
+                    disabled={Boolean(submittingAction) || selectedCount === 0}
+                    onClick={() => void handleAction("canvas")}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-semibold text-black transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                    {submittingAction === "canvas" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                    <span>发送到画布</span>
+                </button>
+            </div>
+        </div>
+    );
+}
+
+export function YundashiGridSplitOverlay({
+    node,
+    hasImageContent,
+    isSelected,
+}: {
+    node: CanvasNodeData;
+    hasImageContent: boolean;
+    isSelected: boolean;
+}) {
+    const activeNodeId = useYundashiGridSplitStore((s) => s.nodeId);
+    const rows = useYundashiGridSplitStore((s) => s.rows);
+    const columns = useYundashiGridSplitStore((s) => s.columns);
+    const onConfirm = useYundashiGridSplitStore((s) => s.onConfirm);
+    const close = useYundashiGridSplitStore((s) => s.close);
+    const isActive = hasImageContent && activeNodeId === node.id && Boolean(onConfirm);
+
+    useEffect(() => {
+        if (isActive && !isSelected) {
+            close();
+        }
+    }, [close, isActive, isSelected]);
+
+    if (!isActive || !onConfirm) return null;
+
+    return (
+        <YundashiGridSplitEditor
+            rows={rows}
+            columns={columns}
+            imageDimensions={{
+                width: Math.max(1, node.metadata?.naturalWidth || node.width),
+                height: Math.max(1, node.metadata?.naturalHeight || node.height),
+            }}
+            onCancel={close}
+            onConfirm={onConfirm}
+        />
+    );
+}
+
+export { gridCellKey };

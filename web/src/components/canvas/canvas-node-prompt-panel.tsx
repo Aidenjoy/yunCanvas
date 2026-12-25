@@ -18,6 +18,7 @@ import { CanvasPresetPicker, type CanvasPromptPreset } from "./canvas-preset-pic
 import { CanvasPromptOptimizerDrawer } from "./canvas-prompt-optimizer-drawer";
 import { yundashiPromptOptimizerProvider } from "@/components/yundashi/yundashi-prompt-optimizer";
 import { YundashiInlineOptimizeButton } from "@/components/yundashi/yundashi-inline-optimize-button";
+import { YundashiComposerUploadMenu } from "@/components/yundashi/yundashi-composer-upload-menu";
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata, type CanvasWorkspaceMode } from "@/types/canvas";
 import { autoMentionCanvasResourceReferences, buildCanvasResourceReferences, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -487,6 +488,7 @@ export function CanvasNodePromptPanel({ config: configProp, projectId, node, isR
                 {renderVideoToolStrip()}
 
                 <div className="canvas-node-composer-prompt-tools">
+                    <YundashiComposerUploadMenu node={node} mode={mode} config={config} activeReferences={activeReferences} disabled={isRunning} />
                     {videoModeState ? (
                         <div className="mr-auto flex min-w-0 items-center">
                             <VideoReferenceModeSwitch state={videoModeState} theme={theme} onSelectMode={handleSelectVideoReferenceMode} onChange={(patch) => onConfigChange(node.id, patch)} />

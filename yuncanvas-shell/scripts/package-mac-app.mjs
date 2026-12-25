@@ -20,7 +20,7 @@ import { BUILD_DIR, prepareBrand, REPO_ROOT, RUNTIME_PATH } from './prepare-bran
 
 const SHELL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const APP_NAME_SUFFIX = '.app'
-const VOLUME_NAME_FALLBACK = 'YundashiCanvas'
+const VOLUME_NAME_FALLBACK = 'PLAVO'
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy'
 const MINIMUM_SYSTEM_VERSION = '11.0'
 const AGENT_HOST_NODE_VERSION = '24.22.1'

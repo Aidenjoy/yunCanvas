@@ -8,6 +8,7 @@ import { CanvasVideoPromptTools } from "./canvas-video-prompt-tools";
 import { CanvasH3ReferenceOrder } from "./canvas-h3-reference-order";
 import { CanvasPortraitTexturePopover } from "./canvas-portrait-texture-popover";
 import { CanvasPromptFontControl } from "./canvas-prompt-font-control";
+import { YundashiComposerUploadMenu } from "@/components/yundashi/yundashi-composer-upload-menu";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
 import { CanvasReferenceFeedback, type useCanvasReferenceCheck } from "./canvas-reference-feedback";
 import { CanvasNodePromptWarnings } from "./canvas-node-prompt-panel-controls";
@@ -163,6 +164,7 @@ export function CanvasNodePromptComposerHeader({
             )}
             <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
                 {expanded ? <CanvasPromptFontControl /> : null}
+                {expanded ? <YundashiComposerUploadMenu node={node} mode={mode} config={config} activeReferences={activeReferences} disabled={isRunning} /> : null}
                 {promptActionEntries
                     .filter((entry) => !entry.payload.optimizer && entry.payload.id !== "prompt-optimizer")
                     .filter((entry) => !entry.payload.nodeTypes?.length || entry.payload.nodeTypes.includes(mode))

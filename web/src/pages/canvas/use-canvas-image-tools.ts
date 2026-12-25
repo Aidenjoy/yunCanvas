@@ -12,6 +12,7 @@ import type { CanvasImageEmotionPayload } from "@/components/canvas/canvas-node-
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { isValidGridSplit, layoutGridSplitCells } from "@/lib/canvas/canvas-grid-split";
+import { buildStoryboardFrameFromSplitNodes, buildUpscaleBatchNodeForSplitNodes, splitDataUrlByGrid, useYundashiGridSplitStore, type GridSplitConfirmPayload } from "@/components/yundashi/yundashi-grid-split-utils";
 import { imageMetadata, reuseGeneratedMediaStorageKey } from "@/lib/canvas/canvas-generation-task-sync";
 import { findAvailableGenerationGroupPosition, imageGenerationChildPosition, imageGenerationGroupSize } from "@/lib/canvas/canvas-generation-layout";
 import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-submission";
@@ -107,6 +108,7 @@ export function useCanvasImageTools({
         setAngleNodeId(clear);
         setLightingNodeId(clear);
         setEmotionNodeId(clear);
+        useYundashiGridSplitStore.getState().clearIfNodeDeleted(removedIds);
     }, []);
 
     useEffect(() => {
@@ -213,13 +215,19 @@ export function useCanvasImageTools({
         }
     }, [beginMediaOperation, pageUi, projectId, message, persistMediaNodes, setConnections, setNodes]);
 
-    const splitImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
+    const splitImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageSplitParams | GridSplitConfirmPayload) => {
         const operation = beginMediaOperation();
         if (!operation.isCurrent()) return;
         try {
             if (!node.metadata?.content || !isValidGridSplit(params)) return;
+            const customGrid = "rowSplits" in params ? params : null;
             const source = await operation.wait(resolveImageUrl(node.metadata.storageKey, node.metadata.content, { cacheMiss: true }));
-            const pieces = await operation.wait(splitDataUrl(source, params));
+            const pieces = await operation.wait(
+                customGrid
+                    ? splitDataUrlByGrid(source, { rowSplits: customGrid.rowSplits, colSplits: customGrid.colSplits, selectedCells: customGrid.selectedCells })
+                    : splitDataUrl(source, params),
+            );
+            if (!pieces.length) return;
             const sizedPieces = await operation.wait(Promise.all(pieces.map(async (piece) => {
                 const image = await operation.wait(uploadImage(piece.dataUrl));
                 return { piece, image, size: fitNodeSize(image.width, image.height) };
@@ -234,6 +242,36 @@ export function useCanvasImageTools({
                 metadata: mediaResultMetadata("derived", { ...imageMetadata(image), prompt: node.metadata?.prompt, manualSize: true, generatedFromNodeId: node.id }),
             } satisfies CanvasNodeData));
             const connections = childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }));
+            const action = customGrid?.action ?? "canvas";
+            if (action === "storyboard") {
+                const grouped = buildStoryboardFrameFromSplitNodes(childNodes);
+                if (grouped) {
+                    const added = [...grouped.framedChildren, grouped.frame];
+                    setNodes((current) => [...current, ...added]);
+                    setConnections((current) => [...current, ...connections]);
+                    pageUi.getState().setSelectedNodeIds(new Set([grouped.frame.id]));
+                    pageUi.getState().setSelectedConnectionId(null);
+                    pageUi.getState().setDialogNodeId(null);
+                    await operation.wait(persistMediaNodes(added, connections, {}));
+                    message.success(`已切分并创建分镜组（${childNodes.length} 镜）`);
+                    return;
+                }
+            }
+            if (action === "upscale") {
+                const batch = buildUpscaleBatchNodeForSplitNodes(childNodes);
+                if (batch) {
+                    const added = [...childNodes, batch.upscaleNode];
+                    const allConns = [...connections, ...batch.upscaleConnections];
+                    setNodes((current) => [...current, ...added]);
+                    setConnections((current) => [...current, ...allConns]);
+                    pageUi.getState().setSelectedNodeIds(new Set([batch.upscaleNode.id]));
+                    pageUi.getState().setSelectedConnectionId(null);
+                    pageUi.getState().setDialogNodeId(batch.upscaleNode.id);
+                    await operation.wait(persistMediaNodes(added, allConns, {}));
+                    message.success(`已切分 ${childNodes.length} 张并创建画质提升节点，请确认倍率后执行`);
+                    return;
+                }
+            }
             setNodes((current) => [...current, ...childNodes]);
             setConnections((current) => [...current, ...connections]);
             pageUi.getState().setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));

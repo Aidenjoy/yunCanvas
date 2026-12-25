@@ -2,6 +2,7 @@ import { nanoid } from "nanoid";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { canGenerateMediaInPlace } from "@/lib/canvas/canvas-generation-layout";
+import { resolveNodeMediaHistory } from "@/components/yundashi/yundashi-node-history-utils";
 import { nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { nextCanvasVersionLabel } from "@/lib/canvas/canvas-layout";
 import { buildAudioGenerationMetadata, clearInPlaceMediaOutputMetadata, generationReferenceUrls, resetGenerationTaskMetadata, runCanvasGenerationTaskToConsumer } from "@/lib/canvas/canvas-project-generation";
@@ -59,6 +60,7 @@ export async function executeVideoGeneration({
         if (!(nodesRef?.current || canvasNodes).some(node => node.id === nodeId)) throw new Error("原节点已删除，未开始生成");
     }
     const versionRootId = isExistingVideoNode && sourceNode ? sourceNode.metadata?.versionOfNodeId || sourceNode.id : undefined;
+    const preservedVideoHistory = reuseSourceNode && sourceNode ? resolveNodeMediaHistory(sourceNode) : undefined;
     const parent = sourceNode?.position || { x: 0, y: 0 };
     const videoNode: CanvasNodeData = {
         id: videoId,
@@ -69,6 +71,7 @@ export async function executeVideoGeneration({
         height: reuseSourceNode ? sourceNode!.height : spec.height,
         metadata: mediaResultMetadata("generated", {
             ...(reuseSourceNode ? resetGenerationTaskMetadata(sourceNode?.metadata, NODE_STATUS_LOADING) : {}),
+            ...(preservedVideoHistory?.length ? { imageHistory: preservedVideoHistory } : {}),
             ...canvasGenerationPromptMetadata(prompt, effectivePrompt),
             status: NODE_STATUS_LOADING,
             errorDetails: undefined,

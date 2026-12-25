@@ -301,3 +301,26 @@ func TestUpdateBeginDownloadAsyncReachesReadyWithin3s(t *testing.T) {
 	}
 	t.Fatalf("async download timed out in phase %s", mgr.Snapshot().Phase)
 }
+
+func TestProdProfileUpdateFeedURLPointsToTokenDomain(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "yuncanvas-shell", "profiles", "prod.json"))
+	if err != nil {
+		t.Fatalf("read prod.json: %v", err)
+	}
+	var profile struct {
+		UpdateFeedURL string `json:"updateFeedUrl"`
+		Update        struct {
+			FeedURL string `json:"feedUrl"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(raw, &profile); err != nil {
+		t.Fatalf("unmarshal prod.json: %v", err)
+	}
+	const want = "https://token.yundashi.com/api/v2/releases/latest"
+	if profile.UpdateFeedURL != want {
+		t.Fatalf("prod.json updateFeedUrl = %q, want %q", profile.UpdateFeedURL, want)
+	}
+	if profile.Update.FeedURL != want {
+		t.Fatalf("prod.json update.feedUrl = %q, want %q", profile.Update.FeedURL, want)
+	}
+}

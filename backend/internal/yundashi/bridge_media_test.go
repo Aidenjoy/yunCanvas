@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -355,11 +356,21 @@ func TestHandleMediaTaskSubmitSyncImageMultiAndB64Json(t *testing.T) {
 	}
 	first, _ := outputs[0].(map[string]any)
 	second, _ := outputs[1].(map[string]any)
-	if first["url"] != "https://cdn.example.com/1.png" {
-		t.Fatalf("unexpected first output: %+v", first)
+	secondMeta, _ := second["metadata"].(map[string]any)
+	secondURL, _ := second["url"].(string)
+	if first["url"] != "https://cdn.example.com/1.png" ||
+		strings.HasPrefix(strings.ToLower(secondURL), "data:") ||
+		secondMeta["b64_json"] != "iVBORw0KGgo=" {
+		t.Fatalf("unexpected outputs: %+v", outputs)
 	}
-	if second["url"] != "data:image/png;base64,iVBORw0KGgo=" {
-		t.Fatalf("unexpected second output: %+v", second)
+	resultMap, _ := resp["result"].(map[string]any)
+	dataArr, _ := resultMap["data"].([]any)
+	if len(dataArr) != 2 {
+		t.Fatalf("expected 2 items in result.data, got %+v", resultMap["data"])
+	}
+	secondData, _ := dataArr[1].(map[string]any)
+	if secondData["b64_json"] != "iVBORw0KGgo=" {
+		t.Fatalf("unexpected second result.data b64_json: %+v", secondData)
 	}
 }
 

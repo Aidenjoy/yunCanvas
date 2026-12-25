@@ -234,8 +234,11 @@ func (c *MediaClient) Result(ctx context.Context, task MediaTask, legacy bool) (
 			if output.Kind != "image" {
 				return nil, errors.New("媒体结果类型不匹配")
 			}
-			if err := c.validURLContext(ctx, output.URL); err != nil {
-				return nil, err
+			encoded, _ := output.Metadata["b64_json"].(string)
+			if strings.TrimSpace(encoded) == "" {
+				if err := c.validURLContext(ctx, output.URL); err != nil {
+					return nil, err
+				}
 			}
 			item := make(map[string]any, len(output.Metadata)+1)
 			for key, value := range output.Metadata {

@@ -17,6 +17,7 @@ import {
 import { workflowDropSlot } from "@/lib/canvas/reusable-workflow-instance";
 import { generationErrorMessage } from "@/lib/generation-error";
 import { isCanvasPointerMoving, resolvePromptDialogNode } from "./canvas-pointer-chrome";
+import { createAssetReferenceNodesAndConnections, createUploadedReferenceNodesAndConnections } from "@/components/yundashi/yundashi-composer-upload-utils";
 import { useCanvasConnectionController } from "./use-canvas-connection-controller";
 import { useCanvasMediaTools } from "./use-canvas-media-tools";
 import { useCanvasNodeClick } from "./use-canvas-node-click";
@@ -492,7 +493,7 @@ export function useCanvasProjectMediaAndSelection({
         });
     }, [connectionsRef, focusCanvasNode, handleFrameToggle, nodesRef, readOnly, setDialogNodeId, toggleBatchExpanded, toggleFrameCollapsed]);
 
-    const canvasNodeActions = useCanvasNodeActions({
+    const canvasNodeActionsBase = useCanvasNodeActions({
         pageUi,
         replaceCanvasNodeMedia,
         downloadNodeImage: nodeEditor.downloadNodeImage,
@@ -511,6 +512,48 @@ export function useCanvasProjectMediaAndSelection({
         editGenerationInput: readOnly ? undefined : editGenerationInput,
         canEditGenerationInput: readOnly ? undefined : canEditGenerationInput,
     });
+    const canvasNodeActions = useMemo(
+        () => ({
+            ...canvasNodeActionsBase,
+            appendNode: readOnly
+                ? undefined
+                : (node: CanvasNodeData) => {
+                      setNodes((prev) => [...prev, node]);
+                      pageUi.getState().setSelectedNodeIds(new Set([node.id]));
+                  },
+            attachReferenceFiles: readOnly
+                ? undefined
+                : async (targetNodeId: string, files: File[]) => {
+                      const target = nodesRef.current.find((n) => n.id === targetNodeId);
+                      if (!target || !files.length) return;
+                      const { addedNodes, addedConnections } = await createUploadedReferenceNodesAndConnections(target, nodesRef.current, connectionsRef.current, files);
+                      if (!addedNodes.length) return;
+                      const nextNodes = [...nodesRef.current, ...addedNodes];
+                      const nextConns = [...connectionsRef.current, ...addedConnections];
+                      nodesRef.current = nextNodes;
+                      connectionsRef.current = nextConns;
+                      setNodes(nextNodes);
+                      setConnections(nextConns);
+                      message.success(`已添加 ${addedNodes.length} 张参考图`);
+                  },
+            attachReferenceAssets: readOnly
+                ? undefined
+                : async (targetNodeId: string, selectedAssets: typeof assets) => {
+                      const target = nodesRef.current.find((n) => n.id === targetNodeId);
+                      if (!target || !selectedAssets.length) return;
+                      const { addedNodes, addedConnections } = createAssetReferenceNodesAndConnections(target, nodesRef.current, connectionsRef.current, selectedAssets);
+                      if (!addedNodes.length) return;
+                      const nextNodes = [...nodesRef.current, ...addedNodes];
+                      const nextConns = [...connectionsRef.current, ...addedConnections];
+                      nodesRef.current = nextNodes;
+                      connectionsRef.current = nextConns;
+                      setNodes(nextNodes);
+                      setConnections(nextConns);
+                      message.success(`已从资产库添加 ${addedNodes.length} 张参考图`);
+                  },
+        }),
+        [canvasNodeActionsBase, connectionsRef, message, nodesRef, pageUi, readOnly, setConnections, setNodes],
+    );
 
     const cancelImageCrop = useCallback(() => setCropNodeId(null), [setCropNodeId]);
     const cancelAnnotation = useCallback(() => setAnnotationNodeId(null), [setAnnotationNodeId]);

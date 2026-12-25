@@ -65,10 +65,7 @@ func TestVirtualArkAssetLifecycleAndSeedanceRewrite(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       7,
 		Username:     "tester",
-		VideoKeys: []DesktopVideoKey{
-			{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"},
-			{Model: "doubao-seedance-2.5", APIKey: "sk-vid-sd25"},
-		},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -202,7 +199,7 @@ func TestVirtualArkAssetConcurrentSyncDedupAndForceRetry(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       9,
 		Username:     "u9",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-u9"}},
+		APIKey:       "sk-vid-u9",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -277,10 +274,7 @@ func TestVirtualArkAssetSeedanceOnlyAndLazyRefresh(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       11,
 		Username:     "u11",
-		VideoKeys: []DesktopVideoKey{
-			{Model: "wan3.0-video", APIKey: "sk-vid-wan3"},
-			{Model: "doubao-seedance-2.5", APIKey: "sk-vid-sd25"},
-		},
+		APIKey:       "sk-vid-sd25",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -293,9 +287,10 @@ func TestVirtualArkAssetSeedanceOnlyAndLazyRefresh(t *testing.T) {
 		t.Fatalf("expected 400 bad request for wan3.0-video, got err=%v", err)
 	}
 
-	// Unspecified model falls back to doubao-seedance-2.5
+	// Explicit Seedance 2.5 model
 	rec, err := b.SyncVirtualArkAsset(ctx, syncVirtualArkAssetRequest{
-		URL: "https://tos.example.com/lazy.png",
+		URL:   "https://tos.example.com/lazy.png",
+		Model: "doubao-seedance-2.5",
 	})
 	if err != nil || rec.Model != "doubao-seedance-2.5" || rec.Status != "Processing" {
 		t.Fatalf("expected Processing record for doubao-seedance-2.5, got %+v, err=%v", rec, err)
@@ -328,7 +323,7 @@ func TestVirtualArkAssetSignedURLNormalizationAndSourceAssetID(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       224,
 		Username:     "u224",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -407,7 +402,7 @@ func TestVirtualArkAssetPreservesBusinessQueryParams(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       225,
 		Username:     "u225",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -466,7 +461,7 @@ func TestVirtualArkAssetBackfillsSourceAssetIDOnURLFallback(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       226,
 		Username:     "u226",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -520,7 +515,7 @@ func TestVirtualArkAssetAutoMatchViaUploadSHA256(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       227,
 		Username:     "u227",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -604,7 +599,7 @@ func TestListArkVirtualAssetsRefreshUpdatesProcessingAndThrottles(t *testing.T) 
 		DesktopToken: "dt-test",
 		UserID:       228,
 		Username:     "u228",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -703,7 +698,7 @@ func TestVerifyActiveArkAssetsSelfHealAndPreserveOn500(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       229,
 		Username:     "u229",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	ctx := context.Background()
@@ -791,7 +786,7 @@ func TestVerifyActiveReconcilesAgainstSourceAssets(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       230,
 		Username:     "u230",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 
@@ -874,7 +869,7 @@ func TestSyncVirtualArkAssetReturnsLatestFailedAndStatus404Chinese(t *testing.T)
 		DesktopToken: "dt-test",
 		UserID:       232,
 		Username:     "u232",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 
@@ -926,7 +921,7 @@ func TestSyncVirtualArkAssetAutoComputesSHA256FromSourceURL(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       231,
 		Username:     "u231",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 
@@ -955,7 +950,7 @@ func TestResolveActiveArkAssetURIBlocksFailedRecord(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       240,
 		Username:     "u240",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	b.upsertArkRecord(arkVirtualAssetRecord{
@@ -1018,7 +1013,7 @@ func TestSyncVirtualArkAssetDeduplicatesBySHA256AndForceRetryFailed(t *testing.T
 		DesktopToken: "dt-test",
 		UserID:       241,
 		Username:     "u241",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	const sameSHA = "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
@@ -1081,7 +1076,7 @@ func TestSyncVirtualArkAssetUploadUsesLongTimeoutClient(t *testing.T) {
 		DesktopToken: "dt-test",
 		UserID:       242,
 		Username:     "u242",
-		VideoKeys:    []DesktopVideoKey{{Model: "doubao-seedance-2.0", APIKey: "sk-vid-sd20"}},
+		APIKey:       "sk-vid-sd20",
 	})
 	b.keys = newKeyPool(b)
 	if b.uploadHTTPClient().Timeout < 120*time.Second {
