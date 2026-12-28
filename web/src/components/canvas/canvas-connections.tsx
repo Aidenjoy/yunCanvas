@@ -51,11 +51,11 @@ export const ConnectionPath = React.memo(function ConnectionPath({
     const showVisual = !hideVisual;
     const showEmphasis = !hideVisual && emphasized && !denseReadonlyWire;
     const phaseDelayMs = useMemo(() => {
-        let hash = 0;
+        let hash = 2166136261;
         for (let i = 0; i < connection.id.length; i += 1) {
-            hash = (hash * 31 + connection.id.charCodeAt(i)) % 1200;
+            hash = Math.imul(hash ^ connection.id.charCodeAt(i), 16777619);
         }
-        return hash;
+        return (hash >>> 0) % 1200;
     }, [connection.id]);
     const baseEmphasizedStroke = isDark ? "rgba(203, 213, 225, 0.72)" : "rgba(100, 116, 139, 0.58)";
     const haloStroke = isDark ? "#3b82f6" : "#2563eb";

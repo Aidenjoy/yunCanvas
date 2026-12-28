@@ -159,6 +159,7 @@ func ClassifyHTTP(status int, statusText string, body string) Failure {
 		failure.FromCode = true
 		failure.Reason, failure.Action = "", ""
 	}
+	applyPointsFailureCopy(&failure, status, fields.Code, body)
 	if failure.Category != CategoryUnknown && !failure.FromCode && ((status != 0 && !trustProviderMessageStatus(status)) || (htmlBodyPattern.MatchString(strings.TrimSpace(body)) && status >= 400)) {
 		failure.Category = CategoryUnknown
 		failure.Reason = ""
@@ -548,6 +549,7 @@ func ClassifyText(raw string) Failure {
 		if matched == CategoryTimeout || matched == CategoryDownloadFailed || matched == CategorySubmissionUncertain {
 			failure.Uncertain = true
 		}
+		applyPointsFailureCopy(&failure, failure.HTTPStatus, failure.ProviderCode, text)
 		return normalizeFailure(failure)
 	}
 	if isMalformedText(text) {
@@ -564,6 +566,7 @@ func ClassifyText(raw string) Failure {
 		specializeThinkingToolChoice(&failure, extractedFields{Message: text})
 		specializeDurationRange(&failure, extractedFields{Message: text})
 		specializeMediaConstraints(&failure, extractedFields{Message: text})
+		applyPointsFailureCopy(&failure, failure.HTTPStatus, failure.ProviderCode, text)
 		if failure.Reason != "" {
 			failure.FromCode = true
 		}
@@ -612,6 +615,31 @@ func ClassifyText(raw string) Failure {
 		}
 	}
 	return normalizeFailure(failure)
+}
+
+func applyPointsFailureCopy(failure *Failure, status int, rawCode, body string) {
+	if failure == nil {
+		return
+	}
+	code := strings.ToLower(strings.TrimSpace(firstNonEmpty(failure.ProviderCode, rawCode)))
+	combined := strings.ToLower(body + " " + failure.ProviderMessage)
+	switch {
+	case code == "insufficient_points" || strings.Contains(combined, "insufficient_points") || strings.Contains(combined, "可用积分不足") || (status == http.StatusPaymentRequired && strings.Contains(combined, "积分不足")):
+		failure.Category = CategoryQuotaUser
+		failure.FromCode = true
+		failure.Reason = "可用积分不足"
+		failure.Action = "请先获取积分（前往积分超市充值或开通会员）后重试"
+	case code == "price_unavailable":
+		failure.Category = CategoryProviderUnavailable
+		failure.FromCode = true
+		failure.Reason = "当前模型或规格暂未配置积分定价"
+		failure.Action = "请切换其他模型或稍后重试"
+	case code == "rule_pending":
+		failure.Category = CategoryProviderUnavailable
+		failure.FromCode = true
+		failure.Reason = "当前模型积分规则尚未生效"
+		failure.Action = "请稍后重试"
+	}
 }
 
 func ClassifyAppError(status int, code int, reason string, message string) Failure {

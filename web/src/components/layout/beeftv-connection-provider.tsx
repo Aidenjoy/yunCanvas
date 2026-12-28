@@ -11,6 +11,13 @@ import { normalizeConfigSnapshot, useConfigStore } from "@/stores/use-config-sto
 const BeefTVConnectionContext = createContext<ReturnType<typeof useConnectionState> | null>(null);
 const LIFECYCLE_SYNC_THROTTLE_MS = 5_000;
 
+export function resolveAppliedBalanceState(raw: string): { hasValue: boolean; normalized: string; balance: "zero" | "available" } | null {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) return { hasValue: false, normalized: "", balance: "available" };
+    if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) return null;
+    return { hasValue: true, normalized: trimmed, balance: Number(trimmed) <= 0 ? "zero" : "available" };
+}
+
 export function BeefTVConnectionProvider({ children }: { children: ReactNode }) {
     const connection = useConnectionState();
     return <BeefTVConnectionContext.Provider value={connection}>{children}</BeefTVConnectionContext.Provider>;
@@ -243,6 +250,12 @@ function useConnectionState() {
         };
     }, []);
 
+    useEffect(() => {
+        const onExpired = () => { void refreshBalance(); };
+        window.addEventListener("yundashi:session-expired", onExpired);
+        return () => window.removeEventListener("yundashi:session-expired", onExpired);
+    }, []);
+
     const runAction = async (action: () => Promise<BeefTVConnectionSummary>, options?: { allowRetry?: boolean }) => {
         if (actionPending.current) return;
         actionPending.current = true;
@@ -303,12 +316,14 @@ function useConnectionState() {
     const applyBalanceCnyIfCurrent = (expectedSeq: number, balanceCny: string) => {
         if (actionPending.current || expectedSeq !== mutationSeq.current) return false;
         const current = currentConnection.current;
-        if (!current || !/^\d+(?:\.\d{2})?$/.test(balanceCny)) return false;
-        const nextBalance = balanceCny === "0.00" ? "zero" : "available";
+        if (!current) return false;
+        const resolved = resolveAppliedBalanceState(balanceCny);
+        if (!resolved) return false;
         mutationSeq.current += 1;
         setBalanceRefreshFailed(false);
-        if (current.balanceCny === balanceCny && current.balance === nextBalance) return true;
-        void applyConnection({ ...current, balance: nextBalance, balanceCny });
+        if (!resolved.hasValue) return true;
+        if (current.balanceCny === resolved.normalized && current.balance === resolved.balance) return true;
+        void applyConnection({ ...current, balance: resolved.balance, balanceCny: resolved.normalized });
         return true;
     };
 

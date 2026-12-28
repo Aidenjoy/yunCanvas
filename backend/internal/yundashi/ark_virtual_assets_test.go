@@ -1110,3 +1110,305 @@ func TestSyncVirtualArkAssetUploadUsesLongTimeoutClient(t *testing.T) {
 		t.Fatalf("expected status query not to use uploadHTTPClient, got hits=%d", uploadClientHits)
 	}
 }
+
+func TestArkUpstream401InvalidatesExpiredSession(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"invalid_api_key","message":"unauthorized"}}`))
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-401",
+		UserID:       250,
+		Username:     "u250",
+		APIKey:       "sk-expired",
+	})
+	b.keys = newKeyPool(b)
+	b.catalog = newCatalogCache(b)
+
+	if !b.isAuthenticated() {
+		t.Fatal("expected authenticated before 401")
+	}
+	_, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:    "https://tos.example.com/u250.png",
+		SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	if !errors.Is(err, errArkUnauthenticated) {
+		t.Fatalf("expected errArkUnauthenticated, got %v", err)
+	}
+	if b.isAuthenticated() {
+		t.Fatal("expected bridge session invalidated after ark upstream 401")
+	}
+}
+
+func TestDeleteArkVirtualAssetTombstonePreventsResurrection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/api/assets/upload":
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-del-1","status":"Active"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/api/assets/ark-del-1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ark-del-1","status":"Active","url":"https://tos.example.com/del.png"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dataDir := t.TempDir()
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-del",
+		UserID:       251,
+		Username:     "u251",
+		APIKey:       "sk-del",
+	})
+	b.dataDir = dataDir
+	b.keys = newKeyPool(b)
+
+	rec, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/del.png",
+		SourceAssetID: "src-del-1",
+		SHA256:        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	})
+	if err != nil || rec.ArkAssetID != "ark-del-1" {
+		t.Fatalf("initial sync failed: rec=%+v err=%v", rec, err)
+	}
+
+	if deleted := b.deleteArkRecordByAssetID(251, "ark-del-1"); !deleted {
+		t.Fatal("expected deleteArkRecordByAssetID to return true")
+	}
+
+	// Simulate fresh reload from disk to verify tombstone persistence.
+	b2 := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-del",
+		UserID:       251,
+		Username:     "u251",
+		APIKey:       "sk-del",
+	})
+	b2.dataDir = dataDir
+	b2.keys = newKeyPool(b2)
+
+	// Re-reconciling server channel or querying status must not resurrect deleted asset.
+	b2.reconcileSourceAssetArkChannel(251, "src-del-1", "https://tos.example.com/del.png", "del.png", "Image", "ark-del-1", "Active", "")
+	_, _ = b2.GetArkVirtualAssetStatus(context.Background(), "ark-del-1")
+
+	items, err := b2.ListArkVirtualAssets(context.Background(), 1, 50)
+	if err != nil {
+		t.Fatalf("ListArkVirtualAssets failed: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("expected passive reconcile/status to keep deleted ark asset hidden, got %+v", items)
+	}
+
+	// Explicit user re-sync must revive the tombstone and persist the asset again.
+	revived, err := b2.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:           "https://tos.example.com/del.png",
+		SourceAssetID: "src-del-1",
+		SHA256:        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	})
+	if err != nil || revived == nil || revived.ArkAssetID != "ark-del-1" {
+		t.Fatalf("expected explicit SyncVirtualArkAsset to revive ark-del-1, got %+v, err=%v", revived, err)
+	}
+	itemsAfterRevive, err := b2.ListArkVirtualAssets(context.Background(), 1, 50)
+	if err != nil {
+		t.Fatalf("ListArkVirtualAssets after revive failed: %v", err)
+	}
+	if len(itemsAfterRevive) != 1 || itemsAfterRevive[0]["Id"] != "ark-del-1" {
+		t.Fatalf("expected revived ark-del-1 in list, got %+v", itemsAfterRevive)
+	}
+}
+
+func TestResolveActiveArkAssetURIWithSignedQueryParams(t *testing.T) {
+	b := newTestBridge(t, "http://127.0.0.1:1", &persistedSession{
+		DesktopToken: "dt-signed",
+		UserID:       252,
+		Username:     "u252",
+		APIKey:       "sk-signed",
+	})
+	b.upsertArkRecord(arkVirtualAssetRecord{
+		UserID:     252,
+		Model:      "doubao-seedance-2.5",
+		Origin:     arkOriginDesktopUpload,
+		Key:        "url:signed-img",
+		SourceURL:  "https://oss.example.com/assets/hero.png?OSSAccessKeyId=abc&Expires=1000&Signature=sig1",
+		ArkAssetID: "ark-signed-99",
+		Status:     "Active",
+	})
+
+	got, err := b.ResolveActiveArkAssetURIWithCheck("doubao-seedance-2.5", "https://oss.example.com/assets/hero.png?OSSAccessKeyId=xyz&Expires=9999&Signature=sig2")
+	if err != nil || got != "asset://ark-signed-99" {
+		t.Fatalf("got (%q, %v), want (%q, nil)", got, err, "asset://ark-signed-99")
+	}
+}
+
+func TestSourceAssetOver100MBReturnsClearChineseError(t *testing.T) {
+	b := newTestBridge(t, "http://127.0.0.1:1", &persistedSession{
+		DesktopToken: "dt-big",
+		UserID:       253,
+		Username:     "u253",
+		APIKey:       "sk-big",
+	})
+	oversized := make([]byte, maxSourceAssetUpload+1)
+	_, err := b.UploadSourceAsset(context.Background(), "huge.mp4", "video", "huge.mp4", oversized)
+	if err == nil || !strings.Contains(err.Error(), "100MB") || !strings.Contains(err.Error(), "文件大小超过") {
+		t.Fatalf("expected clear Chinese >100MB error, got %v", err)
+	}
+}
+
+func TestArk401SynchronizesAllEndpointsUnauthenticated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"invalid_api_key","message":"unauthorized"}}`))
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-401-sync",
+		UserID:       254,
+		Username:     "u254",
+		APIKey:       "sk-401-sync",
+		BridgeAPIKey: "sk-yundashi-254",
+	})
+	b.dataDir = t.TempDir()
+	b.keys = newKeyPool(b)
+	b.catalog = newCatalogCache(b)
+
+	// Pre-populate points panel cache to verify invalidateExpiredSession clears it.
+	pm := b.ensurePointsManager()
+	pm.saveCachedPanel(254, &PointsPanelData{
+		Balance: PointsBalance{Total: "500", Free: "100", Member: "200", Recharge: "200"},
+	})
+
+	// Trigger Ark upstream 401.
+	_, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:    "https://tos.example.com/u254.png",
+		SHA256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+	})
+	if !errors.Is(err, errArkUnauthenticated) {
+		t.Fatalf("expected errArkUnauthenticated, got %v", err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api")
+	RegisterSourceAssetRoutes(api, b)
+
+	// 1. /api/yundashi/ark/assets/list -> 401
+	arkRec := httptest.NewRecorder()
+	r.ServeHTTP(arkRec, httptest.NewRequest(http.MethodGet, "/api/yundashi/ark/assets/list", nil))
+	if arkRec.Code != http.StatusUnauthorized {
+		t.Fatalf("/api/yundashi/ark/assets/list status = %d, want 401 (body=%s)", arkRec.Code, arkRec.Body.String())
+	}
+
+	// 2. /api/yundashi/source-assets -> authenticated: false
+	srcRec := httptest.NewRecorder()
+	r.ServeHTTP(srcRec, httptest.NewRequest(http.MethodGet, "/api/yundashi/source-assets", nil))
+	if srcRec.Code != http.StatusOK || !strings.Contains(srcRec.Body.String(), `"authenticated":false`) {
+		t.Fatalf("/api/yundashi/source-assets expected authenticated=false, got %d %s", srcRec.Code, srcRec.Body.String())
+	}
+
+	// 3. /api/yundashi/points/panel -> 401 (not stale 200 cache)
+	ptsRec := httptest.NewRecorder()
+	r.ServeHTTP(ptsRec, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/panel", nil))
+	if ptsRec.Code != http.StatusUnauthorized {
+		t.Fatalf("/api/yundashi/points/panel status = %d, want 401 (body=%s)", ptsRec.Code, ptsRec.Body.String())
+	}
+
+	// 4. /v1/beeftv/connection -> 401 auth_expired
+	connRec := httptest.NewRecorder()
+	b.handleGetConnection(connRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+	if connRec.Code != http.StatusUnauthorized {
+		t.Fatalf("/v1/beeftv/connection status = %d, want 401 (body=%s)", connRec.Code, connRec.Body.String())
+	}
+}
+
+func TestArk401WithValidSessionDoesNotInvalidateSession(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/desktop-auth/session" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"success":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"invalid_api_key","message":"ark key denied"}}`))
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-401-valid",
+		UserID:       255,
+		Username:     "u255",
+		APIKey:       "sk-401-denied",
+		BridgeAPIKey: "sk-yundashi-255",
+	})
+	b.dataDir = t.TempDir()
+	b.keys = newKeyPool(b)
+	b.catalog = newCatalogCache(b)
+
+	_, err := b.SyncVirtualArkAsset(context.Background(), syncVirtualArkAssetRequest{
+		URL:    "https://tos.example.com/u255.png",
+		SHA256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+	})
+	if err == nil || errors.Is(err, errArkUnauthenticated) {
+		t.Fatalf("expected non-session key permission error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "模型密钥无方舟素材权限") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+	if !b.isAuthenticated() {
+		t.Fatal("expected session to remain authenticated when desktop-auth/session succeeds")
+	}
+}
+
+func TestArkDeletedIDsCapEvictsOldest(t *testing.T) {
+	b := newTestBridge(t, "http://127.0.0.1:1", &persistedSession{
+		DesktopToken: "dt-cap",
+		UserID:       256,
+		Username:     "u256",
+		APIKey:       "sk-cap",
+	})
+	b.dataDir = t.TempDir()
+	st := b.arkStore()
+	st.mu.Lock()
+	b.ensureArkStoreLoadedLocked(st)
+	for i := 0; i < maxArkDeletedIDs+20; i++ {
+		st.deletedIDs[arkUserScopedKey(256, fmt.Sprintf("ark-cap-%04d", i))] = int64(1000 + i)
+	}
+	st.pruneDeletedIDsLocked()
+	gotLen := len(st.deletedIDs)
+	_, oldestExists := st.deletedIDs[arkUserScopedKey(256, "ark-cap-0000")]
+	_, newestExists := st.deletedIDs[arkUserScopedKey(256, fmt.Sprintf("ark-cap-%04d", maxArkDeletedIDs+19))]
+	st.mu.Unlock()
+
+	if gotLen != maxArkDeletedIDs {
+		t.Fatalf("deletedIDs len = %d, want %d", gotLen, maxArkDeletedIDs)
+	}
+	if oldestExists {
+		t.Fatal("expected oldest tombstone ark-cap-0000 to be evicted")
+	}
+	if !newestExists {
+		t.Fatal("expected newest tombstone to remain retained")
+	}
+}
+
+func TestFetchBalanceRejectsDegradedNullPoints(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"data":{"points":null,"quota_display_type":"TOKENS","wallet_quota":0,"wallet_balance":0}}`))
+	}))
+	defer srv.Close()
+
+	b := newTestBridge(t, srv.URL, &persistedSession{
+		DesktopToken: "dt-bal-null",
+		UserID:       257,
+		Username:     "u257",
+		APIKey:       "sk-bal-null",
+	})
+	if _, ok := b.fetchBalance(context.Background()); ok {
+		t.Fatal("expected fetchBalance to return ok=false for degraded points=null payload")
+	}
+}

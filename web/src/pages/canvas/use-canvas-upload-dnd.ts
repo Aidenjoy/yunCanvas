@@ -3,6 +3,7 @@ import type { MessageInstance } from "antd/es/message/interface";
 
 import { CANVAS_IMAGE_ASSET_DND_TYPE } from "@/components/canvas/canvas-asset-tray";
 import { CANVAS_PROJECT_CHAPTER_DND_TYPE, type CanvasProjectChapterPayload } from "@/components/canvas/canvas-project-sidebar";
+import { resolveReplacedMediaMetadata } from "@/components/yundashi/yundashi-node-history-utils";
 import { isCanvasNodeClipboardMarker, readCanvasClipboard } from "@/lib/canvas/canvas-clipboard";
 import { buildSettledUploadNodeMetadata, clearReplacedGenerationTaskMetadata, createFileUploadAttemptId, uploadNodeType } from "@/lib/canvas/canvas-file-upload";
 import { mediaResultMetadata } from "@/lib/canvas/canvas-node-semantics";
@@ -189,7 +190,8 @@ export function useCanvasUploadDnd({
         const node = existing
             ? {
                 ...existing,
-                metadata: mediaResultMetadata(
+                metadata: resolveReplacedMediaMetadata(
+                    existing,
                     "imported",
                     buildSettledUploadNodeMetadata(
                         existing.metadata,
@@ -211,7 +213,7 @@ export function useCanvasUploadDnd({
         const persisted = await persistMediaNode(node, guard.signal);
         if (!guard.alive()) return false;
         if (!persisted) {
-            selectInsertedNode(node.id, "close");
+            selectInsertedNode(node.id, existing ? "preserve" : "close");
             return true;
         }
         if (target?.referenceToNodeId) {
@@ -228,7 +230,7 @@ export function useCanvasUploadDnd({
             setNodes(linked.nodes);
             setConnections(linked.connections);
         }
-        selectInsertedNode(node.id, "close");
+        selectInsertedNode(node.id, existing ? "preserve" : "close");
         message.success("已添加在线素材");
         return true;
     }, [canvasId, canvasIdRef, connectionsRef, getCanvasCenter, lifetime, message, mountedRef, nodesRef, onCancelNodeGeneration, persistMediaNode, selectInsertedNode, setConnections, setNodes, uploadTargetRef]);

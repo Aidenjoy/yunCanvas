@@ -48,6 +48,9 @@ func (b *Bridge) invalidateExpiredSession(expected *persistedSession) {
 	b.session = nil
 	b.mu.Unlock()
 	b.clearCatalogCache()
+	if b.points != nil {
+		b.points.clearCache()
+	}
 }
 
 type rawCatalogModel struct {

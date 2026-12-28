@@ -462,6 +462,34 @@ func TestRefreshBalanceFailurePreservesCachedBalance(t *testing.T) {
 	}
 }
 
+func TestRefreshBalanceAcceptsZeroPointsWithoutBalanceCNY(t *testing.T) {
+	svc := newConnectedTopUpTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/beeftv/connection" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"market":             "enterprise",
+			"account":            map[string]any{"id": 99, "display_name": "零积分用户"},
+			"balance_cny":        "",
+			"quota":              0,
+			"points":             0,
+			"quota_display_type": "POINTS",
+		})
+	}, nil)
+
+	summary, err := svc.RefreshBalance(context.Background())
+	if err != nil {
+		t.Fatalf("expected 0-points RefreshBalance to succeed, got err=%v", err)
+	}
+	if summary.Balance != BalanceZero {
+		t.Fatalf("summary.Balance = %q, want %q", summary.Balance, BalanceZero)
+	}
+	if summary.BalanceCNY != "" {
+		t.Fatalf("summary.BalanceCNY = %q, want empty in points mode", summary.BalanceCNY)
+	}
+}
+
 func TestTopUpUpstreamErrorMapping(t *testing.T) {
 	var upstreamStatus atomic.Int32
 	var upstreamBody atomic.Value

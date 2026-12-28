@@ -470,7 +470,7 @@ export function ChannelSettingsPane({ onOpenDiagnostics, onOpenModels }: Channel
                                                     {builtinBeefTV ? (
                                                         <Form.Item label="账号连接" className="mb-0 sm:col-span-2">
                                                             <p className="m-0 text-sm leading-6 text-foreground/80">{beefTVConnectionLabel(beefConnection)}</p>
-                                                            {beefConnection?.balance === "zero" ? <p className="mt-1 text-xs leading-5 text-foreground/55">余额为 0 时仍可查看模型。生成时会提示余额不足。</p> : null}
+                                                            {beefConnection?.balance === "zero" ? <p className="mt-1 text-xs leading-5 text-foreground/55">{brandName !== "BeefTV" ? "可用积分为 0 时仍可查看模型。生成时会提示积分不足。" : "余额为 0 时仍可查看模型。生成时会提示余额不足。"}</p> : null}
                                                         </Form.Item>
                                                     ) : (
                                                         <>

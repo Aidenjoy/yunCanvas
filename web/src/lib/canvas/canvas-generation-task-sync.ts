@@ -1,3 +1,4 @@
+import { archiveVideoOnGenerationSuccess } from "@/components/yundashi/yundashi-node-history-utils";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { buildImageHistoryItemFromMetadata, snapshotNodeImageHistoryBeforeRegenerate, upsertCanvasImageHistory } from "@/lib/canvas/canvas-image-history";
 import { seedanceOutputWarning } from "@/lib/seedance-output-warning";
@@ -230,21 +231,23 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
                   ...((rawSubtitles?.targetLang || rawSubtitles?.target_lang)?.trim() ? { targetLang: (rawSubtitles?.targetLang || rawSubtitles?.target_lang)!.trim() } : {}),
               }
             : undefined;
+        const nextVideoMetadata = applyGeneratedMediaResultMetadata(
+            node,
+            {
+                ...videoMetadata(video),
+                ...(lastFrameSource ? { lastFrameUrl: lastFrameSource } : {}),
+                ...(lastFrameKey ? { lastFrameStorageKey: lastFrameKey } : {}),
+                ...(smartEraseSubtitles ? { smartEraseSubtitles } : { smartEraseSubtitles: undefined }),
+                outputParameterWarning: seedanceOutputWarning(task.inputJson, video.width, video.height, task.model),
+            },
+            { prompt, ...completedTaskMetadata(task) },
+        );
+        const nextVideoHistory = archiveVideoOnGenerationSuccess(node.metadata, nextVideoMetadata);
         return {
             ...node,
             type: CanvasNodeType.Video,
             ...geometry,
-            metadata: applyGeneratedMediaResultMetadata(
-                node,
-                {
-                    ...videoMetadata(video),
-                    ...(lastFrameSource ? { lastFrameUrl: lastFrameSource } : {}),
-                    ...(lastFrameKey ? { lastFrameStorageKey: lastFrameKey } : {}),
-                    ...(smartEraseSubtitles ? { smartEraseSubtitles } : { smartEraseSubtitles: undefined }),
-                    outputParameterWarning: seedanceOutputWarning(task.inputJson, video.width, video.height, task.model),
-                },
-                { prompt, ...completedTaskMetadata(task) },
-            ),
+            metadata: nextVideoHistory?.length ? { ...nextVideoMetadata, imageHistory: nextVideoHistory } : nextVideoMetadata,
         };
     }
 

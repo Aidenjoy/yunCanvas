@@ -172,13 +172,14 @@ func TestBridgeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	var dt struct {
-		APIKey     string `json:"api_key"`
-		BalanceCNY string `json:"balance_cny"`
-		Market     string `json:"market"`
+		APIKey           string `json:"api_key"`
+		Points           int64  `json:"points"`
+		QuotaDisplayType string `json:"quota_display_type"`
+		Market           string `json:"market"`
 	}
 	_ = json.NewDecoder(dtResp.Body).Decode(&dt)
 	_ = dtResp.Body.Close()
-	if !strings.HasPrefix(dt.APIKey, "sk-yundashi-") || dt.BalanceCNY != "12.35" || dt.Market != "enterprise" {
+	if !strings.HasPrefix(dt.APIKey, "sk-yundashi-") || dt.Points != 6172500 || dt.QuotaDisplayType != "POINTS" || dt.Market != "enterprise" {
 		t.Fatalf("unexpected device token response: %+v", dt)
 	}
 
@@ -301,9 +302,9 @@ func TestFetchBalanceDoesNotSendSessionCookie(t *testing.T) {
 	if err := b.refreshSessionCookie(context.Background()); err != nil {
 		t.Fatalf("refreshSessionCookie failed: %v", err)
 	}
-	balCNY, quota, ok := b.fetchBalance(context.Background())
-	if !ok || balCNY != "9.07" || quota != 4534355 {
-		t.Fatalf("expected (9.07, 4534355, true), got (%q, %d, %v)", balCNY, quota, ok)
+	bal, ok := b.fetchBalance(context.Background())
+	if !ok || bal.Points != 4534355 || bal.Quota != 4534355 {
+		t.Fatalf("expected (points=4534355, quota=4534355, true), got (%+v, %v)", bal, ok)
 	}
 }
 
@@ -341,12 +342,12 @@ func TestFetchBalanceFailureReportsUnknown(t *testing.T) {
 				httpClient: &http.Client{Timeout: 5 * time.Second},
 				session:    &persistedSession{DesktopToken: "desktop-tok-xyz"},
 			}
-			balCNY, quota, ok := b.fetchBalance(context.Background())
-			if ok || balCNY == "0.00" || quota != 0 {
-				t.Fatalf("expected unknown balance, got (%q, %d, %v)", balCNY, quota, ok)
+			bal, ok := b.fetchBalance(context.Background())
+			if ok || bal.Points != 0 || bal.Quota != 0 {
+				t.Fatalf("expected unknown balance, got (%+v, %v)", bal, ok)
 			}
 
-			// 桥层对外响应不得把刷新失败写成余额 0.00 / quota 0。
+			// 桥层对外响应不得把刷新失败写成余额 0 / quota 0。
 			b.catalog = newCatalogCache(b)
 			rec := httptest.NewRecorder()
 			b.handleGetConnection(rec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
@@ -359,6 +360,9 @@ func TestFetchBalanceFailureReportsUnknown(t *testing.T) {
 			}
 			if _, exists := payload["balance_cny"]; exists {
 				t.Fatalf("expected balance_cny omitted on failure, got %v", payload["balance_cny"])
+			}
+			if _, exists := payload["points"]; exists {
+				t.Fatalf("expected points omitted on failure, got %v", payload["points"])
 			}
 			if _, exists := payload["quota"]; exists {
 				t.Fatalf("expected quota omitted on failure, got %v", payload["quota"])
@@ -376,9 +380,9 @@ func TestFetchBalanceNetworkErrorReportsUnknown(t *testing.T) {
 		httpClient: &http.Client{Timeout: 2 * time.Second},
 		session:    &persistedSession{DesktopToken: "desktop-tok-xyz"},
 	}
-	balCNY, quota, ok := b.fetchBalance(context.Background())
-	if ok || balCNY == "0.00" || quota != 0 {
-		t.Fatalf("expected unknown balance on network error, got (%q, %d, %v)", balCNY, quota, ok)
+	bal, ok := b.fetchBalance(context.Background())
+	if ok || bal.Points != 0 || bal.Quota != 0 {
+		t.Fatalf("expected unknown balance on network error, got (%+v, %v)", bal, ok)
 	}
 }
 

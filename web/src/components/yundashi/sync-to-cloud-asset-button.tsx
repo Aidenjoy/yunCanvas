@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { useUserStore } from "@/stores/use-user-store";
 import { syncYundashiArkAsset } from "./ark-assets-api";
 import { importLocalImageToYundashiCloud } from "./source-assets-api";
+import { yundashiToast } from "./yundashi-toast";
 
 type SyncToCloudAssetButtonProps = {
     url?: string;
@@ -16,7 +17,7 @@ type SyncToCloudAssetButtonProps = {
 
 export function SyncToCloudAssetButton({ url, storageKey, name, className, style }: SyncToCloudAssetButtonProps) {
     const brand = useUserStore((state) => state.brand);
-    const { message, notification } = App.useApp();
+    const { notification } = App.useApp();
     const [submitting, setSubmitting] = useState(false);
     const inFlightRef = useRef(false);
 
@@ -31,7 +32,7 @@ export function SyncToCloudAssetButton({ url, storageKey, name, className, style
         const trimmedUrl = url?.trim() || "";
         const trimmedKey = storageKey?.trim() || "";
         if (!trimmedUrl && !trimmedKey) {
-            message.warning("当前图片缺少可上传的源文件地址");
+            yundashiToast.warning("当前图片缺少可上传的源文件地址");
             return;
         }
         inFlightRef.current = true;
@@ -62,14 +63,14 @@ export function SyncToCloudAssetButton({ url, storageKey, name, className, style
                                     assetType: "Image",
                                 });
                                 if (rec.status === "Active") {
-                                    message.success("已通过方舟审核，Seedance 生视频时将自动复用");
+                                    yundashiToast.success("已通过方舟审核，Seedance 生视频时将自动复用");
                                 } else if (rec.status === "Failed") {
-                                    message.error(`方舟审核失败：${rec.error || "审核未通过"}`);
+                                    yundashiToast.error(`方舟审核失败：${rec.error || "审核未通过"}`);
                                 } else {
-                                    message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
+                                    yundashiToast.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
                                 }
                             } catch (err) {
-                                message.error(err instanceof Error ? err.message : "提交方舟审核失败");
+                                yundashiToast.error(err instanceof Error ? err.message : "提交方舟审核失败");
                             }
                         }}
                     >
@@ -81,9 +82,9 @@ export function SyncToCloudAssetButton({ url, storageKey, name, className, style
             const status = (err as { status?: number } | null)?.status;
             const msg = err instanceof Error ? err.message : "";
             if (status === 401 || msg.includes("401") || msg.includes("请先登录") || msg.toLowerCase().includes("unauthenticated")) {
-                message.warning("请先登录账号后再存入云端素材库");
+                yundashiToast.warning("请先登录账号后再存入云端素材库");
             } else {
-                message.error(msg || "存入云端素材库失败");
+                yundashiToast.error(msg || "存入云端素材库失败");
             }
         } finally {
             inFlightRef.current = false;

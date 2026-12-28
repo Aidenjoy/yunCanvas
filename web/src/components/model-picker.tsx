@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { modelDisplayName, modelIcon, modelOptionName, resolveModelChannel, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { ModelProviderMenu, modelMenuSurface } from "@/components/model-provider-menu";
+import { YundashiModelRateBadge } from "@/components/yundashi/use-yundashi-points-rates";
 import { ModelLogo } from "@/components/model-logo";
 import { videoPricingDisplayLines } from "@/lib/video-pricing";
 
@@ -221,6 +222,7 @@ export function ModelPicker({
                 {providerMenu ? (
                     <span className="provider-model-menu-row-copy">
                         <span className="truncate">{pickerModelDisplayName(config, displayModel, showConfiguredModelName)}</span>
+                        <YundashiModelRateBadge model={displayModel} />
                         {shortDisabledReason ? (
                             <span className="provider-model-disabled-reason" style={{ color: disabledColor }}>
                                 {shortDisabledReason}

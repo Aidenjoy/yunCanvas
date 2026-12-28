@@ -308,10 +308,15 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 	for k, v := range spec.ExtraHeaders {
 		upReq.Header.Set(k, v)
 	}
-	// 把 task_ref 作为幂等键透传：utoken 侧按它识别「同一次提交的重发」，避免
-	// 桥在断连后重投时被上游当成两次独立请求重复生成。注意 utoken 的幂等中间件
-	// 只接受 UUID，这里要求桌面端生成的 task_ref 保持 UUID 形态。
-	upReq.Header.Set("Idempotency-Key", req.TaskRef)
+	// 把 task_ref 作为幂等键透传（长度 1–180）：utoken 侧按它识别「同一次提交的重发」，
+	// 严禁透传旧计费头或客户端积分金额。
+	idemKey := strings.TrimSpace(req.TaskRef)
+	if len(idemKey) > 180 {
+		idemKey = idemKey[:180]
+	}
+	upReq.Header.Set("Idempotency-Key", idemKey)
+	upReq.Header.Del("X-Client-Points")
+	upReq.Header.Del("X-Billing-Points")
 	if b.keys != nil {
 		key, keyErr := b.keys.ResolveKeyForRequest(ctx, targetPath, req.Model, is4K)
 		if keyErr != nil {
@@ -349,8 +354,8 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 			return jsonMediaResult(http.StatusBadRequest, "invalid_upstream_response", "upstream", "上游返回了无效的生图响应"), nil
 		}
 	}
-	// upstreamID 只取上游真正给出的任务号；缺省填 task_ref 只是为了让响应里始终有
-	// 一个编号，不能当成可用 binding（按它查询只会 404）。
+	// upstreamID 只取上游真正给出的任务号（含响应头 X-Task-Id）；缺省填 task_ref
+	// 只是为了让响应里始终有一个编号，不能当成可用 binding（按它查询只会 404）。
 	upstreamID := ""
 	if id, _ := parsed["id"].(string); strings.TrimSpace(id) != "" {
 		upstreamID = strings.TrimSpace(id)
@@ -361,12 +366,47 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 			upstreamID = strings.TrimSpace(id)
 		}
 	}
+	if headerTaskID := strings.TrimSpace(resp.Header.Get("X-Task-Id")); headerTaskID != "" && upstreamID == "" {
+		upstreamID = headerTaskID
+	}
 	taskID := upstreamID
 	if taskID == "" {
 		taskID = req.TaskRef
 	}
 	rawStatus := extractVideoStatus(parsed)
 	status := normalizeMediaTaskStatus(rawStatus, req.MediaType)
+
+	// 202 异步受理（图片或视频）：保留原任务号走 GET /v1/tasks/{id} 查至终态，不换键重发。
+	if resp.StatusCode == http.StatusAccepted && upstreamID != "" {
+		queryPrefix := spec.QueryPrefix
+		if queryPrefix == "" {
+			queryPrefix = "/v1/tasks/"
+		}
+		if statusURL, _ := parsed["status_url"].(string); strings.HasPrefix(strings.TrimSpace(statusURL), "/v1/tasks/") {
+			queryPrefix = "/v1/tasks/"
+		}
+		binding := mediaTaskBinding{
+			TaskRef:        req.TaskRef,
+			UpstreamTaskID: upstreamID,
+			MediaType:      req.MediaType,
+			QueryPrefix:    queryPrefix,
+			Model:          req.Model,
+			Resolution:     mediaStringOption(req.Options, "resolution"),
+		}
+		_ = b.saveMediaTaskBinding(binding)
+		b.clearMediaSubmitUnconfirmed(req.TaskRef)
+		asyncPayload := map[string]any{
+			"task_ref":   req.TaskRef,
+			"task_id":    upstreamID,
+			"id":         upstreamID,
+			"media_type": req.MediaType,
+			"status":     "running",
+			"result":     parsed,
+		}
+		result := mediaOKResult(asyncPayload)
+		b.storeMediaResult(req.TaskRef, result, false)
+		return result, nil
+	}
 
 	if req.MediaType == "image" {
 		if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
@@ -450,17 +490,38 @@ func (b *Bridge) submitMediaTask(ctx context.Context, req mediaSubmitRequest) (m
 func (b *Bridge) mediaSubmitFailure(req mediaSubmitRequest, resp *http.Response, body []byte) mediaResult {
 	code, message, explicit := parseUpstreamErrorEnvelope(body)
 	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity:
 		if !explicit {
 			code, message = mediaStatusMessage(resp.StatusCode)
 		}
 		if code == "" {
 			code, _ = mediaStatusMessage(resp.StatusCode)
 		}
-		// 这是一条确定的结论，之前留下的「未确认」标记必须让位，否则用户充值或
+		normCode := strings.ToLower(strings.TrimSpace(code))
+		category := mediaErrorCategory(resp.StatusCode)
+		switch {
+		case resp.StatusCode == http.StatusPaymentRequired || normCode == "insufficient_points":
+			code = "insufficient_points"
+			category = "quota"
+			message = "可用积分不足，请先获取积分"
+		case normCode == "price_unavailable":
+			code = "price_unavailable"
+			category = "upstream"
+			message = "当前模型或规格暂未配置积分定价，请切换其他模型或稍后重试"
+		case normCode == "rule_pending":
+			code = "rule_pending"
+			category = "upstream"
+			message = "当前模型积分规则尚未生效，请稍后重试"
+		}
+		// 这是一条确定的结论，之前留下的「未确认」标记必须让位，否则用户补分或
 		// 重新登录后按原编号查询还会读到旧的未知结论。
 		b.clearMediaSubmitUnconfirmed(req.TaskRef)
-		return b.rememberMediaSubmitRejection(req.TaskRef, jsonMediaResult(resp.StatusCode, code, mediaErrorCategory(resp.StatusCode), message))
+		result := jsonMediaResult(resp.StatusCode, code, category, message)
+		// 402/422 积分不足或规则未就绪不写 30 分钟拒单缓存，避免用户补分或配置生效后同 task_ref 重试继续回放旧错误。
+		if normCode == "insufficient_points" || normCode == "price_unavailable" || normCode == "rule_pending" {
+			return result
+		}
+		return b.rememberMediaSubmitRejection(req.TaskRef, result)
 	case http.StatusTooManyRequests:
 		if explicit {
 			if code == "" {
@@ -747,12 +808,18 @@ func friendlyMediaErrorMessage(code, message string) string {
 		strings.Contains(combined, "审核") ||
 		strings.Contains(combined, "违规"):
 		return "生成结果未通过内容安全审核，请调整提示词或参考图后重试"
-	case strings.Contains(combined, "insufficient_quota") ||
+	case strings.Contains(combined, "insufficient_points") ||
+		strings.Contains(combined, "insufficient_quota") ||
 		strings.Contains(combined, "insufficient_balance") ||
 		strings.Contains(combined, "quota") ||
+		strings.Contains(combined, "积分不足") ||
 		strings.Contains(combined, "余额不足") ||
 		strings.Contains(combined, "额度不足"):
-		return "账户余额不足，请充值后重试"
+		return "可用积分不足，请先获取积分"
+	case strings.Contains(combined, "price_unavailable"):
+		return "当前模型或规格暂未配置积分定价，请切换其他模型或稍后重试"
+	case strings.Contains(combined, "rule_pending"):
+		return "当前模型积分规则尚未生效，请稍后重试"
 	case strings.Contains(combined, "timeout") ||
 		strings.Contains(combined, "deadline exceeded") ||
 		strings.Contains(combined, "timed out"):

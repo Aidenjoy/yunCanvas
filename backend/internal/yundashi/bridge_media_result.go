@@ -571,7 +571,9 @@ func mediaStatusMessage(status int) (string, string) {
 	case http.StatusUnauthorized:
 		return "upstream_unauthorized", "托管服务登录状态已失效，请重新登录后重试"
 	case http.StatusPaymentRequired:
-		return "insufficient_quota", "账户余额不足，请充值后重试"
+		return "insufficient_points", "可用积分不足，请先获取积分"
+	case http.StatusUnprocessableEntity:
+		return "price_unavailable", "当前模型或规格暂未配置积分定价，请切换其他模型或稍后重试"
 	case http.StatusForbidden:
 		return "upstream_forbidden", "当前账户无权访问该模型，请检查模型权限后重试"
 	case http.StatusTooManyRequests:

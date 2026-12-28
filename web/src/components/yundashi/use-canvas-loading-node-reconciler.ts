@@ -8,6 +8,7 @@ import { clearGenerationTaskTelemetry } from "@/stores/use-generation-task-telem
 import { listGenerationTasks, queryGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import { dismissTaskReferenceProgress } from "@/services/task-reference-progress";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import { reconcileTerminalTaskPointsOnce } from "./points-api";
 
 const LOADING_RECONCILE_INTERVAL_MS = 5_000;
 
@@ -111,6 +112,7 @@ export async function reconcileCanvasLoadingNodes(params: {
         if (isDisposed()) return;
         if (!taskMatchesLoadingNode(task, node)) return;
         clearGenerationTaskTelemetry(task.id);
+        reconcileTerminalTaskPointsOnce(task.id, (task as { externalTaskId?: string }).externalTaskId);
         if (task.status === "succeeded") {
             await applyGenerationTaskResult(node.id, task).catch(() => {});
             const liveNode = nodesRef.current.find((item) => item.id === node.id);

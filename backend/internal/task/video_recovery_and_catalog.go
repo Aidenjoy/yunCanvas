@@ -164,7 +164,9 @@ func RecordMissingVideoReceiptOutcome(
 ) {
 	outcome := RecoveryUnrecoverable
 	if task != nil {
-		if attempt, err := repo.LatestRouteAttempt(task.ID); err == nil && attempt != nil && attempt.RouteRun == task.RouteRun && (attempt.DispatchState == "not_sent" || attempt.DispatchState == "rejected_no_job") {
+		if strings.TrimSpace(task.ProviderRequestID) == "" && repository.IsDefiniteRejectionErrorCode(task.ErrorCode) {
+			outcome = RecoveryNoResult
+		} else if attempt, err := repo.LatestRouteAttempt(task.ID); err == nil && attempt != nil && attempt.RouteRun == task.RouteRun && (attempt.DispatchState == "not_sent" || attempt.DispatchState == "rejected_no_job") {
 			outcome = RecoveryNoResult
 		}
 	}
@@ -207,6 +209,10 @@ func RecoverFailedVideo(
 	}
 	hydrateReqID(task)
 	if strings.TrimSpace(task.ProviderRequestID) == "" {
+		if task.BeefUsageState == nil && task.BeefBillingState == nil && repository.IsDefiniteRejectionErrorCode(task.ErrorCode) {
+			recordMissing(task, task.UserID)
+			return nil
+		}
 		managed, queryErr := managedQuery(ctx, *task)
 		if queryErr != nil {
 			return queryErr

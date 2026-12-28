@@ -17,8 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -195,6 +193,9 @@ func (b *Bridge) doArkVideoKeyJSONWithClient(ctx context.Context, client *http.C
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	b.mu.RLock()
+	sess := b.session
+	b.mu.RUnlock()
 	if client == nil {
 		client = b.tokenHTTPClient()
 	}
@@ -212,7 +213,17 @@ func (b *Bridge) doArkVideoKeyJSONWithClient(ctx context.Context, client *http.C
 		_ = json.Unmarshal(raw, &parsed)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		return resp.StatusCode, parsed, errArkUnauthenticated
+		probeErr := b.refreshSessionCookie(ctx)
+		if probeErr == nil {
+			return resp.StatusCode, parsed, errors.New("当前账号模型密钥无方舟素材权限或已变更，请重新同步配置或联系管理员")
+		}
+		if strings.Contains(probeErr.Error(), "returned 401") ||
+			strings.Contains(probeErr.Error(), "returned 403") ||
+			strings.Contains(probeErr.Error(), "no desktop session") {
+			b.invalidateExpiredSession(sess)
+			return resp.StatusCode, parsed, errArkUnauthenticated
+		}
+		return resp.StatusCode, parsed, errors.New("方舟素材库鉴权校验失败，请稍后重试或重新登录")
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return resp.StatusCode, parsed, errors.New("提交审核过于频繁，请稍后再试")
@@ -488,7 +499,7 @@ func (b *Bridge) SyncVirtualArkAsset(ctx context.Context, req syncVirtualArkAsse
 		AssetType:     assetType,
 		Status:        assetStatus,
 	}
-	b.upsertArkRecord(rec)
+	b.upsertArkRecordWithRevive(rec, true)
 	flight.rec = &rec
 	return &rec, nil
 }
@@ -570,7 +581,7 @@ func (b *Bridge) GetArkVirtualAssetStatus(ctx context.Context, arkAssetID string
 			Error:      errMsg,
 			UpdatedAt:  time.Now().Unix(),
 		}
-		if strings.TrimSpace(sourceURL) == "" {
+		if strings.TrimSpace(sourceURL) == "" || st.isArkAssetDeletedLocked(userID, arkAssetID) {
 			st.mu.Unlock()
 			return &rec, nil
 		}
@@ -906,84 +917,4 @@ func arkHTTPStatusForError(err error) int {
 	default:
 		return http.StatusBadGateway
 	}
-}
-
-func arkErrorMessage(err error) string {
-	if err == nil {
-		return ""
-	}
-	if errors.Is(err, errArkUnauthenticated) {
-		return "请先登录账号后再使用方舟素材库"
-	}
-	if errors.Is(err, errArkNotFound) {
-		return "方舟素材不存在，请重新提交审核"
-	}
-	msg := strings.TrimSpace(err.Error())
-	lower := strings.ToLower(msg)
-	for _, prefix := range []string{"bad request:", "bad request", "unauthenticated:", "unauthenticated"} {
-		if strings.HasPrefix(lower, prefix) {
-			msg = strings.TrimSpace(msg[len(prefix):])
-			break
-		}
-	}
-	if msg == "" {
-		return "请求参数有误"
-	}
-	return msg
-}
-
-func registerArkVirtualAssetRoutes(api gin.IRouter, b *Bridge) {
-	api.POST("/yundashi/ark/assets/sync", func(c *gin.Context) {
-		var req syncVirtualArkAssetRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "请求参数格式错误"})
-			return
-		}
-		rec, err := b.SyncVirtualArkAsset(c.Request.Context(), req)
-		if err != nil {
-			status := arkHTTPStatusForError(err)
-			c.JSON(status, gin.H{"code": status, "msg": arkErrorMessage(err)})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"code": 0, "data": rec, "msg": "ok"})
-	})
-
-	api.GET("/yundashi/ark/assets/status", func(c *gin.Context) {
-		rec, err := b.GetArkVirtualAssetStatus(c.Request.Context(), c.Query("id"))
-		if err != nil {
-			status := arkHTTPStatusForError(err)
-			c.JSON(status, gin.H{"code": status, "msg": arkErrorMessage(err)})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"code": 0, "data": rec, "msg": "ok"})
-	})
-
-	api.GET("/yundashi/ark/assets/list", func(c *gin.Context) {
-		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-		pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "50"))
-		refresh := strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true") || c.Query("refresh") == "1"
-		verifyActive := strings.EqualFold(strings.TrimSpace(c.Query("verifyActive")), "true") || c.Query("verifyActive") == "1"
-		if refresh {
-			_ = b.RefreshProcessingArkVirtualAssets(c.Request.Context())
-		}
-		if verifyActive {
-			_ = b.VerifyActiveArkVirtualAssets(c.Request.Context())
-		}
-		items, err := b.ListArkVirtualAssets(c.Request.Context(), page, pageSize)
-		if err != nil {
-			status := arkHTTPStatusForError(err)
-			c.JSON(status, gin.H{"code": status, "msg": arkErrorMessage(err)})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"items": items}, "msg": "ok"})
-	})
-
-	api.DELETE("/yundashi/ark/assets/:id", func(c *gin.Context) {
-		if !b.isAuthenticated() {
-			c.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "msg": "请先登录账号后再使用方舟素材库"})
-			return
-		}
-		deleted := b.deleteArkRecordByAssetID(b.currentUserID(), c.Param("id"))
-		c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"deleted": deleted}, "msg": "ok"})
-	})
 }

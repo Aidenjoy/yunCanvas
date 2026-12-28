@@ -59,7 +59,9 @@ export const CATEGORY_COPY: Record<GenerationErrorCategory, CategoryCopy> = {
         ? { reason: "登录状态已过期", action: "当前账号连接已失效，请重新登录后重试" }
         : { reason: "模型服务鉴权失败", action: "请检查 API Key 后重试" },
     permission: { reason: "当前渠道没有使用该模型的权限", action: "请更换模型或检查渠道权限" },
-    quota_user: { reason: "当前账号可用额度不足", action: "请检查账号余额，补充额度或调整令牌、套餐额度后重试" },
+    quota_user: typeof window !== "undefined" && Boolean((window as { __YUNCANVAS_BRAND__?: unknown }).__YUNCANVAS_BRAND__)
+        ? { reason: "当前账号可用积分不足", action: "请前往积分超市充值或开通会员后重试" }
+        : { reason: "当前账号可用额度不足", action: "请检查账号余额，补充额度或调整令牌、套餐额度后重试" },
     quota_upstream: { reason: "模型供应商拒绝了计费或额度相关请求", action: "请到供应商核对账单与额度后，再决定是否重试" },
     quota_unknown: { reason: "模型服务拒绝了计费或额度相关请求", action: "请到当前渠道或模型供应商核对账单与额度后，再决定是否重试" },
     quota_limit: { reason: "模型调用已达到设置的用量上限", action: "请检查当前渠道的用量或预算限制，调整后再试" },
@@ -119,6 +121,12 @@ const PROVIDER_CODE_CATEGORIES: Record<string, GenerationErrorCategory> = {
     video_reference_upload_expired: "invalid_params",
     video_reference_upload_unavailable: "provider_unavailable",
     insufficient_user_quota: "quota_user",
+    insufficient_points: "quota_user",
+    rule_pending: "provider_unavailable",
+    price_unavailable: "provider_unavailable",
+    model_forbidden: "permission",
+    request_conflict: "invalid_params",
+    credential_removed: "auth",
     model_temporarily_unavailable: "provider_unavailable",
     no_available_channel: "provider_unavailable",
     channel_excluded: "permission",
@@ -486,7 +494,8 @@ export function categoryFromProviderMessage(raw: string): GenerationErrorCategor
     const moderationCopy = moderationErrorCopy("", normalized);
     if (moderationCopy) return moderationCopy.category;
     if (containsContentSafety(normalized)) return moderationCategoryFromMessage(normalized);
-    if (normalized.startsWith("当前账号额度不足")) return "quota_user";
+    if (normalized.startsWith("当前账号额度不足") || normalized.includes("可用积分不足") || normalized.includes("当前账号可用积分不足") || normalized.includes("insufficient_points")) return "quota_user";
+    if (normalized.includes("price_unavailable") || normalized.includes("rule_pending") || normalized.includes("暂未配置积分定价") || normalized.includes("积分规则尚未生效")) return "provider_unavailable";
     if (normalized.includes("insufficient_quota") || ((normalized.includes("quota") || normalized.includes("balance") || normalized.includes("额度") || normalized.includes("余额") || normalized.includes("欠费")) && !normalized.includes("rate")))
         return normalized.includes("arrearage") || normalized.includes("billing_hard_limit") ? "quota_upstream" : "quota_unknown";
     if (normalized.includes("rate limit") || normalized.includes("too many requests") || normalized.includes("throttl") || normalized.includes("频繁")) return "throttled";
@@ -539,7 +548,7 @@ export function moderationCategoryFromMessage(normalized: string): GenerationErr
 export function categoryFromHttpStatus(status: number): GenerationErrorCategory {
     if (status === 401) return "auth";
     if (status === 403) return "permission";
-    if (status === 402) return "quota_unknown";
+    if (status === 402) return "quota_user";
     if (status === 404 || status === 405 || status === 501) return "model_missing";
     if (status === 408 || status === 504 || status === 524) return "timeout";
     if (status === 409) return "invalid_params";

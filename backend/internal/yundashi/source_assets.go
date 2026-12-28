@@ -234,7 +234,7 @@ func (b *Bridge) UploadSourceAsset(ctx context.Context, filename, mediaType, nam
 		return nil, errors.New("empty file")
 	}
 	if len(data) > maxSourceAssetUpload {
-		return nil, errors.New("file exceeds 100MB limit")
+		return nil, errors.New("文件大小超过 100MB 限制，请压缩后重试")
 	}
 
 	var buf bytes.Buffer
@@ -310,7 +310,7 @@ func (b *Bridge) DownloadSourceAsset(ctx context.Context, sourceURL, preferredNa
 		return nil, "", "", err
 	}
 	if len(data) > maxSourceAssetDownload {
-		return nil, "", "", errors.New("source asset exceeds 100MB limit")
+		return nil, "", "", errors.New("云端源素材大小超过 100MB 限制，无法导入")
 	}
 
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
@@ -561,7 +561,7 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 			return
 		}
 		if len(data) > maxSourceAssetUpload {
-			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "图片大小超过 100MB 限制"})
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "文件大小超过 100MB 限制，请压缩后重试"})
 			return
 		}
 		mediaType, _, parseErr := mime.ParseMediaType(contentType)
@@ -633,6 +633,10 @@ func RegisterSourceAssetRoutes(api gin.IRouter, b *Bridge) {
 		data, err := io.ReadAll(io.LimitReader(file, maxSourceAssetUpload+1))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": err.Error()})
+			return
+		}
+		if len(data) > maxSourceAssetUpload {
+			c.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "msg": "文件大小超过 100MB 限制，请压缩后重试"})
 			return
 		}
 		item, err := b.UploadSourceAsset(c.Request.Context(), header.Filename, c.PostForm("asset_type"), c.PostForm("name"), data)

@@ -6,6 +6,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { isDesktopShellRuntime } from "@/lib/desktop-shell";
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { YundashiUpdateSection } from "@/components/yundashi/yundashi-update-panel";
+import { YundashiAccountPointsPane } from "@/components/yundashi/yundashi-account-points-pane";
 import { AppModal } from "@/components/ui/product/app-modal";
 import {
     beefTVConnectionLabel,
@@ -81,7 +82,8 @@ function formatBalanceDisplay(connected: boolean, balance?: string, balanceCny?:
 
 export function AccountBalancePane() {
     const { message, modal } = App.useApp();
-    const brandName = useUserStore((state) => state.brand?.productName || "BeefTV");
+    const brand = useUserStore((state) => state.brand);
+    const brandName = brand?.productName || "BeefTV";
     const account = useBeefTVConnection();
     const { connection, busy, balanceRefreshFailed } = account;
     const connected = isBeefTVAuthenticated(connection);
@@ -147,7 +149,7 @@ export function AccountBalancePane() {
     }, [connected, accountId, abortAllReconciles]);
 
     useEffect(() => {
-        if (!connected) return;
+        if (!connected || brand) return;
         const controller = new AbortController();
         const epoch = getBeefTVConnectionEpoch();
         const seq = accountRef.current.getMutationSeq();
@@ -439,6 +441,13 @@ export function AccountBalancePane() {
             {connection?.verificationUri ? <Button onClick={() => { void navigator.clipboard.writeText(connection.verificationUri!).then(() => message.success("授权地址已复制")).catch(() => message.error("复制失败，请重试")); }}>复制授权地址</Button> : null}
             <Button loading={busy} onClick={() => void account.cancel()}>取消本次登录</Button>
         </div> : null}
+        {brand ? (
+            <>
+                <YundashiAccountPointsPane connected={connected} busy={actionBusy} />
+                <YundashiUpdateSection />
+            </>
+        ) : (
+            <>
         <div className="account-balance-overview">
             <div><span className="account-balance-label">可用余额</span><div className="account-balance-value">{formatBalanceDisplay(connected, connection?.balance, displayedBalanceCny)}</div>
                 {!connected ? <p>登录后查看账户余额</p> : balanceRefreshFailed && topUpState !== "ready" ? <p role="status">余额同步失败，当前展示上次记录</p> : connection?.balance === "zero" || displayedBalanceCny === "0.00" ? <p>充值后即可使用</p> : null}
@@ -574,6 +583,8 @@ export function AccountBalancePane() {
             </div>
         </AppModal>
         <YundashiUpdateSection />
+            </>
+        )}
     </>;
 }
 

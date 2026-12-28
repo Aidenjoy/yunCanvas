@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLocation, useParams } from "react-router";
-import { Alert, App, Button, Input, Modal } from "antd";
+import { Alert, Button, Input, Modal } from "antd";
 import { Sparkles } from "lucide-react";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import {
@@ -8,6 +8,7 @@ import {
     generateCanvasAgentDraft,
     type CanvasAgentDraft,
 } from "./canvas-ai-tools-api";
+import { yundashiToast } from "./yundashi-toast";
 
 export function resolveActiveCanvasId(routeCanvasId?: string, pathname?: string, hash?: string): string {
     const trimmedRouteId = (routeCanvasId || "").trim();
@@ -36,7 +37,6 @@ export function resolveActiveCanvasId(routeCanvasId?: string, pathname?: string,
 }
 
 export function YundashiAgentDraftButton() {
-    const { message } = App.useApp();
     const params = useParams<{ id?: string }>();
     const location = useLocation();
     const [open, setOpen] = useState(false);
@@ -60,7 +60,7 @@ export function YundashiAgentDraftButton() {
         } catch (err) {
             const msg = err instanceof Error ? err.message : "生成画布草案失败";
             setGenerateError(msg);
-            message.error(msg);
+            yundashiToast.error(msg);
         } finally {
             setGenerating(false);
         }
@@ -72,19 +72,19 @@ export function YundashiAgentDraftButton() {
         if (!canvasId) {
             const msg = "未识别到当前画布，请先打开一个画布后再应用";
             setApplyError(msg);
-            message.error(msg);
+            yundashiToast.error(msg);
             return;
         }
         setApplying(true);
         setApplyError(null);
         try {
             await applyAgentDraftToCanvas(canvasId, draft);
-            message.success("已应用画布草案到当前画布");
+            yundashiToast.success("已应用画布草案到当前画布");
             setOpen(false);
         } catch (err) {
             const msg = err instanceof Error ? err.message : "应用画布草案失败";
             setApplyError(msg);
-            message.error(msg);
+            yundashiToast.error(msg);
         } finally {
             setApplying(false);
         }

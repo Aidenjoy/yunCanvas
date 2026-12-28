@@ -10,6 +10,7 @@ import (
 	"infinite-canvas/backend/internal/generation"
 	"infinite-canvas/backend/internal/model"
 	"infinite-canvas/backend/internal/outbound"
+	"infinite-canvas/backend/internal/repository"
 	localtask "infinite-canvas/backend/internal/task"
 	"log"
 	"net/http"
@@ -341,6 +342,9 @@ const (
 )
 
 func ClassifyFailedVideoQueryOutcome(task model.Task, providerStatus string, err error, now time.Time) string {
+	if strings.TrimSpace(task.ProviderRequestID) == "" && task.BeefUsageState == nil && task.BeefBillingState == nil && beeftv.IsMediaTaskNotFound(err) && repository.IsDefiniteRejectionErrorCode(task.ErrorCode) {
+		return localtask.RecoveryNoResult
+	}
 	if mediaErr := (*beeftv.MediaTaskError)(nil); (errors.As(err, &mediaErr) && mediaErr.Code == "media_submission_rejected") || isUnreportedManagedInvalidQuery(task, providerStatus, err) {
 		return localtask.RecoveryNoResult
 	}

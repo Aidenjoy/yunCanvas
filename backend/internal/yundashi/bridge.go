@@ -15,8 +15,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var activeBridge atomic.Pointer[Bridge]
+
+// ActiveSessionExpired reports whether a managed yundashi bridge is running
+// in the current process and its session has been invalidated/expired.
+func ActiveSessionExpired() bool {
+	if !Active() {
+		return false
+	}
+	b := activeBridge.Load()
+	return b != nil && !b.isAuthenticated()
+}
 
 const (
 	sessionFileName    = "yundashi-session.json"
@@ -158,6 +171,7 @@ func StartBridge(dataDir string) (*Bridge, error) {
 		IdleTimeout:       60 * time.Second,
 	}
 	SetLoopbackOrigin(origin)
+	activeBridge.Store(b)
 	if strings.TrimSpace(os.Getenv("BEEFTV_SKILLHUB_URL")) == "" {
 		_ = os.Setenv("BEEFTV_SKILLHUB_URL", origin+"/api/beeftv/skillhub/v1")
 	}
@@ -227,6 +241,7 @@ func (b *Bridge) sessionHTTPClient() *http.Client {
 }
 
 func (b *Bridge) Close() error {
+	activeBridge.CompareAndSwap(b, nil)
 	SetLoopbackOrigin("")
 	if b.server == nil {
 		return nil
@@ -358,14 +373,11 @@ func (b *Bridge) saveSession(sess *persistedSession) error {
 	if strings.TrimSpace(b.dataDir) == "" {
 		return nil
 	}
-	if err := os.MkdirAll(b.dataDir, 0o700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(sess, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(b.sessionFilePath(), raw, 0o600)
+	return atomicWriteFile(b.sessionFilePath(), raw, 0o600)
 }
 
 // resetCookieJarLocked 用全新的 CookieJar 整体替换会话相关 client，而不是并发修改

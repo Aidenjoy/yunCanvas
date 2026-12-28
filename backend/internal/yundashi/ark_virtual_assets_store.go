@@ -11,16 +11,59 @@ import (
 	"time"
 )
 
-const maxArkSHACacheEntries = 512
+const (
+	maxArkSHACacheEntries = 512
+	maxArkDeletedIDs      = 500
+)
 
 type arkVirtualAssetStore struct {
 	mu             sync.Mutex
 	loaded         bool
 	records        map[string]arkVirtualAssetRecord
+	deletedIDs     map[string]int64
 	inFlight       map[string]*arkSyncInFlight
 	sourceAssetSHA map[string]string
 	uploadURLSHA   map[string]string
 	lastRefreshAt  map[string]time.Time
+}
+
+type arkVirtualAssetsFilePayload struct {
+	Records    []arkVirtualAssetRecord `json:"records"`
+	DeletedIDs map[string]int64        `json:"deletedIds,omitempty"`
+}
+
+func (st *arkVirtualAssetStore) isArkAssetDeletedLocked(userID int, arkAssetID string) bool {
+	if userID == 0 || strings.TrimSpace(arkAssetID) == "" || len(st.deletedIDs) == 0 {
+		return false
+	}
+	_, ok := st.deletedIDs[arkUserScopedKey(userID, strings.TrimSpace(arkAssetID))]
+	return ok
+}
+
+func (st *arkVirtualAssetStore) clearArkAssetDeletedLocked(userID int, arkAssetID string) {
+	if userID == 0 || strings.TrimSpace(arkAssetID) == "" || len(st.deletedIDs) == 0 {
+		return
+	}
+	delete(st.deletedIDs, arkUserScopedKey(userID, strings.TrimSpace(arkAssetID)))
+}
+
+func (st *arkVirtualAssetStore) pruneDeletedIDsLocked() {
+	for len(st.deletedIDs) > maxArkDeletedIDs {
+		oldestKey := ""
+		var oldestTS int64
+		first := true
+		for k, ts := range st.deletedIDs {
+			if first || ts < oldestTS || (ts == oldestTS && k < oldestKey) {
+				oldestKey = k
+				oldestTS = ts
+				first = false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(st.deletedIDs, oldestKey)
+	}
 }
 
 var (
@@ -35,6 +78,7 @@ func (b *Bridge) arkStore() *arkVirtualAssetStore {
 	if !ok {
 		st = &arkVirtualAssetStore{
 			records:        make(map[string]arkVirtualAssetRecord),
+			deletedIDs:     make(map[string]int64),
 			inFlight:       make(map[string]*arkSyncInFlight),
 			sourceAssetSHA: make(map[string]string),
 			uploadURLSHA:   make(map[string]string),
@@ -133,6 +177,25 @@ func (b *Bridge) ensureArkStoreLoadedLocked(st *arkVirtualAssetStore) {
 	if err != nil {
 		return
 	}
+	var payload arkVirtualAssetsFilePayload
+	if err := json.Unmarshal(raw, &payload); err == nil && (payload.Records != nil || len(payload.DeletedIDs) > 0) {
+		for _, rec := range payload.Records {
+			if rec.Key == "" {
+				continue
+			}
+			st.records[arkRecordMapKey(rec.UserID, rec.Model, rec.Key)] = rec
+		}
+		if st.deletedIDs == nil {
+			st.deletedIDs = make(map[string]int64)
+		}
+		for k, ts := range payload.DeletedIDs {
+			if strings.TrimSpace(k) != "" {
+				st.deletedIDs[k] = ts
+			}
+		}
+		st.pruneDeletedIDsLocked()
+		return
+	}
 	var list []arkVirtualAssetRecord
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return
@@ -157,22 +220,39 @@ func (b *Bridge) persistArkStoreLocked(st *arkVirtualAssetStore) error {
 	for _, rec := range st.records {
 		list = append(list, rec)
 	}
-	raw, err := json.MarshalIndent(list, "", "  ")
+	var (
+		raw []byte
+		err error
+	)
+	if len(st.deletedIDs) > 0 {
+		raw, err = json.MarshalIndent(arkVirtualAssetsFilePayload{
+			Records:    list,
+			DeletedIDs: st.deletedIDs,
+		}, "", "  ")
+	} else {
+		raw, err = json.MarshalIndent(list, "", "  ")
+	}
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return atomicWriteFile(p, raw, 0o600)
 }
 
 func (b *Bridge) upsertArkRecord(rec arkVirtualAssetRecord) {
+	b.upsertArkRecordWithRevive(rec, false)
+}
+
+func (b *Bridge) upsertArkRecordWithRevive(rec arkVirtualAssetRecord, allowRevive bool) {
 	st := b.arkStore()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	b.ensureArkStoreLoadedLocked(st)
+	if rec.ArkAssetID != "" && st.isArkAssetDeletedLocked(rec.UserID, rec.ArkAssetID) {
+		if !allowRevive {
+			return
+		}
+		st.clearArkAssetDeletedLocked(rec.UserID, rec.ArkAssetID)
+	}
 	rec.UpdatedAt = time.Now().Unix()
 	st.records[arkRecordMapKey(rec.UserID, rec.Model, rec.Key)] = rec
 	if err := b.persistArkStoreLocked(st); err != nil {
@@ -196,7 +276,14 @@ func (b *Bridge) deleteArkRecordByAssetID(userID int, arkAssetID string) bool {
 			deleted = true
 		}
 	}
-	if deleted {
+	if st.deletedIDs == nil {
+		st.deletedIDs = make(map[string]int64)
+	}
+	tombstoneKey := arkUserScopedKey(userID, targetID)
+	_, alreadyTombstoned := st.deletedIDs[tombstoneKey]
+	st.deletedIDs[tombstoneKey] = time.Now().Unix()
+	st.pruneDeletedIDsLocked()
+	if deleted || !alreadyTombstoned {
 		if err := b.persistArkStoreLocked(st); err != nil {
 			log.Printf("[yundashi] persist ark virtual assets failed: %v", err)
 		}
@@ -215,6 +302,9 @@ func (b *Bridge) reconcileSourceAssetArkChannel(userID int, sourceAssetID, sourc
 	b.ensureArkStoreLoadedLocked(st)
 
 	if arkAssetID != "" && (arkStatus == "Active" || arkStatus == "Processing") {
+		if st.isArkAssetDeletedLocked(userID, arkAssetID) {
+			return
+		}
 		normURL := normalizeArkSourceURL(sourceURL)
 		existingKey := ""
 		var existing arkVirtualAssetRecord

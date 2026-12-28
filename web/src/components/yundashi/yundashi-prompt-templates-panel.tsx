@@ -1,12 +1,12 @@
-import { App, Button, Empty, Input, Segmented, Spin, Tag } from "antd";
+import { Button, Empty, Input, Segmented, Spin, Tag } from "antd";
 import { Copy, Search } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { listYundashiPrompts, type YundashiPromptTemplateItem } from "./prompt-templates-api";
+import { yundashiToast } from "./yundashi-toast";
 
 export function YundashiPromptTemplatesPanel({ onSelectContent }: { onSelectContent?: (content: string) => void }) {
-    const { message } = App.useApp();
     const { connect } = useBeefTVConnection();
     const [scope, setScope] = useState<string>("all");
     const [tag, setTag] = useState("");
@@ -22,11 +22,11 @@ export function YundashiPromptTemplatesPanel({ onSelectContent }: { onSelectCont
             setAuthenticated(res.authenticated);
             setItems(res.items);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "加载云端 Prompt 模板失败");
+            yundashiToast.error(err instanceof Error ? err.message : "加载云端 Prompt 模板失败");
         } finally {
             setLoading(false);
         }
-    }, [scope, tag, keyword, message]);
+    }, [scope, tag, keyword]);
 
     useEffect(() => {
         void load();
@@ -35,14 +35,14 @@ export function YundashiPromptTemplatesPanel({ onSelectContent }: { onSelectCont
     const handleCopyOrUse = async (item: YundashiPromptTemplateItem) => {
         if (onSelectContent) {
             onSelectContent(item.content);
-            message.success(`已填充模板「${item.title}」`);
+            yundashiToast.success(`已填充模板「${item.title}」`);
             return;
         }
         try {
             await navigator.clipboard.writeText(item.content);
-            message.success(`已复制模板「${item.title}」`);
+            yundashiToast.success(`已复制模板「${item.title}」`);
         } catch {
-            message.error("复制失败");
+            yundashiToast.error("复制失败");
         }
     };
 

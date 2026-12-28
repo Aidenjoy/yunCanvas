@@ -4,8 +4,9 @@ import { createElement } from "react";
 import type { CanvasNodeData } from "@/types/canvas";
 import { syncYundashiArkAsset } from "./ark-assets-api";
 import { importLocalImageToYundashiCloud } from "./source-assets-api";
+import { yundashiToast } from "./yundashi-toast";
 
-type AppFeedback = Pick<ReturnType<typeof App.useApp>, "message" | "notification">;
+type AppFeedback = Pick<ReturnType<typeof App.useApp>, "notification"> & Partial<Pick<ReturnType<typeof App.useApp>, "message">>;
 
 async function submitImportedSourceToArk(res: { url: string; sourceAssetId: string; sha256?: string }, name?: string) {
     const payload = {
@@ -74,13 +75,12 @@ export async function importCanvasNodeToCloudSource({
     url,
     storageKey,
     name,
-    message,
     notification,
 }: CanvasNodeCloudActionInput): Promise<void> {
     const trimmedUrl = url?.trim() || "";
     const trimmedKey = storageKey?.trim() || "";
     if (!trimmedUrl && !trimmedKey) {
-        message.warning("当前图片缺少可上传的源文件地址");
+        yundashiToast.warning("当前图片缺少可上传的源文件地址");
         return;
     }
     try {
@@ -104,19 +104,19 @@ export async function importCanvasNodeToCloudSource({
                         try {
                             const rec = await submitImportedSourceToArk(res, name);
                             if (rec.status === "Active") {
-                                message.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
+                                yundashiToast.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
                             } else if (rec.status === "Failed") {
-                                message.error(`方舟审核失败：${rec.error || "审核未通过"}`);
+                                yundashiToast.error(`方舟审核失败：${rec.error || "审核未通过"}`);
                             } else {
-                                message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
+                                yundashiToast.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
                             }
                         } catch (err) {
                             if (isUnauthenticatedError(err)) {
-                                message.warning("请先登录账号后再提交方舟审核");
+                                yundashiToast.warning("请先登录账号后再提交方舟审核");
                             } else if (isTimeoutOrBadGatewayError(err)) {
-                                message.warning("提交方舟审核超时或响应异常，请稍后到「方舟素材库」确认状态，避免重复提交");
+                                yundashiToast.warning("提交方舟审核超时或响应异常，请稍后到「方舟素材库」确认状态，避免重复提交");
                             } else {
-                                message.error(err instanceof Error ? err.message : "提交方舟审核失败");
+                                yundashiToast.error(err instanceof Error ? err.message : "提交方舟审核失败");
                             }
                         }
                     },
@@ -126,11 +126,11 @@ export async function importCanvasNodeToCloudSource({
         });
     } catch (err) {
         if (isUnauthenticatedError(err)) {
-            message.warning("请先登录账号后再存入云端素材库");
+            yundashiToast.warning("请先登录账号后再存入云端素材库");
         } else if (isTimeoutOrBadGatewayError(err)) {
-            message.warning("上传到云端素材库超时或响应异常（云端可能已入库），请到云端源素材列表确认后再提交方舟审核，避免重复上传");
+            yundashiToast.warning("上传到云端素材库超时或响应异常（云端可能已入库），请到云端源素材列表确认后再提交方舟审核，避免重复上传");
         } else {
-            message.error(err instanceof Error ? err.message : "存入云端素材库失败");
+            yundashiToast.error(err instanceof Error ? err.message : "存入云端素材库失败");
         }
     }
 }
@@ -139,12 +139,11 @@ export async function submitCanvasNodeToArkReview({
     url,
     storageKey,
     name,
-    message,
 }: CanvasNodeCloudActionInput): Promise<void> {
     const trimmedUrl = url?.trim() || "";
     const trimmedKey = storageKey?.trim() || "";
     if (!trimmedUrl && !trimmedKey) {
-        message.warning("当前图片缺少可上传的源文件地址");
+        yundashiToast.warning("当前图片缺少可上传的源文件地址");
         return;
     }
     try {
@@ -155,19 +154,19 @@ export async function submitCanvasNodeToArkReview({
         });
         const rec = await submitImportedSourceToArk(res, name);
         if (rec.status === "Active") {
-            message.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
+            yundashiToast.success("该素材已通过方舟审核，Seedance 生视频时将自动复用");
         } else if (rec.status === "Failed") {
-            message.error(`方舟审核失败：${rec.error || "审核未通过"}`);
+            yundashiToast.error(`方舟审核失败：${rec.error || "审核未通过"}`);
         } else {
-            message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
+            yundashiToast.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
         }
     } catch (err) {
         if (isUnauthenticatedError(err)) {
-            message.warning("请先登录账号后再提交方舟审核");
+            yundashiToast.warning("请先登录账号后再提交方舟审核");
         } else if (isTimeoutOrBadGatewayError(err)) {
-            message.warning("上传到云端素材库超时或响应异常（云端可能已入库），请到云端源素材列表确认后再提交方舟审核，避免重复上传");
+            yundashiToast.warning("上传到云端素材库超时或响应异常（云端可能已入库），请到云端源素材列表确认后再提交方舟审核，避免重复上传");
         } else {
-            message.error(err instanceof Error ? err.message : "提交方舟审核失败");
+            yundashiToast.error(err instanceof Error ? err.message : "提交方舟审核失败");
         }
     }
 }

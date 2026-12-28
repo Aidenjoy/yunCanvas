@@ -2,14 +2,20 @@
 import { describe, expect, test } from "bun:test";
 
 import { buildSettledUploadNodeMetadata } from "@/lib/canvas/canvas-file-upload";
+import { buildGenerationTaskNodeResult } from "@/lib/canvas/canvas-generation-task-sync";
+import { discoverNodeImageHistoryFromTasks } from "@/lib/canvas/canvas-image-history-tasks";
 import { canGenerateImageInPlace, canGenerateMediaInPlace } from "@/lib/canvas/canvas-generation-layout";
+import { canvasThemes } from "@/lib/canvas-theme";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import {
     activeNodeHistoryIndex,
     archiveMediaOnUploadReplace,
     branchNodeFromHistoryItem,
     deleteNodeHistoryItem,
+    formatHistoryModelName,
+    getHistoryActiveBadgeStyle,
     resolveNodeMediaHistory,
+    restorePreviousMediaHistoryNode,
     switchNodeToHistoryItem,
 } from "./yundashi-node-history-utils";
 
@@ -162,5 +168,162 @@ describe("yundashi unified node history (image + video)", () => {
         expect(canGenerateImageInPlace(existingImage)).toBe(true);
         expect(canGenerateMediaInPlace(existingVideo, CanvasNodeType.Video)).toBe(true);
         expect(canGenerateImageInPlace(explicitNewVersion)).toBe(false);
+    });
+
+    test("strips internal channel prefixes from model display names and provides high-contrast active badge styles", () => {
+        expect(formatHistoryModelName("beeftv::doubao-seedream-5-5", false)).toBe("doubao-seedream-5-5");
+        expect(formatHistoryModelName("yundashi::doubao-seedance-2.5", true)).toBe("doubao-seedance-2.5");
+        expect(formatHistoryModelName("doubao-seedance-2.0", true)).toBe("doubao-seedance-2.0");
+        expect(formatHistoryModelName("", false)).toBe("图片版本");
+        expect(formatHistoryModelName("   ", true)).toBe("视频版本");
+
+        const darkBadge = getHistoryActiveBadgeStyle(canvasThemes.dark);
+        expect(darkBadge.background).toBe("rgba(56, 189, 248, 0.18)");
+        expect(darkBadge.color).toBe("#7dd3fc");
+        expect(darkBadge.background).not.toBe("#f5f5f5");
+        expect(darkBadge.color).not.toBe("#fff");
+
+        const lightBadge = getHistoryActiveBadgeStyle(canvasThemes.light);
+        expect(lightBadge.background).toBe("rgba(14, 165, 233, 0.14)");
+        expect(lightBadge.color).toBe("#0369a1");
+        expect(lightBadge.color).not.toBe("#fff");
+    });
+
+    test("video generation lifecycle: 1st success archives history, 2nd 403 failure preserves v1 without pollution & recovers cleanly, 2nd success accumulates 2 versions", async () => {
+        const mediaIO = {
+            resolveImageUrl: async (_k: any, u: string) => u,
+            uploadImage: async () => ({ url: "", storageKey: "", width: 0, height: 0, bytes: 0, mimeType: "image/png" }),
+            resolveMediaUrl: async (_k: any, u: string) => u,
+            storeGeneratedVideo: async () => ({ url: "", storageKey: "", width: 1280, height: 720, durationMs: 6000, bytes: 7221188, mimeType: "video/mp4" }),
+            storeGeneratedAudio: async () => ({ url: "", storageKey: "", durationMs: 0, bytes: 0, mimeType: "audio/mpeg" }),
+            fetchBlob: async () => new Blob(),
+        };
+
+        // Scenario A: empty video node completes 1st generation -> imageHistory has 1 full video entry
+        const emptyVideoNode: CanvasNodeData = {
+            id: "video-yX6s_GpPbm",
+            type: CanvasNodeType.Video,
+            title: "镜1 开篇痛点 成片",
+            position: { x: 0, y: 0 },
+            width: 720,
+            height: 405,
+            metadata: {
+                status: "loading",
+                model: "beeftv::doubao-seedance-2.0",
+                prompt: "镜1 开篇痛点",
+                previewContent: "/api/resources/res-poster-v1/file",
+            },
+        };
+        const taskV1 = {
+            id: "0a14d62363d83b50c63806b02b704d0c",
+            type: "canvas_video",
+            status: "succeeded",
+            model: "beeftv::doubao-seedance-2.0",
+            prompt: "镜1 开篇痛点",
+            completedAt: "2026-12-25T18:50:10+08:00",
+            inputJson: JSON.stringify({ mode: "video", metadata: { nodeId: "video-yX6s_GpPbm" }, config: { size: "16:9", vquality: "720" } }),
+            resultJson: JSON.stringify({
+                mode: "video",
+                video: {
+                    url: "/api/resources/ca4695d25e930f52a255100464aa1346/file",
+                    storageKey: "resource:ca4695d25e930f52a255100464aa1346",
+                    width: 1280,
+                    height: 720,
+                    durationMs: 6041,
+                    bytes: 7221188,
+                    mimeType: "video/mp4",
+                },
+            }),
+        };
+        const afterV1 = await buildGenerationTaskNodeResult(emptyVideoNode, taskV1 as any, [emptyVideoNode], mediaIO as any);
+        expect(afterV1.metadata?.imageHistory?.length).toBe(1);
+        expect(afterV1.metadata?.imageHistory?.[0].storageKey).toBe("resource:ca4695d25e930f52a255100464aa1346");
+        expect(afterV1.metadata?.imageHistory?.[0].model).toBe("beeftv::doubao-seedance-2.0");
+        expect(afterV1.metadata?.imageHistory?.[0].createdAt).toBe("2026-12-25T18:50:10+08:00");
+        expect(afterV1.metadata?.imageHistory?.[0].duration).toBe(6);
+
+        // Scenario B: 2nd regen switches to seedance-2.5 and fails with 403 -> v1 stays pristine, no failed entry, activeIndex=-1, restore clears error
+        const failedV2: CanvasNodeData = {
+            ...afterV1,
+            metadata: {
+                ...afterV1.metadata,
+                status: "error",
+                model: "beeftv::doubao-seedance-2.5",
+                taskId: "2e7c58743a19c713d1a09778515dab88",
+                taskCompletedAt: "2026-12-28T10:32:04+08:00",
+                errorDetails: "当前渠道没有使用该模型的权限。",
+                generationErrorCode: "permission",
+                taskErrorCode: "permission",
+                taskStatus: "failed",
+            },
+        };
+        const historyDuringError = resolveNodeMediaHistory(failedV2);
+        expect(historyDuringError.length).toBe(1);
+        expect(historyDuringError[0].createdAt).toBe("2026-12-25T18:50:10+08:00");
+        expect(historyDuringError[0].model).toBe("beeftv::doubao-seedance-2.0");
+        expect(historyDuringError[0].taskId).toBe("0a14d62363d83b50c63806b02b704d0c");
+        expect(activeNodeHistoryIndex(failedV2, historyDuringError)).toBe(-1);
+
+        const restored = restorePreviousMediaHistoryNode(failedV2)!;
+        expect(restored).not.toBeNull();
+        expect(restored.metadata?.status).toBe("success");
+        expect(restored.metadata?.errorDetails).toBeUndefined();
+        expect(restored.metadata?.generationErrorCode).toBeUndefined();
+        expect(restored.metadata?.taskErrorCode).toBeUndefined();
+        expect(restored.metadata?.storageKey).toBe("resource:ca4695d25e930f52a255100464aa1346");
+        expect(restored.metadata?.model).toBe("beeftv::doubao-seedance-2.0");
+
+        // Scenario C: 2nd generation succeeds -> imageHistory accumulates 2 distinct versions & task backfill discovers video tasks
+        const taskV2 = {
+            ...taskV1,
+            id: "task-video-v2",
+            model: "beeftv::doubao-seedance-2.5",
+            completedAt: "2026-12-28T11:00:00+08:00",
+            resultJson: JSON.stringify({
+                mode: "video",
+                video: {
+                    url: "/api/resources/res-video-v2/file",
+                    storageKey: "resource:res-video-v2",
+                    width: 1280,
+                    height: 720,
+                    durationMs: 8000,
+                    bytes: 9000000,
+                    mimeType: "video/mp4",
+                },
+            }),
+        };
+        const afterV2 = await buildGenerationTaskNodeResult(restored, taskV2 as any, [restored], mediaIO as any);
+        expect(afterV2.metadata?.imageHistory?.length).toBe(2);
+        expect(afterV2.metadata?.imageHistory?.[0].storageKey).toBe("resource:ca4695d25e930f52a255100464aa1346");
+        expect(afterV2.metadata?.imageHistory?.[1].storageKey).toBe("resource:res-video-v2");
+
+        const discovered = discoverNodeImageHistoryFromTasks(afterV2, [taskV1 as any, taskV2 as any]);
+        expect(discovered.length).toBe(2);
+        expect(discovered[0].mediaType).toBe("video");
+        expect(discovered[1].storageKey).toBe("resource:res-video-v2");
+    });
+
+    test("legacy failed video node without imageHistory does not stamp failure timestamp onto recoverable video", () => {
+        const legacyFailedNode: CanvasNodeData = {
+            id: "video-yX6s_GpPbm",
+            type: CanvasNodeType.Video,
+            title: "镜1 开篇痛点 成片",
+            position: { x: 0, y: 0 },
+            width: 720,
+            height: 405,
+            metadata: {
+                status: "error",
+                content: "/api/resources/ca4695d25e930f52a255100464aa1346/file",
+                storageKey: "resource:ca4695d25e930f52a255100464aa1346",
+                taskId: "2e7c58743a19c713d1a09778515dab88",
+                taskCompletedAt: "2026-12-28T10:32:04+08:00",
+                errorDetails: "当前渠道没有使用该模型的权限。",
+            },
+        };
+        const items = resolveNodeMediaHistory(legacyFailedNode);
+        expect(items.length).toBe(1);
+        expect(items[0].createdAt).toBeUndefined();
+        expect(items[0].taskId).toBeUndefined();
+        expect(activeNodeHistoryIndex(legacyFailedNode, items)).toBe(-1);
     });
 });

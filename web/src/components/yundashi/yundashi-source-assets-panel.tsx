@@ -1,6 +1,7 @@
-import { App, Button, Empty, Input, Segmented, Spin, Tooltip } from "antd";
+import { Button, Empty, Input, Segmented, Spin, Tooltip } from "antd";
 import { CloudDownload, Search, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { yundashiToast } from "./yundashi-toast";
 
 import { useBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { listYundashiArkAssets, normalizeArkSourceUrl, syncYundashiArkAsset, type ArkVirtualAssetStatus } from "./ark-assets-api";
@@ -11,9 +12,22 @@ import {
     uploadYundashiSourceAsset,
     type YundashiSourceAssetItem,
 } from "./source-assets-api";
+import { notifyYundashiSessionExpired, YUNDASHI_SESSION_EXPIRED_EVENT } from "./yundashi-session-events";
+
+function resolveArkAssetType(mediaType?: string): "Image" | "Video" | "Audio" | null {
+    switch ((mediaType || "").trim().toLowerCase()) {
+        case "image":
+            return "Image";
+        case "video":
+            return "Video";
+        case "audio":
+            return "Audio";
+        default:
+            return null;
+    }
+}
 
 export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => void }) {
-    const { message } = App.useApp();
     const { connect } = useBeefTVConnection();
     const [activeTab, setActiveTab] = useState<"source" | "ark">("source");
     const [mediaType, setMediaType] = useState<string>("all");
@@ -26,7 +40,36 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
     const [importingId, setImportingId] = useState<string | null>(null);
     const [submittingIds, setSubmittingIds] = useState<Record<string, boolean>>({});
     const [arkStatusByUrl, setArkStatusByUrl] = useState<Record<string, { status: ArkVirtualAssetStatus; error?: string }>>({});
+    const [errorBanner, setErrorBanner] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const errorTimerRef = useRef<number | null>(null);
+
+    const showVisibleError = useCallback((msg: string) => {
+        setErrorBanner(msg);
+        if (errorTimerRef.current !== null) {
+            window.clearTimeout(errorTimerRef.current);
+        }
+        errorTimerRef.current = window.setTimeout(() => {
+            setErrorBanner(null);
+            errorTimerRef.current = null;
+        }, 6000);
+    }, []);
+
+    useEffect(() => {
+        const onExpired = () => {
+            setAuthenticated(false);
+            setItems([]);
+            setArkStatusByUrl({});
+            setHasMore(false);
+        };
+        window.addEventListener(YUNDASHI_SESSION_EXPIRED_EVENT, onExpired);
+        return () => {
+            window.removeEventListener(YUNDASHI_SESSION_EXPIRED_EVENT, onExpired);
+            if (errorTimerRef.current !== null) {
+                window.clearTimeout(errorTimerRef.current);
+            }
+        };
+    }, []);
 
     const arkStatusSeqRef = useRef(0);
 
@@ -62,17 +105,27 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         setLoading(true);
         try {
             const res = await listYundashiSourceAssets({ startIdx, type: mediaType, keyword });
-            setAuthenticated(res.authenticated);
+            if (!res.authenticated) {
+                setAuthenticated(false);
+                setItems([]);
+                setArkStatusByUrl({});
+                setHasMore(false);
+                notifyYundashiSessionExpired();
+                return;
+            }
+            setAuthenticated(true);
             setHasMore(res.hasMore);
             setNextStartIdx(res.nextStartIdx);
             setItems((prev) => (append ? [...prev, ...res.items] : res.items));
             void loadArkStatuses();
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "加载云端源素材失败");
+            const msg = err instanceof Error ? err.message : "加载云端源素材失败";
+            showVisibleError(msg);
+            yundashiToast.error(msg);
         } finally {
             setLoading(false);
         }
-    }, [mediaType, keyword, message]);
+    }, [mediaType, keyword, showVisibleError]);
 
     useEffect(() => {
         void load(0, false);
@@ -88,10 +141,12 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         setImportingId(item.id);
         try {
             await importYundashiSourceAssetToLocal(item);
-            message.success(`已导入「${item.name}」到本地资产`);
+            yundashiToast.success(`已导入「${item.name}」到本地资产`);
             onImported?.();
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "导入失败");
+            const msg = err instanceof Error ? err.message : "导入失败";
+            showVisibleError(msg);
+            yundashiToast.error(msg);
         } finally {
             setImportingId(null);
         }
@@ -99,13 +154,18 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
 
     const handleSyncToArk = async (item: YundashiSourceAssetItem, forceRetry = false) => {
         if (!item.sourceUrl || submittingIds[item.id]) return;
+        const arkAssetType = resolveArkAssetType(item.mediaType);
+        if (!arkAssetType) {
+            yundashiToast.warning("当前素材类型暂不支持提交方舟审核");
+            return;
+        }
         setSubmittingIds((prev) => ({ ...prev, [item.id]: true }));
         try {
             const rec = await syncYundashiArkAsset({
                 url: item.sourceUrl,
                 sourceAssetId: item.id,
                 name: item.name,
-                assetType: "Image",
+                assetType: arkAssetType,
                 ...(forceRetry ? { forceRetry: true } : {}),
             });
             setArkStatusByUrl((prev) => {
@@ -119,15 +179,19 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                 return next;
             });
             if (rec.status === "Active") {
-                message.success("该素材已通过方舟审核，无需重复提交");
+                yundashiToast.success("该素材已通过方舟审核，无需重复提交");
             } else if (rec.status === "Failed") {
-                message.error(`方舟审核提交失败：${rec.error || "审核未通过"}`);
+                const msg = `方舟审核提交失败：${rec.error || "审核未通过"}`;
+                showVisibleError(msg);
+                yundashiToast.error(msg);
             } else {
-                message.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
+                yundashiToast.success("已提交方舟审核（审核中），可在「方舟素材库」查看进度");
             }
             void loadArkStatuses();
         } catch (err) {
-            message.error(`方舟审核提交失败：${err instanceof Error ? err.message : "未知错误"}`);
+            const msg = `方舟审核提交失败：${err instanceof Error ? err.message : "未知错误"}`;
+            showVisibleError(msg);
+            yundashiToast.error(msg);
         } finally {
             setSubmittingIds((prev) => {
                 const next = { ...prev };
@@ -141,10 +205,12 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
         try {
             const mt = file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "image";
             await uploadYundashiSourceAsset(file, mt);
-            message.success(`已上传「${file.name}」到云端源素材`);
+            yundashiToast.success(`已上传「${file.name}」到云端源素材`);
             void load(0, false);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "上传失败");
+            const msg = err instanceof Error ? err.message : "上传失败";
+            showVisibleError(msg);
+            yundashiToast.error(msg);
         }
     };
 
@@ -185,6 +251,23 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
     return (
         <div className="flex flex-col gap-4 pt-2">
             {tabHeader}
+            {errorBanner ? (
+                <div
+                    role="alert"
+                    data-testid="yundashi-source-error-alert"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/12 px-3 py-2 text-xs font-medium text-red-500 dark:text-red-300"
+                >
+                    <span>{errorBanner}</span>
+                    <button
+                        type="button"
+                        aria-label="关闭错误提示"
+                        className="shrink-0 opacity-75 hover:opacity-100"
+                        onClick={() => setErrorBanner(null)}
+                    >
+                        ×
+                    </button>
+                </div>
+            ) : null}
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <Segmented
                     value={mediaType}
@@ -242,7 +325,17 @@ export function YundashiSourceAssetsPanel({ onImported }: { onImported?: () => v
                             <div className="flex items-center justify-between gap-2 p-2">
                                 <span className="truncate text-xs font-medium" title={item.name}>{item.name}</span>
                                 <div className="flex shrink-0 items-center gap-1">
-                                    {item.mediaType === "image" && item.sourceUrl ? (() => {
+                                    {item.sourceUrl ? (() => {
+                                        const arkAssetType = resolveArkAssetType(item.mediaType);
+                                        if (!arkAssetType) {
+                                            return (
+                                                <Tooltip title="当前素材类型暂不支持提交方舟审核">
+                                                    <Button size="small" type="link" disabled>
+                                                        方舟审核
+                                                    </Button>
+                                                </Tooltip>
+                                            );
+                                        }
                                         const serverArkInfo = item.arkStatus
                                             ? { status: item.arkStatus, error: item.arkError }
                                             : undefined;

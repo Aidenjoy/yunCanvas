@@ -1,9 +1,15 @@
 package yundashi
 
 import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -13,12 +19,14 @@ const (
 	envPointsMockScenario = "YUNDASHI_POINTS_MOCK_SCENARIO"
 )
 
+var shanghaiLoc = time.FixedZone("Asia/Shanghai", 8*3600)
+
 type pointsMockState struct {
-	scenario  string
-	summary   *PointsSummaryData
-	order     []string
-	updatedAt string
-	ledger    []PointsLedgerItem
+	scenario string
+	panel    *PointsPanelData
+	earned   []PointsDetailItem
+	spent    []PointsDetailItem
+	expired  []PointsDetailItem
 }
 
 func isPointsMockEnabled() bool {
@@ -40,325 +48,326 @@ func (pm *pointsManager) ensureMockStateLocked() *pointsMockState {
 		return pm.mockState
 	}
 
-	now := time.Now().UTC()
-	membershipExpire := now.AddDate(0, 1, 0).Format(time.RFC3339)
-	rechargeExpire := now.AddDate(2, 0, 0).Format(time.RFC3339) // 通用充值积分 2 年有效期
-	freeExpire := now.AddDate(0, 0, 14).Format(time.RFC3339)
+	now := time.Now()
+	nowUnix := now.Unix()
+	memberExpireUnix := now.AddDate(0, 1, 0).Unix()
 
-	var memBal, recBal, freeBal int64
-	var memExpiring, recExpiring, freeExpiring int64
-	tierCode, tierName, active := "pro", "专业会员", true
-	maxConc := 6
-	storageQuota := int64(51200)
-	storageUsed := int64(12480)
+	var freeBal, memberBal, rechargeBal int64
+	membership := PointsMembership{
+		Status:      "active",
+		PlanID:      "advanced",
+		Name:        "进阶版",
+		Cycle:       "month",
+		ExpiresAt:   memberExpireUnix,
+		AutoRenew:   true,
+		Concurrency: 8,
+		StorageGB:   20,
+		Models:      []string{},
+	}
 
 	switch scenario {
 	case "low":
-		memBal, recBal, freeBal = 12, 8, 5
-		freeExpiring = 5
+		freeBal, memberBal, rechargeBal = 5, 12, 8
 	case "zero":
-		memBal, recBal, freeBal = 0, 0, 0
-		tierCode, tierName, active = "free", "免费版", false
-		maxConc = 2
-		storageQuota = 5120
-		storageUsed = 1200
+		freeBal, memberBal, rechargeBal = 0, 0, 0
+		membership = PointsMembership{
+			Status:      "none",
+			PlanID:      "",
+			Name:        "",
+			Cycle:       "none",
+			ExpiresAt:   0,
+			AutoRenew:   false,
+			Concurrency: 0,
+			StorageGB:   3,
+			Models:      []string{},
+		}
+	case "expired_member":
+		freeBal, memberBal, rechargeBal = 20, 0, 100
+		membership = PointsMembership{
+			Status:      "expired",
+			PlanID:      "standard",
+			Name:        "标准版",
+			Cycle:       "month",
+			ExpiresAt:   now.AddDate(0, 0, -3).Unix(),
+			AutoRenew:   false,
+			Concurrency: 0,
+			StorageGB:   3,
+			Models:      []string{},
+		}
 	case "vip":
-		memBal, recBal, freeBal = 4800, 3200, 300
-		memExpiring, freeExpiring = 600, 100
-		tierCode, tierName, active = "studio", "旗舰会员", true
-		maxConc = 12
-		storageQuota = 204800
-		storageUsed = 46800
-	default: // normal / stale_error
-		memBal, recBal, freeBal = 1200, 680, 150
-		memExpiring, freeExpiring = 200, 50
+		freeBal, memberBal, rechargeBal = 300, 4800, 3200
+		membership = PointsMembership{
+			Status:      "active",
+			PlanID:      "supreme",
+			Name:        "至尊版",
+			Cycle:       "year",
+			ExpiresAt:   now.AddDate(1, 0, 0).Unix(),
+			AutoRenew:   false,
+			Concurrency: 16,
+			StorageGB:   200,
+			Models:      []string{},
+		}
+	default: // normal / stale_error / expired_pending
+		freeBal, memberBal, rechargeBal = 100, 1200, 680
 	}
 
-	summary := &PointsSummaryData{
-		Stale:     false,
-		MockMode:  true,
-		FetchedAt: now.Format(time.RFC3339),
-		Total:     memBal + recBal + freeBal,
-		Buckets: []PointsBucket{
-			{
-				Type:         pointsBucketMembership,
-				Label:        pointsBucketLabels[pointsBucketMembership],
-				Balance:      memBal,
-				ExpiringSoon: memExpiring,
-				NextExpireAt: membershipExpire,
-			},
-			{
-				Type:         pointsBucketRecharge,
-				Label:        pointsBucketLabels[pointsBucketRecharge],
-				Balance:      recBal,
-				ExpiringSoon: recExpiring,
-				NextExpireAt: rechargeExpire,
-			},
-			{
-				Type:         pointsBucketFree,
-				Label:        pointsBucketLabels[pointsBucketFree],
-				Balance:      freeBal,
-				ExpiringSoon: freeExpiring,
-				NextExpireAt: freeExpire,
-			},
+	totalBal := freeBal + memberBal + rechargeBal
+	panel := &PointsPanelData{
+		Balance: PointsBalance{
+			Total:    strconv.FormatInt(totalBal, 10),
+			Free:     strconv.FormatInt(freeBal, 10),
+			Member:   strconv.FormatInt(memberBal, 10),
+			Recharge: strconv.FormatInt(rechargeBal, 10),
 		},
-		Membership: MembershipEntitlement{
-			TierCode:       tierCode,
-			TierName:       tierName,
-			Active:         active,
-			ExpiresAt:      membershipExpire,
-			MaxConcurrency: maxConc,
-			StorageQuotaMB: storageQuota,
-			StorageUsedMB:  storageUsed,
+		Membership: membership,
+		Support: PointsSupport{
+			QRURL: "",
+			Email: "support@yundashi.com",
 		},
-		Links: PointsLinks{
-			SupportURL: "https://canvas.yundashi.com/support",
-		},
+		Order:      append([]string(nil), defaultPointsOrder...),
+		Zone:       "Asia/Shanghai",
+		ServerTime: nowUnix,
+		MockMode:   true,
 	}
 
+	earned, spent, expired := buildMockDetailSamples(now)
 	pm.mockState = &pointsMockState{
-		scenario:  scenario,
-		summary:   summary,
-		order:     append([]string(nil), defaultPointsDeductionOrder...),
-		updatedAt: now.Add(-24 * time.Hour).Format(time.RFC3339),
-		ledger:    buildMockLedgerSamples(now),
+		scenario: scenario,
+		panel:    panel,
+		earned:   earned,
+		spent:    spent,
+		expired:  expired,
 	}
 	return pm.mockState
 }
 
-func buildMockLedgerSamples(now time.Time) []PointsLedgerItem {
-	items := []PointsLedgerItem{
-		// earned (已获取) - 含 effectiveAt & expireAt
+func buildMockDetailSamples(now time.Time) (earned, spent, expired []PointsDetailItem) {
+	nowSH := now.In(shanghaiLoc)
+	todayStart := time.Date(nowSH.Year(), nowSH.Month(), nowSH.Day(), 0, 0, 0, 0, shanghaiLoc)
+	tomorrowStart := todayStart.AddDate(0, 0, 1)
+
+	earned = []PointsDetailItem{
 		{
-			ID:          "ld_earn_01",
-			CreatedAt:   now.Add(-2 * time.Hour).Format(time.RFC3339),
-			Tab:         pointsLedgerTabEarned,
-			Points:      1200,
-			BucketType:  pointsBucketMembership,
-			BucketLabel: pointsBucketLabels[pointsBucketMembership],
-			SourceType:  "专业会员月度发放",
-			EffectiveAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
-			ExpireAt:    now.AddDate(0, 1, 0).Format(time.RFC3339),
-			OrderNo:     "YD202612210001",
-			Remark:      "专业会员月卡自动发放",
+			ID:          "1001",
+			Time:        now.Add(-2 * time.Hour).Unix(),
+			BatchID:     "901",
+			EffectiveAt: now.Add(-2 * time.Hour).Unix(),
+			ExpiresAt:   now.AddDate(0, 0, 31).Unix(),
+			Points:      "80",
+			Source:      "register",
+			Detail:      "注册礼",
 		},
 		{
-			ID:          "ld_earn_02",
-			CreatedAt:   now.Add(-48 * time.Hour).Format(time.RFC3339),
-			Tab:         pointsLedgerTabEarned,
-			Points:      680,
-			BucketType:  pointsBucketRecharge,
-			BucketLabel: pointsBucketLabels[pointsBucketRecharge],
-			SourceType:  "积分超市充值",
-			EffectiveAt: now.Add(-48 * time.Hour).Format(time.RFC3339),
-			ExpireAt:    now.AddDate(2, 0, -2).Format(time.RFC3339),
-			OrderNo:     "YD202612190088",
-			Remark:      "通用充值积分（2 年有效）",
+			ID:          "1002",
+			Time:        todayStart.Add(8 * time.Hour).Unix(),
+			BatchID:     "902",
+			EffectiveAt: todayStart.Add(8 * time.Hour).Unix(),
+			ExpiresAt:   tomorrowStart.Unix(),
+			Points:      "20",
+			Source:      "login",
+			Detail:      "每日登录",
 		},
 		{
-			ID:          "ld_earn_03",
-			CreatedAt:   now.Add(-96 * time.Hour).Format(time.RFC3339),
-			Tab:         pointsLedgerTabEarned,
-			Points:      150,
-			BucketType:  pointsBucketFree,
-			BucketLabel: pointsBucketLabels[pointsBucketFree],
-			SourceType:  "新版本体验赠送",
-			EffectiveAt: now.Add(-96 * time.Hour).Format(time.RFC3339),
-			ExpireAt:    now.AddDate(0, 0, 14).Format(time.RFC3339),
-			Remark:      "画布 v1.1 活动赠送",
-		},
-		// consumed (已消耗) - 含 projectName
-		{
-			ID:          "ld_use_01",
-			CreatedAt:   now.Add(-35 * time.Minute).Format(time.RFC3339),
-			Tab:         pointsLedgerTabConsumed,
-			Points:      35,
-			BucketType:  pointsBucketMembership,
-			BucketLabel: pointsBucketLabels[pointsBucketMembership],
-			ProjectName: "赛博朋克短片分镜",
-			TaskType:    "video",
-			Model:       "doubao-seedance-2.5",
-			SpecSummary: "1080p · 5s · 16:9",
-			TaskID:      "task_vid_9012",
+			ID:          "1003",
+			Time:        now.Add(-48 * time.Hour).Unix(),
+			BatchID:     "903",
+			EffectiveAt: now.Add(-48 * time.Hour).Unix(),
+			ExpiresAt:   now.AddDate(0, 1, 0).Unix(),
+			Points:      "1200",
+			Source:      "member",
+			Detail:      "进阶版月度发放",
 		},
 		{
-			ID:          "ld_use_02",
-			CreatedAt:   now.Add(-3 * time.Hour).Format(time.RFC3339),
-			Tab:         pointsLedgerTabConsumed,
-			Points:      12,
-			BucketType:  pointsBucketFree,
-			BucketLabel: pointsBucketLabels[pointsBucketFree],
-			ProjectName: "品牌主视觉海报",
-			TaskType:    "image",
-			Model:       "doubao-seedream-4.0",
-			SpecSummary: "2048x2048 · 4 张",
-			TaskID:      "task_img_8821",
-		},
-		{
-			ID:          "ld_use_03",
-			CreatedAt:   now.Add(-26 * time.Hour).Format(time.RFC3339),
-			Tab:         pointsLedgerTabConsumed,
-			Points:      20,
-			BucketType:  pointsBucketRecharge,
-			BucketLabel: pointsBucketLabels[pointsBucketRecharge],
-			ProjectName: "产品发布会宣传片",
-			TaskType:    "director",
-			Model:       "deepseek-v4.1-flash",
-			SpecSummary: "云导演 10 步流水线",
-			TaskID:      "task_dir_7710",
-		},
-		// refunded (已返还) - 含 projectName
-		{
-			ID:          "ld_ref_01",
-			CreatedAt:   now.Add(-4 * time.Hour).Format(time.RFC3339),
-			Tab:         pointsLedgerTabRefunded,
-			Points:      35,
-			BucketType:  pointsBucketMembership,
-			BucketLabel: pointsBucketLabels[pointsBucketMembership],
-			SourceType:  "生成任务失败自动返还",
-			ProjectName: "赛博朋克短片分镜",
-			TaskType:    "video",
-			Model:       "doubao-seedance-2.5",
-			TaskID:      "task_vid_8999",
-		},
-		{
-			ID:          "ld_ref_02",
-			CreatedAt:   now.Add(-30 * time.Hour).Format(time.RFC3339),
-			Tab:         pointsLedgerTabRefunded,
-			Points:      6,
-			BucketType:  pointsBucketFree,
-			BucketLabel: pointsBucketLabels[pointsBucketFree],
-			SourceType:  "审核拦截未出图返还",
-			ProjectName: "品牌主视觉海报",
-			TaskType:    "image",
-			Model:       "doubao-seedream-4.0",
-			TaskID:      "task_img_8704",
+			ID:          "1004",
+			Time:        now.Add(-72 * time.Hour).Unix(),
+			BatchID:     "904",
+			EffectiveAt: now.Add(-72 * time.Hour).Unix(),
+			ExpiresAt:   now.AddDate(2, 0, 0).Unix(),
+			Points:      "680",
+			Source:      "recharge",
+			Detail:      "轻量尝鲜充值包",
 		},
 	}
 
-	// 补充更多分页测试数据
-	for i := 1; i <= 18; i++ {
-		ts := now.Add(-time.Duration(i*5) * time.Hour)
-		items = append(items, PointsLedgerItem{
-			ID:          fmt.Sprintf("ld_use_extra_%02d", i),
-			CreatedAt:   ts.Format(time.RFC3339),
-			Tab:         pointsLedgerTabConsumed,
-			Points:      int64(4 + (i%5)*3),
-			BucketType:  pointsBucketMembership,
-			BucketLabel: pointsBucketLabels[pointsBucketMembership],
-			ProjectName: fmt.Sprintf("创意画布项目 #%d", (i%4)+1),
-			TaskType:    map[int]string{0: "image", 1: "video", 2: "text"}[i%3],
-			Model:       map[int]string{0: "doubao-seedream-4.0", 1: "doubao-seedance-2.0", 2: "deepseek-v4.1-flash"}[i%3],
-			SpecSummary: map[int]string{0: "1024x1024 · 2 张", 1: "720p · 5s", 2: "文案润色"}[i%3],
-			TaskID:      fmt.Sprintf("task_mock_%04d", 1000+i),
-		})
+	spent = []PointsDetailItem{
+		{
+			ID:         "2003",
+			Time:       now.Add(-30 * time.Minute).Unix(),
+			BatchID:    "901",
+			ExpiresAt:  now.AddDate(0, 0, 31).Unix(),
+			Points:     "80",
+			Action:     "refund",
+			TaskType:   "video",
+			TaskID:     "yh_701",
+			Project:    "赛博朋克短片",
+			Model:      "doubao-seedance-2.5",
+			Detail:     "720p · 5秒",
+			RecordID:   "803",
+			OriginalID: "802",
+		},
+		{
+			ID:         "2002",
+			Time:       now.Add(-35 * time.Minute).Unix(),
+			BatchID:    "901",
+			ExpiresAt:  now.AddDate(0, 0, 31).Unix(),
+			Points:     "80",
+			Action:     "debit",
+			TaskType:   "video",
+			TaskID:     "yh_701",
+			Project:    "赛博朋克短片",
+			Model:      "doubao-seedance-2.5",
+			Detail:     "720p · 5秒",
+			RecordID:   "802",
+			OriginalID: "",
+		},
+		{
+			ID:         "2001",
+			Time:       now.Add(-3 * time.Hour).Unix(),
+			BatchID:    "902",
+			ExpiresAt:  tomorrowStart.Unix(),
+			Points:     "12",
+			Action:     "debit",
+			TaskType:   "image",
+			TaskID:     "yh_698",
+			Project:    "品牌主视觉海报",
+			Model:      "doubao-seedream-4.0",
+			Detail:     "2048x2048 · 4 张",
+			RecordID:   "801",
+			OriginalID: "",
+		},
 	}
-	return items
+
+	expired = []PointsDetailItem{
+		{
+			ID:             "3001",
+			BatchID:        "880",
+			Time:           todayStart.Unix(),
+			Source:         "login",
+			Detail:         "每日登录",
+			EffectiveAt:    todayStart.Add(-16 * time.Hour).Unix(),
+			OriginalPoints: "20",
+			Points:         "8",
+		},
+		{
+			ID:             "3002",
+			BatchID:        "871",
+			Time:           todayStart.AddDate(0, 0, -5).Unix(),
+			Source:         "register",
+			Detail:         "注册礼",
+			EffectiveAt:    todayStart.AddDate(0, 0, -36).Unix(),
+			OriginalPoints: "80",
+			Points:         "15",
+		},
+	}
+
+	return earned, spent, expired
 }
 
-func (pm *pointsManager) mockGetSummary(forceRefresh bool) (*PointsSummaryData, int, string) {
+func (pm *pointsManager) mockGetPanel(forceRefresh bool) (*PointsPanelData, *PointsUpstreamError) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
 	scenario := currentPointsMockScenario()
 	if scenario == "stale_error" {
-		if pm.cachedSummary != nil {
-			cp := clonePointsSummary(pm.cachedSummary)
+		if pm.cachedPanel != nil {
+			cp := clonePointsPanel(pm.cachedPanel)
 			cp.Stale = true
 			cp.MockMode = true
-			return cp, http.StatusOK, ""
+			return cp, nil
 		}
-		return nil, http.StatusBadGateway, "模拟上游超时：暂无可用积分缓存"
+		return nil, &PointsUpstreamError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "UNAVAILABLE",
+			Message: "模拟上游超时：暂无可用积分缓存",
+		}
 	}
 
 	st := pm.ensureMockStateLocked()
 	if forceRefresh {
-		st.summary.FetchedAt = time.Now().UTC().Format(time.RFC3339)
+		st.panel.ServerTime = time.Now().Unix()
 	}
-	cp := clonePointsSummary(st.summary)
+	cp := clonePointsPanel(st.panel)
 	cp.MockMode = true
-	pm.cachedSummary = clonePointsSummary(cp)
+	pm.cachedPanel = clonePointsPanel(cp)
 	pm.cachedAt = time.Now()
-	return cp, http.StatusOK, ""
+	return cp, nil
 }
 
-func (pm *pointsManager) mockGetDeductionOrder() *DeductionOrderData {
+func (pm *pointsManager) mockSaveOrder(order []string) *PointsOrderData {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	st := pm.ensureMockStateLocked()
-	return &DeductionOrderData{
-		Order:        append([]string(nil), st.order...),
-		DefaultOrder: append([]string(nil), defaultPointsDeductionOrder...),
-		UpdatedAt:    st.updatedAt,
+	st.panel.Order = append([]string(nil), order...)
+	return &PointsOrderData{
+		Order: append([]string(nil), st.panel.Order...),
 	}
 }
 
-func (pm *pointsManager) mockSaveDeductionOrder(order []string) *DeductionOrderData {
-	pm.mu.Lock()
-	defer pm.mu.Unlock()
+func (pm *pointsManager) mockFilterDetailsLocked(query PointsDetailsQuery) ([]PointsDetailItem, *PointsUpstreamError) {
 	st := pm.ensureMockStateLocked()
-	st.order = append([]string(nil), order...)
-	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
-	return &DeductionOrderData{
-		Order:        append([]string(nil), st.order...),
-		DefaultOrder: append([]string(nil), defaultPointsDeductionOrder...),
-		UpdatedAt:    st.updatedAt,
-	}
-}
+	tab := normalizePointsTab(query.Tab)
 
-func (pm *pointsManager) mockResetDeductionOrder() *DeductionOrderData {
-	return pm.mockSaveDeductionOrder(defaultPointsDeductionOrder)
-}
-
-func (pm *pointsManager) mockGetLedger(query PointsLedgerQuery) *PointsLedgerData {
-	pm.mu.Lock()
-	defer pm.mu.Unlock()
-	st := pm.ensureMockStateLocked()
-
-	tab := normalizeLedgerTab(query.Tab)
-	var startT, endT time.Time
-	if query.StartDate != "" {
-		if t, err := time.Parse("2006-01-02", query.StartDate); err == nil {
-			startT = t
-		}
-	}
-	if query.EndDate != "" {
-		if t, err := time.Parse("2006-01-02", query.EndDate); err == nil {
-			endT = t.Add(24*time.Hour - time.Nanosecond)
+	if tab == pointsTabExpired && currentPointsMockScenario() == "expired_pending" {
+		return nil, &PointsUpstreamError{
+			Status:  http.StatusUnprocessableEntity,
+			Code:    "RULE_PENDING",
+			Message: "过期明细暂未开放",
 		}
 	}
 
-	taskTypeFilter := strings.ToLower(strings.TrimSpace(query.TaskType))
-	modelFilter := strings.ToLower(strings.TrimSpace(query.Model))
+	var src []PointsDetailItem
+	switch tab {
+	case pointsTabSpent:
+		src = st.spent
+	case pointsTabExpired:
+		src = st.expired
+	default:
+		src = st.earned
+	}
 
-	filtered := make([]PointsLedgerItem, 0, len(st.ledger))
-	var sumPoints int64
-	for _, item := range st.ledger {
-		if item.Tab != tab {
+	filtered := make([]PointsDetailItem, 0, len(src))
+	for _, item := range src {
+		if query.From > 0 && item.Time < query.From {
 			continue
 		}
-		if !startT.IsZero() || !endT.IsZero() {
-			if ts, err := time.Parse(time.RFC3339, item.CreatedAt); err == nil {
-				if !startT.IsZero() && ts.Before(startT) {
-					continue
-				}
-				if !endT.IsZero() && ts.After(endT) {
-					continue
-				}
+		if query.Until > 0 && item.Time >= query.Until {
+			continue
+		}
+		if tab == pointsTabSpent {
+			if query.TaskType != "" && item.TaskType != query.TaskType {
+				continue
+			}
+			if query.Model != "" && item.Model != query.Model {
+				continue
 			}
 		}
-		if taskTypeFilter != "" && taskTypeFilter != "all" && strings.ToLower(item.TaskType) != taskTypeFilter {
-			continue
-		}
-		if modelFilter != "" && !strings.Contains(strings.ToLower(item.Model), modelFilter) {
-			continue
+		if tab == pointsTabExpired {
+			if query.Source != "" && item.Source != query.Source {
+				continue
+			}
 		}
 		filtered = append(filtered, item)
-		sumPoints += item.Points
+	}
+	return filtered, nil
+}
+
+func (pm *pointsManager) mockGetDetails(query PointsDetailsQuery) (*PointsDetailsData, *PointsUpstreamError) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+
+	filtered, upErr := pm.mockFilterDetailsLocked(query)
+	if upErr != nil {
+		return nil, upErr
 	}
 
 	page := maxInt(1, query.Page)
-	pageSize := maxInt(1, query.PageSize)
+	pageSize := query.PageSize
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
 	startIdx := (page - 1) * pageSize
 	if startIdx > len(filtered) {
 		startIdx = len(filtered)
@@ -367,17 +376,92 @@ func (pm *pointsManager) mockGetLedger(query PointsLedgerQuery) *PointsLedgerDat
 	if endIdx > len(filtered) {
 		endIdx = len(filtered)
 	}
-
-	return &PointsLedgerData{
-		Tab:      tab,
-		Items:    filtered[startIdx:endIdx],
-		Total:    int64(len(filtered)),
+	return &PointsDetailsData{
 		Page:     page,
 		PageSize: pageSize,
-		Summary: PointsLedgerSummary{
-			TotalPoints: sumPoints,
-		},
+		Total:    int64(len(filtered)),
+		Items:    filtered[startIdx:endIdx],
+	}, nil
+}
+
+func formatShanghaiUnix(sec int64) string {
+	if sec <= 0 {
+		return ""
 	}
+	return time.Unix(sec, 0).In(shanghaiLoc).Format("2006-01-02 15:04:05")
+}
+
+func (pm *pointsManager) mockExportCSV(query PointsDetailsQuery) ([]byte, *PointsUpstreamError) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+
+	items, upErr := pm.mockFilterDetailsLocked(query)
+	if upErr != nil {
+		return nil, upErr
+	}
+
+	var buf bytes.Buffer
+	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM
+	w := csv.NewWriter(&buf)
+	tab := normalizePointsTab(query.Tab)
+
+	switch tab {
+	case pointsTabSpent:
+		_ = w.Write([]string{"消耗时间", "任务类型", "项目名称", "任务详情", "任务 ID", "消耗积分", "模型", "操作", "流水 ID", "原流水 ID", "批次 ID", "原到期时间"})
+		for _, item := range items {
+			_ = w.Write([]string{
+				sanitizeCSVCell(formatShanghaiUnix(item.Time)),
+				sanitizeCSVCell(item.TaskType),
+				sanitizeCSVCell(item.Project),
+				sanitizeCSVCell(item.Detail),
+				sanitizeCSVCell(item.TaskID),
+				sanitizeCSVCell(item.Points),
+				sanitizeCSVCell(item.Model),
+				sanitizeCSVCell(item.Action),
+				sanitizeCSVCell(item.RecordID),
+				sanitizeCSVCell(item.OriginalID),
+				sanitizeCSVCell(item.BatchID),
+				sanitizeCSVCell(formatShanghaiUnix(item.ExpiresAt)),
+			})
+		}
+	case pointsTabExpired:
+		_ = w.Write([]string{"过期时间", "积分来源", "获取详情", "原始获取时间", "原始到账积分", "本次过期积分", "批次编号"})
+		for _, item := range items {
+			_ = w.Write([]string{
+				sanitizeCSVCell(formatShanghaiUnix(item.Time)),
+				sanitizeCSVCell(item.Source),
+				sanitizeCSVCell(item.Detail),
+				sanitizeCSVCell(formatShanghaiUnix(item.EffectiveAt)),
+				sanitizeCSVCell(item.OriginalPoints),
+				sanitizeCSVCell(item.Points),
+				sanitizeCSVCell(item.BatchID),
+			})
+		}
+	default: // earned
+		_ = w.Write([]string{"获取时间", "获取来源", "获取详情", "积分生效时间", "积分到期时间", "积分值"})
+		for _, item := range items {
+			expSec := item.ExpiresAt
+			if item.Source == "login" && expSec > 0 {
+				expSec = expSec - 1
+			}
+			_ = w.Write([]string{
+				sanitizeCSVCell(formatShanghaiUnix(item.Time)),
+				sanitizeCSVCell(item.Source),
+				sanitizeCSVCell(item.Detail),
+				sanitizeCSVCell(formatShanghaiUnix(item.EffectiveAt)),
+				sanitizeCSVCell(formatShanghaiUnix(expSec)),
+				sanitizeCSVCell(item.Points),
+			})
+		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return nil, &PointsUpstreamError{
+			Status:  http.StatusInternalServerError,
+			Message: "生成导出文件失败",
+		}
+	}
+	return buf.Bytes(), nil
 }
 
 func (pm *pointsManager) mockLaunchCashier(scene string) *CashierLaunchData {
@@ -400,47 +484,141 @@ func (pm *pointsManager) mockLaunchCashier(scene string) *CashierLaunchData {
 	}
 }
 
-func (pm *pointsManager) mockTopUp(bucketType string, points int64) *PointsSummaryData {
+func addDecimalString(base string, delta int64) string {
+	v, _ := strconv.ParseInt(strings.TrimSpace(base), 10, 64)
+	if v+delta < 0 {
+		return "0"
+	}
+	return strconv.FormatInt(v+delta, 10)
+}
+
+func (pm *pointsManager) mockTopUp(bucketType string, points int64) *PointsPanelData {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	st := pm.ensureMockStateLocked()
 	key := strings.ToLower(strings.TrimSpace(bucketType))
-	if _, ok := pointsBucketLabels[key]; !ok {
+	if !validPointsBuckets[key] {
 		key = pointsBucketRecharge
 	}
-	now := time.Now().UTC()
-	for i := range st.summary.Buckets {
-		if st.summary.Buckets[i].Type == key {
-			st.summary.Buckets[i].Balance += points
-			break
-		}
+	now := time.Now()
+	switch key {
+	case pointsBucketFree:
+		st.panel.Balance.Free = addDecimalString(st.panel.Balance.Free, points)
+	case pointsBucketMember:
+		st.panel.Balance.Member = addDecimalString(st.panel.Balance.Member, points)
+	default:
+		st.panel.Balance.Recharge = addDecimalString(st.panel.Balance.Recharge, points)
 	}
-	st.summary.Total += points
-	st.summary.FetchedAt = now.Format(time.RFC3339)
+	st.panel.Balance.Total = addDecimalString(st.panel.Balance.Total, points)
+	st.panel.ServerTime = now.Unix()
 
-	expireAt := now.AddDate(2, 0, 0).Format(time.RFC3339)
-	if key == pointsBucketMembership {
-		expireAt = now.AddDate(0, 1, 0).Format(time.RFC3339)
+	source := "recharge"
+	expAt := now.AddDate(2, 0, 0).Unix()
+	if key == pointsBucketMember {
+		source = "member"
+		expAt = now.AddDate(0, 1, 0).Unix()
 	} else if key == pointsBucketFree {
-		expireAt = now.AddDate(0, 0, 30).Format(time.RFC3339)
+		source = "register"
+		expAt = now.AddDate(0, 0, 31).Unix()
 	}
-	st.ledger = append([]PointsLedgerItem{{
-		ID:          fmt.Sprintf("ld_mock_topup_%d", now.UnixNano()),
-		CreatedAt:   now.Format(time.RFC3339),
-		Tab:         pointsLedgerTabEarned,
-		Points:      points,
-		BucketType:  key,
-		BucketLabel: pointsBucketLabels[key],
-		SourceType:  "Mock 模拟充值到账",
-		EffectiveAt: now.Format(time.RFC3339),
-		ExpireAt:    expireAt,
-		OrderNo:     fmt.Sprintf("MOCK%d", now.Unix()),
-		Remark:      "本地联调模拟到账",
-	}}, st.ledger...)
+	st.earned = append([]PointsDetailItem{{
+		ID:          fmt.Sprintf("%d", now.UnixNano()),
+		Time:        now.Unix(),
+		BatchID:     fmt.Sprintf("9%d", now.Unix()%10000),
+		EffectiveAt: now.Unix(),
+		ExpiresAt:   expAt,
+		Points:      strconv.FormatInt(points, 10),
+		Source:      source,
+		Detail:      "Mock 模拟到账",
+	}}, st.earned...)
 
-	cp := clonePointsSummary(st.summary)
+	cp := clonePointsPanel(st.panel)
 	cp.MockMode = true
-	pm.cachedSummary = clonePointsSummary(cp)
+	pm.cachedPanel = clonePointsPanel(cp)
 	pm.cachedAt = time.Now()
 	return cp
+}
+
+func (pm *pointsManager) launchCashier(ctx context.Context, req CashierLaunchRequest) (*CashierLaunchData, *PointsUpstreamError) {
+	scene := strings.ToLower(strings.TrimSpace(req.Scene))
+	switch scene {
+	case "mall", "membership", "topup":
+	default:
+		scene = "mall"
+	}
+	if isPointsMockEnabled() {
+		return pm.mockLaunchCashier(scene), nil
+	}
+
+	var targetURL string
+	switch scene {
+	case "membership":
+		targetURL = pm.bridge.apiURL("/h5/membership")
+	case "topup":
+		targetURL = pm.bridge.apiURL("/h5/points-mall?scene=topup")
+	default:
+		targetURL = pm.bridge.apiURL("/h5/points-mall")
+	}
+
+	validated, err := validateCashierURL(pm.bridge.contract.EffectiveBaseURL(), targetURL)
+	if err != nil {
+		return nil, &PointsUpstreamError{
+			Status:  http.StatusBadRequest,
+			Code:    "INVALID_ARGUMENT",
+			Message: err.Error(),
+		}
+	}
+
+	opened := false
+	openMsg := ""
+	if pm.openURL != nil {
+		if openErr := pm.openURL(validated); openErr != nil {
+			openMsg = "无法自动打开系统浏览器，请手动复制链接前往"
+		} else {
+			opened = true
+		}
+	}
+	return &CashierLaunchData{
+		Scene:       scene,
+		Opened:      opened,
+		CheckoutURL: validated,
+		Message:     openMsg,
+	}, nil
+}
+
+func validateCashierURL(baseOrigin, raw string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("收银台地址无效")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("收银台地址协议不受支持")
+	}
+	base, err := url.Parse(strings.TrimSpace(baseOrigin))
+	if err != nil || base.Host == "" {
+		return "", errors.New("未配置有效的服务地址")
+	}
+	if !strings.EqualFold(parsed.Scheme, base.Scheme) || !strings.EqualFold(parsed.Host, base.Host) {
+		return "", errors.New("收银台地址不属于当前服务域名")
+	}
+	return parsed.String(), nil
+}
+
+func sanitizeCSVCell(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

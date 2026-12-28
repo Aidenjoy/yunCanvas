@@ -6,223 +6,301 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 )
 
-func newPointsTestRouter(t *testing.T, upstreamURL string, openFn func(string) error) (*gin.Engine, *Bridge) {
+func setupPointsTestRouter(t *testing.T, baseURL string) (*gin.Engine, *Bridge) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	b := &Bridge{
 		dataDir: t.TempDir(),
 		contract: RuntimeContract{
-			Version:       1,
-			CanvasBaseURL: upstreamURL,
-			ProductName:   "云大师画布",
+			CanvasBaseURL: baseURL,
 		},
-		httpClient:  &http.Client{},
-		tokenClient: &http.Client{},
-		session: &persistedSession{
-			DesktopToken: "dt_test_token",
-			UserID:       42,
-			Username:     "tester",
-		},
+		httpClient: &http.Client{},
 	}
-	pm := b.ensurePointsManager()
-	if openFn != nil {
-		pm.openURL = openFn
-	}
-	router := gin.New()
-	api := router.Group("/api")
+	r := gin.New()
+	api := r.Group("/api")
 	registerPointsRoutes(api, b)
-	return router, b
+	return r, b
 }
 
-func TestPointsSummaryAntiZeroFallback(t *testing.T) {
-	t.Setenv(envPointsMock, "0")
-	var failUpstream atomic.Bool
-
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/desktop-auth/points/summary" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if failUpstream.Load() {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"success":false,"message":"boom"}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"success": true,
-			"data": map[string]any{
-				"total": 1880,
-				"buckets": []map[string]any{
-					{"type": "membership", "balance": 1000, "nextExpireAt": "2027-01-20T00:00:00Z"},
-					{"type": "recharge", "balance": 780, "nextExpireAt": "2028-12-20T00:00:00Z"},
-					{"type": "free", "balance": 100, "expiringSoon": 30, "nextExpireAt": "2027-01-01T00:00:00Z"},
-				},
-				"membership": map[string]any{
-					"tierCode": "pro",
-					"tierName": "专业会员",
-					"active":   true,
-				},
-			},
-		})
-	}))
-	defer upstream.Close()
-
-	router, _ := newPointsTestRouter(t, upstream.URL, nil)
-
-	// 1. 首次拉取成功并缓存
-	req1 := httptest.NewRequest(http.MethodGet, "/api/yundashi/points/summary?refresh=1", nil)
-	rec1 := httptest.NewRecorder()
-	router.ServeHTTP(rec1, req1)
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d body=%s", rec1.Code, rec1.Body.String())
-	}
-	var res1 struct {
-		Code int               `json:"code"`
-		Data PointsSummaryData `json:"data"`
-	}
-	if err := json.Unmarshal(rec1.Body.Bytes(), &res1); err != nil {
-		t.Fatalf("decode res1: %v", err)
-	}
-	if res1.Data.Total != 1880 || res1.Data.Stale {
-		t.Fatalf("unexpected first summary: %+v", res1.Data)
-	}
-
-	// 2. 上游 500 故障时，必须保留 1880 缓存并标 stale=true，绝不归零
-	failUpstream.Store(true)
-	req2 := httptest.NewRequest(http.MethodGet, "/api/yundashi/points/summary?refresh=1", nil)
-	rec2 := httptest.NewRecorder()
-	router.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("expected cached 200 on upstream failure, got %d", rec2.Code)
-	}
-	var res2 struct {
-		Code int               `json:"code"`
-		Data PointsSummaryData `json:"data"`
-	}
-	if err := json.Unmarshal(rec2.Body.Bytes(), &res2); err != nil {
-		t.Fatalf("decode res2: %v", err)
-	}
-	if res2.Data.Total != 1880 || !res2.Data.Stale {
-		t.Fatalf("expected anti-zero cached total=1880 stale=true, got %+v", res2.Data)
-	}
-}
-
-func TestPointsMockModeDeductionOrderLedgerAndCSVExport(t *testing.T) {
+func TestPointsV12MockPanelOrderDetailsAndExport(t *testing.T) {
 	t.Setenv(envPointsMock, "1")
 	t.Setenv(envPointsMockScenario, "normal")
 
-	router, _ := newPointsTestRouter(t, "https://canvas.yundashi.com", nil)
+	r, _ := setupPointsTestRouter(t, "https://canvas.yundashi.com")
 
-	// 1. 默认明细 Tab 必须为 earned，且返回 effectiveAt / expireAt
-	reqLedger := httptest.NewRequest(http.MethodGet, "/api/yundashi/points/ledger", nil)
-	recLedger := httptest.NewRecorder()
-	router.ServeHTTP(recLedger, reqLedger)
-	if recLedger.Code != http.StatusOK {
-		t.Fatalf("expected 200 for default ledger, got %d", recLedger.Code)
+	// 1. Panel
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/panel", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("panel expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	var ledgerRes struct {
-		Code int              `json:"code"`
-		Data PointsLedgerData `json:"data"`
+	var panelResp struct {
+		Success bool            `json:"success"`
+		Data    PointsPanelData `json:"data"`
 	}
-	if err := json.Unmarshal(recLedger.Body.Bytes(), &ledgerRes); err != nil {
-		t.Fatalf("decode ledger: %v", err)
+	if err := json.Unmarshal(w.Body.Bytes(), &panelResp); err != nil || !panelResp.Success {
+		t.Fatalf("invalid panel response: %v / %s", err, w.Body.String())
 	}
-	if ledgerRes.Data.Tab != pointsLedgerTabEarned {
-		t.Fatalf("expected default tab=earned, got %q", ledgerRes.Data.Tab)
+	if panelResp.Data.Balance.Total != "1980" || panelResp.Data.Balance.Free != "100" || panelResp.Data.Balance.Member != "1200" || panelResp.Data.Balance.Recharge != "680" {
+		t.Fatalf("unexpected string balances: %+v", panelResp.Data.Balance)
 	}
-	if len(ledgerRes.Data.Items) == 0 || ledgerRes.Data.Items[0].EffectiveAt == "" || ledgerRes.Data.Items[0].ExpireAt == "" {
-		t.Fatalf("expected earned items with effectiveAt/expireAt, got %+v", ledgerRes.Data.Items)
+	if panelResp.Data.Zone != "Asia/Shanghai" || panelResp.Data.ServerTime <= 0 {
+		t.Fatalf("unexpected zone/server_time: %+v", panelResp.Data)
 	}
-
-	// 2. consumed Tab 返回 projectName 且支持按模型筛选
-	reqConsumed := httptest.NewRequest(http.MethodGet, "/api/yundashi/points/ledger?tab=consumed&model=seedance", nil)
-	recConsumed := httptest.NewRecorder()
-	router.ServeHTTP(recConsumed, reqConsumed)
-	var consumedRes struct {
-		Data PointsLedgerData `json:"data"`
-	}
-	_ = json.Unmarshal(recConsumed.Body.Bytes(), &consumedRes)
-	if len(consumedRes.Data.Items) == 0 || consumedRes.Data.Items[0].ProjectName == "" {
-		t.Fatalf("expected consumed items with projectName, got %+v", consumedRes.Data.Items)
+	if strings.Join(panelResp.Data.Order, ",") != "free,member,recharge" {
+		t.Fatalf("unexpected default order: %v", panelResp.Data.Order)
 	}
 
-	// 3. 消耗顺序校验（非法重复返回 400）、保存与重置
-	badBody := bytes.NewBufferString(`{"order":["free","free","recharge"]}`)
-	recBad := httptest.NewRecorder()
-	router.ServeHTTP(recBad, httptest.NewRequest(http.MethodPut, "/api/yundashi/points/deduction-order", badBody))
-	if recBad.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for duplicate order, got %d", recBad.Code)
+	// 2. PUT order (with member bucket, rejecting legacy membership)
+	badOrder := bytes.NewBufferString(`{"order":["free","membership","recharge"]}`)
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/yundashi/points/order", badOrder)
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for legacy membership bucket, got %d", w.Code)
 	}
 
-	goodBody := bytes.NewBufferString(`{"order":["recharge","membership","free"]}`)
-	recGood := httptest.NewRecorder()
-	router.ServeHTTP(recGood, httptest.NewRequest(http.MethodPut, "/api/yundashi/points/deduction-order", goodBody))
-	if recGood.Code != http.StatusOK {
-		t.Fatalf("expected 200 for valid order save, got %d", recGood.Code)
-	}
-	var orderRes struct {
-		Data DeductionOrderData `json:"data"`
-	}
-	_ = json.Unmarshal(recGood.Body.Bytes(), &orderRes)
-	if strings.Join(orderRes.Data.Order, ",") != "recharge,membership,free" {
-		t.Fatalf("unexpected saved order: %v", orderRes.Data.Order)
+	goodOrder := bytes.NewBufferString(`{"order":["recharge","member","free"]}`)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/yundashi/points/order", goodOrder)
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for PUT order, got %d: %s", w.Code, w.Body.String())
 	}
 
-	recReset := httptest.NewRecorder()
-	router.ServeHTTP(recReset, httptest.NewRequest(http.MethodPost, "/api/yundashi/points/deduction-order/reset", nil))
-	_ = json.Unmarshal(recReset.Body.Bytes(), &orderRes)
-	if strings.Join(orderRes.Data.Order, ",") != "free,membership,recharge" {
-		t.Fatalf("unexpected reset order: %v", orderRes.Data.Order)
+	// 3. Spent details (debit & refund with original_id)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/details?tab=spent&task_type=video&page=1&page_size=20", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("spent details expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var detailsResp struct {
+		Success bool              `json:"success"`
+		Data    PointsDetailsData `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &detailsResp); err != nil || !detailsResp.Success {
+		t.Fatalf("invalid details response: %v", err)
+	}
+	if len(detailsResp.Data.Items) < 2 {
+		t.Fatalf("expected debit and refund items, got %d", len(detailsResp.Data.Items))
+	}
+	var sawDebit, sawRefund bool
+	for _, item := range detailsResp.Data.Items {
+		if item.Action == "debit" {
+			sawDebit = true
+		}
+		if item.Action == "refund" && item.OriginalID != "" {
+			sawRefund = true
+		}
+	}
+	if !sawDebit || !sawRefund {
+		t.Fatalf("expected both debit and refund with original_id, got %+v", detailsResp.Data.Items)
 	}
 
-	// 4. CSV 导出含 UTF-8 BOM 与正确表头
-	recCSV := httptest.NewRecorder()
-	router.ServeHTTP(recCSV, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/ledger/export?tab=earned", nil))
-	if recCSV.Code != http.StatusOK {
-		t.Fatalf("expected 200 for csv export, got %d", recCSV.Code)
+	// 4. Mock CSV export with UTF-8 BOM
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/export?tab=earned", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("export expected 200, got %d", w.Code)
 	}
-	rawCSV := recCSV.Body.Bytes()
-	if len(rawCSV) < 3 || rawCSV[0] != 0xEF || rawCSV[1] != 0xBB || rawCSV[2] != 0xBF {
-		t.Fatalf("expected UTF-8 BOM in CSV output")
+	if !strings.Contains(w.Header().Get("Content-Type"), "text/csv") {
+		t.Fatalf("expected text/csv content-type, got %q", w.Header().Get("Content-Type"))
 	}
-	csvText := string(rawCSV[3:])
-	if !strings.Contains(csvText, "生效时间,到期时间") {
-		t.Fatalf("expected earned CSV header with 生效时间/到期时间, got: %s", csvText)
+	if !bytes.HasPrefix(w.Body.Bytes(), []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("expected UTF-8 BOM in mock CSV")
+	}
+	if !strings.Contains(w.Body.String(), "获取时间,获取来源,获取详情,积分生效时间,积分到期时间,积分值") {
+		t.Fatalf("unexpected earned CSV header: %s", w.Body.String())
 	}
 }
 
-func TestPointsCashierLaunchSameOriginValidation(t *testing.T) {
+func TestPointsV12UpstreamProxyHeadersFiltering422AndCSVStream(t *testing.T) {
 	t.Setenv(envPointsMock, "0")
-	var openedURL string
+
+	var gotWriteOpHeader, gotOrigin, gotReferer string
+	var gotDetailsQuery, gotExportQuery string
+
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
+		switch r.URL.Path {
+		case "/api/canvas/points":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"message":"","data":{"balance":{"total":"9007199254740993","free":"100","member":"0","recharge":"9007199254740893"},"membership":{"status":"none","plan_id":"","name":"","cycle":"none","expires_at":0,"auto_renew":false,"concurrency":0,"storage_gb":3,"models":[]},"support":{"qr_url":"","email":""},"order":["free","member","recharge"],"zone":"Asia/Shanghai","server_time":1797901200}}`))
+		case "/api/canvas/points/order":
+			gotWriteOpHeader = r.Header.Get("X-Operation")
+			gotOrigin = r.Header.Get("Origin")
+			gotReferer = r.Header.Get("Referer")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"message":"","data":{"order":["member","free","recharge"]}}`))
+		case "/api/canvas/points/details":
+			gotDetailsQuery = r.URL.RawQuery
+			if r.URL.Query().Get("tab") == "expired" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"success":false,"message":"过期明细暂未开放","code":"RULE_PENDING"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"message":"","data":{"page":1,"page_size":20,"total":0,"items":[]}}`))
+		case "/api/canvas/points/export":
+			gotExportQuery = r.URL.RawQuery
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="points-spent.csv"`)
+			_, _ = w.Write([]byte("\xEF\xBB\xBF消耗时间,任务类型\n2026-12-22 09:00:00,video\n"))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer upstream.Close()
 
-	router, _ := newPointsTestRouter(t, upstream.URL, func(target string) error {
-		openedURL = target
-		return nil
-	})
-	body := bytes.NewBufferString(`{"scene":"membership","source":"topbar"}`)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/yundashi/points/cashier-launch", body))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.HasPrefix(openedURL, upstream.URL+"/h5/membership") {
-		t.Fatalf("expected openedURL under upstream origin, got %q", openedURL)
+	r, _ := setupPointsTestRouter(t, upstream.URL)
+
+	// 1. Panel preserves large string points without precision loss
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/panel", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"9007199254740993"`) {
+		t.Fatalf("expected large string balance preserved, got %d: %s", w.Code, w.Body.String())
 	}
 
-	if _, err := validateCashierURL("https://canvas.yundashi.com", "https://evil.example.com/h5/points-mall"); err == nil {
-		t.Fatalf("expected cross-origin cashier URL to be rejected")
+	// 2. PUT order attaches X-Operation: 1 and same-origin Origin/Referer
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/yundashi/points/order", bytes.NewBufferString(`{"order":["member","free","recharge"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT order failed: %d %s", w.Code, w.Body.String())
 	}
-	if got := sanitizeCSVCell("=SUM(A1:A2)"); got != "'=SUM(A1:A2)" {
-		t.Fatalf("expected formula cell to be escaped, got %q", got)
+	if gotWriteOpHeader != "1" || gotOrigin != upstream.URL || gotReferer != upstream.URL+"/" {
+		t.Fatalf("missing write headers: X-Operation=%q Origin=%q Referer=%q", gotWriteOpHeader, gotOrigin, gotReferer)
+	}
+
+	// 3. Expired tab 422 RULE_PENDING passthrough & query filtering (strips task_type/model on expired)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/details?tab=expired&source=login&task_type=video&model=foo", nil))
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 passthrough, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"RULE_PENDING"`) {
+		t.Fatalf("expected RULE_PENDING code, got %s", w.Body.String())
+	}
+	if strings.Contains(gotDetailsQuery, "task_type") || strings.Contains(gotDetailsQuery, "model") || !strings.Contains(gotDetailsQuery, "source=login") {
+		t.Fatalf("query sanitization failed for expired tab: %s", gotDetailsQuery)
+	}
+
+	// 4. Export streams upstream text/csv and strips page/page_size
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/export?tab=spent&task_type=video&page=2&page_size=50", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("export expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(gotExportQuery, "page") || !strings.Contains(gotExportQuery, "task_type=video") {
+		t.Fatalf("export query should strip page/page_size and keep task_type: %s", gotExportQuery)
+	}
+	if !strings.Contains(w.Header().Get("Content-Disposition"), "points-spent.csv") {
+		t.Fatalf("expected Content-Disposition passthrough, got %q", w.Header().Get("Content-Disposition"))
+	}
+	if !strings.Contains(w.Body.String(), "2026-12-22 09:00:00,video") {
+		t.Fatalf("expected CSV stream body, got %q", w.Body.String())
+	}
+}
+
+func TestPointsV12BillingRatesQuoteChargesAndMediaBilling(t *testing.T) {
+	t.Setenv(envPointsMock, "0")
+
+	var gotQuoteOpHeader string
+	var gotMediaIdemKey string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/canvas/points/rates":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"message":"","data":{"revision":3,"items":[{"model":"wan3.0-video","spec":"720p","multiplier":"1.5"}]}}`))
+		case "/api/canvas/points/quote":
+			gotQuoteOpHeader = r.Header.Get("X-Operation")
+			var req PointsQuoteRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.Model == "unpriced-model" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"success":false,"message":"模型暂未定价","code":"PRICE_UNAVAILABLE"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"message":"","data":{"revision":3,"model":"wan3.0-video","spec":"720p","usage":{"input":0,"output":5,"cache_read":0,"cache_write":0,"video_with_input":0,"video_without_input":0},"multiplier":"1.5","amount":"3.00000000","points":"94","sufficient":true}}`))
+		case "/api/canvas/points/charges/yh_701":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"message":"","data":{"task_id":"yh_701","status":"settled","charged_points":"94","returned_points":"0","estimate":{"revision":3,"model":"wan3.0-video","spec":"720p","usage":{"input":0,"output":5,"cache_read":0,"cache_write":0,"video_with_input":0,"video_without_input":0},"multiplier":"1.5","amount":"3.00000000","points":"94","sufficient":true}}}`))
+		case "/v1/images/generations":
+			gotMediaIdemKey = r.Header.Get("Idempotency-Key")
+			if gotMediaIdemKey == "ref-402" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = w.Write([]byte(`{"error":{"code":"insufficient_points","type":"invalid_request_error","message":"可用积分不足"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Task-Id", "yh_808")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"yh_808","status":"running","status_url":"/v1/tasks/yh_808"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	r, b := setupPointsTestRouter(t, upstream.URL)
+
+	// 1. GET /yundashi/points/rates
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/rates", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"multiplier":"1.5"`) {
+		t.Fatalf("rates failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. POST /yundashi/points/quote (200 + X-Operation: 1)
+	w = httptest.NewRecorder()
+	qReq := httptest.NewRequest(http.MethodPost, "/api/yundashi/points/quote", bytes.NewBufferString(`{"model":"wan3.0-video","spec":"720p","usage":{"input":0,"output":5,"cache_read":0,"cache_write":0,"video_with_input":0,"video_without_input":0}}`))
+	qReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, qReq)
+	if w.Code != http.StatusOK || gotQuoteOpHeader != "1" || !strings.Contains(w.Body.String(), `"points":"94"`) {
+		t.Fatalf("quote 200 failed: status=%d op=%q body=%s", w.Code, gotQuoteOpHeader, w.Body.String())
+	}
+
+	// 3. POST /yundashi/points/quote (422 PRICE_UNAVAILABLE)
+	w = httptest.NewRecorder()
+	qReq = httptest.NewRequest(http.MethodPost, "/api/yundashi/points/quote", bytes.NewBufferString(`{"model":"unpriced-model","spec":"","usage":{"input":0,"output":1,"cache_read":0,"cache_write":0,"video_with_input":0,"video_without_input":0}}`))
+	qReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, qReq)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"PRICE_UNAVAILABLE"`) {
+		t.Fatalf("quote 422 failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 4. GET /yundashi/points/charges/:id (invalid id -> 400, valid yh_701 -> 200)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/charges/invalid_123", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid charge id, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/yundashi/points/charges/yh_701", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"charged_points":"94"`) {
+		t.Fatalf("charge 200 failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 5. Media submit: 402 insufficient_points passthrough & 202 async X-Task-Id binding
+	w = httptest.NewRecorder()
+	b.handleMediaTaskSubmit(w, httptest.NewRequest(http.MethodPost, "/api/beeftv/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-402","media_type":"image","model":"doubao-seedream-4.0","options":{"prompt":"test"}}`)))
+	if w.Code != http.StatusPaymentRequired || !strings.Contains(w.Body.String(), "insufficient_points") {
+		t.Fatalf("expected 402 insufficient_points passthrough, got status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	b.handleMediaTaskSubmit(w, httptest.NewRequest(http.MethodPost, "/api/beeftv/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-202","media_type":"image","model":"doubao-seedream-4.0","options":{"prompt":"test"}}`)))
+	if w.Code != http.StatusOK || gotMediaIdemKey != "ref-202" || !strings.Contains(w.Body.String(), `"yh_808"`) {
+		t.Fatalf("expected 202 async image handling with yh_808, got status=%d key=%q body=%s", w.Code, gotMediaIdemKey, w.Body.String())
 	}
 }

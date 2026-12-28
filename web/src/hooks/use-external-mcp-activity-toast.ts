@@ -2,6 +2,7 @@ import { App } from "antd";
 import { useEffect, useRef } from "react";
 
 import { listRecentMCPCalls, type MCPCall } from "@/services/api/agent-clients";
+import { useUserStore } from "@/stores/use-user-store";
 
 const PAID_TOOL_IDS = new Set([
     "canvas.generation.submit",
@@ -65,7 +66,7 @@ export function useExternalMcpActivityToast(enabled: boolean) {
                 for (const call of freshPaid.slice(0, 2)) {
                     const who = formatClientName(call.client);
                     const model = call.model ? `（${call.model}）` : "";
-                    const cost = call.amountCny != null ? ` · 约 ¥${call.amountCny.toFixed(2)}` : "";
+                    const cost = !useUserStore.getState().brand && call.amountCny != null ? ` · 约 ¥${call.amountCny.toFixed(2)}` : "";
                     message.info({
                         content: `${who} 已发起画布生成${model}${cost}`,
                         duration: 4,

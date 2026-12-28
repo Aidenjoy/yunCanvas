@@ -1,7 +1,6 @@
 package yundashi
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,10 +12,10 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,45 +51,91 @@ func newCatalogCache(b *Bridge) *catalogCache {
 	}
 }
 
-// fetchBalance 查询上游桌面端账户余额。
-// ok=false 表示这次没有拿到可信余额（无会话、网络错误、非 200、响应无法解析或被拒绝）；
-// 调用方必须省略余额字段或保留上一次缓存值，绝不能把失败当成 0.00 覆盖。
-func (b *Bridge) fetchBalance(ctx context.Context) (string, int64, bool) {
+type balanceSnapshot struct {
+	Points       int64
+	FrozenPoints int64
+	Gift         *int64
+	Member       *int64
+	Permanent    *int64
+	Quota        int64
+}
+
+// fetchBalance 查询上游桌面端账户积分余额。
+// ok=false 表示这次没有拿到可信积分（无会话、网络错误、非 200、响应无法解析或被拒绝）；
+// 调用方必须省略余额字段或保留上一次缓存值，绝不能把失败当成 0 覆盖。
+func (b *Bridge) fetchBalance(ctx context.Context) (balanceSnapshot, bool) {
 	b.mu.RLock()
 	sess := b.session
 	b.mu.RUnlock()
 	if sess == nil || sess.DesktopToken == "" {
-		return "", 0, false
+		return balanceSnapshot{}, false
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, b.apiURL("/api/desktop-auth/balance"), nil)
 	req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
 	resp, err := b.tokenHTTPClient().Do(req)
 	if err != nil {
 		log.Printf("[yundashi] fetchBalance request failed: %v", err)
-		return "", 0, false
+		return balanceSnapshot{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		log.Printf("[yundashi] fetchBalance returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawErr)))
-		return "", 0, false
+		return balanceSnapshot{}, false
 	}
 	var body struct {
 		Success bool `json:"success"`
 		Data    struct {
-			WalletBalance float64 `json:"wallet_balance"`
-			WalletQuota   int64   `json:"wallet_quota"`
+			Points           *int64  `json:"points"`
+			FrozenPoints     *int64  `json:"frozen_points"`
+			Gift             *int64  `json:"gift"`
+			Member           *int64  `json:"member"`
+			Permanent        *int64  `json:"permanent"`
+			WalletBalance    float64 `json:"wallet_balance"`
+			WalletQuota      int64   `json:"wallet_quota"`
+			QuotaDisplayType string  `json:"quota_display_type"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		log.Printf("[yundashi] fetchBalance decode failed: %v", err)
-		return "", 0, false
+		return balanceSnapshot{}, false
 	}
 	if !body.Success {
 		log.Printf("[yundashi] fetchBalance rejected: success=false")
-		return "", 0, false
+		return balanceSnapshot{}, false
 	}
-	return fmt.Sprintf("%.2f", body.Data.WalletBalance), body.Data.WalletQuota, true
+	if body.Data.Points == nil && (strings.EqualFold(strings.TrimSpace(body.Data.QuotaDisplayType), "TOKENS") || (body.Data.WalletQuota == 0 && body.Data.WalletBalance == 0)) {
+		log.Printf("[yundashi] fetchBalance skipped degraded payload: points=null quota_display_type=%q", body.Data.QuotaDisplayType)
+		return balanceSnapshot{}, false
+	}
+	var points int64
+	switch {
+	case body.Data.Points != nil:
+		points = *body.Data.Points
+	case body.Data.WalletQuota > 0:
+		points = body.Data.WalletQuota
+	default:
+		points = int64(math.Round(body.Data.WalletBalance))
+	}
+	if points < 0 {
+		points = 0
+	}
+	var frozen int64
+	if body.Data.FrozenPoints != nil && *body.Data.FrozenPoints > 0 {
+		frozen = *body.Data.FrozenPoints
+	}
+	quota := body.Data.WalletQuota
+	if quota <= 0 {
+		quota = points
+	}
+	return balanceSnapshot{
+		Points:       points,
+		FrozenPoints: frozen,
+		Gift:         body.Data.Gift,
+		Member:       body.Data.Member,
+		Permanent:    body.Data.Permanent,
+		Quota:        quota,
+	}, true
 }
 
 func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +146,7 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 		writeAuthExpired(w)
 		return
 	}
-	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
+	bal, balanceOK := b.fetchBalance(r.Context())
 	_, etag, _ := b.catalog.get(r.Context())
 	if !b.isAuthenticated() {
 		writeAuthExpired(w)
@@ -122,24 +167,30 @@ func (b *Bridge) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 			"display_name": displayName,
 			"email":        "",
 		},
-		"token_id":       sess.UserID,
-		"key_name":       productLabel(),
-		"quota_per_unit": 500000,
-		"catalog_etag":   etag,
+		"token_id":           sess.UserID,
+		"key_name":           productLabel(),
+		"quota_display_type": "POINTS",
+		"catalog_etag":       etag,
 	}
 	if balanceOK {
-		payload["balance_cny"] = balCNY
-		payload["quota"] = quota
+		payload["points"] = bal.Points
+		payload["frozen_points"] = bal.FrozenPoints
+		payload["quota"] = bal.Quota
+		if bal.Gift != nil {
+			payload["gift"] = *bal.Gift
+		}
+		if bal.Member != nil {
+			payload["member"] = *bal.Member
+		}
+		if bal.Permanent != nil {
+			payload["permanent"] = *bal.Permanent
+		}
 	}
 	writeJSON(w, http.StatusOK, payload)
 }
 
 func (b *Bridge) handleRedirectWallet(w http.ResponseWriter, r *http.Request) {
-	target := b.apiURL("/wallet")
-	if amount := strings.TrimSpace(r.URL.Query().Get("amount")); amount != "" {
-		target += "?amount=" + amount
-	}
-	http.Redirect(w, r, target, http.StatusFound)
+	http.Redirect(w, r, b.apiURL("/wallet"), http.StatusFound)
 }
 
 func (b *Bridge) handleRedirectUsage(w http.ResponseWriter, r *http.Request) {
@@ -156,68 +207,24 @@ func (b *Bridge) desktopToken() string {
 }
 
 func (b *Bridge) handleTopupInfo(w http.ResponseWriter, r *http.Request) {
-	enableOnlineTopup := true
-	payMethods := []map[string]any{
-		{"name": "支付宝", "type": "alipay"},
-		{"name": "微信支付", "type": "wxpay"},
-	}
-	minTopup := 20
-
-	if token := b.desktopToken(); token != "" {
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.apiURL("/api/desktop-auth/topup/info"), nil)
-		req.Header.Set("Authorization", "Bearer "+token)
-		if resp, err := b.tokenHTTPClient().Do(req); err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var upstream struct {
-					Success bool `json:"success"`
-					Data    struct {
-						EnableOnlineTopup *bool `json:"enable_online_topup"`
-						PayMethods        []struct {
-							Name string `json:"name"`
-							Type string `json:"type"`
-						} `json:"pay_methods"`
-						MinTopup int `json:"min_topup"`
-					} `json:"data"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&upstream) == nil && upstream.Success {
-					if upstream.Data.EnableOnlineTopup != nil {
-						enableOnlineTopup = *upstream.Data.EnableOnlineTopup
-					}
-					if upstream.Data.MinTopup > 0 {
-						minTopup = upstream.Data.MinTopup
-					}
-					var filtered []map[string]any
-					for _, m := range upstream.Data.PayMethods {
-						t := strings.TrimSpace(m.Type)
-						n := strings.TrimSpace(m.Name)
-						if t != "" && n != "" {
-							filtered = append(filtered, map[string]any{"name": n, "type": t})
-						}
-					}
-					if len(filtered) > 0 {
-						payMethods = filtered
-					}
-				}
-			}
-		}
-	}
-
-	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
+	bal, balanceOK := b.fetchBalance(r.Context())
 	data := map[string]any{
-		"currency":            "CNY",
-		"enable_online_topup": enableOnlineTopup,
-		"pay_methods":         payMethods,
-		"min_topup":           minTopup,
-		"max_topup":           100000,
-		"amount_options":      []int{50, 100, 200, 500},
+		"currency":            "POINTS",
+		"enable_online_topup": false,
+		"pay_methods":         []map[string]any{},
+		"min_topup":           0,
+		"max_topup":           0,
+		"amount_options":      []int{},
 		"topup_bonus":         map[string]any{"enabled": false, "tiers": []any{}},
 		"enable_card_topup":   false,
 		"card":                nil,
+		"shop_endpoint":       "/api/yundashi/points/shop",
+		"orders_endpoint":     "/api/yundashi/points/orders",
 	}
 	if balanceOK {
-		data["balance_cny"] = balCNY
-		data["quota"] = quota
+		data["points"] = bal.Points
+		data["frozen_points"] = bal.FrozenPoints
+		data["quota"] = bal.Quota
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
@@ -260,142 +267,12 @@ func (b *Bridge) pruneTopupOrdersLocked(now time.Time) {
 }
 
 func (b *Bridge) handleTopupCheckout(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		PaymentMethod string  `json:"payment_method"`
-		Amount        float64 `json:"amount"`
-		AmountUSD     string  `json:"amount_usd"`
-		TradeNo       string  `json:"trade_no"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	tradeNo := strings.TrimSpace(req.TradeNo)
-	paymentMethod := strings.TrimSpace(req.PaymentMethod)
-	amount := req.Amount
-	if paymentMethod == "" {
-		paymentMethod = "wxpay"
-	}
-
-	if tradeNo != "" {
-		b.mu.RLock()
-		existing, ok := b.topupOrders[tradeNo]
-		b.mu.RUnlock()
-		if ok {
-			if strings.TrimSpace(req.PaymentMethod) == "" && existing.PaymentMethod != "" {
-				paymentMethod = existing.PaymentMethod
-			}
-			if amount <= 0 && existing.Amount > 0 {
-				amount = existing.Amount
-			}
-		}
-		tradeNo = ""
-	}
-
-	token := b.desktopToken()
-	if token == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": loginRequiredMessage()})
-		return
-	}
-	if amount < 1 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "充值金额无效"})
-		return
-	}
-
-	payReqBody, _ := json.Marshal(map[string]any{
-		"amount":         int64(math.Round(amount)),
-		"payment_method": paymentMethod,
-	})
-	payReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, b.apiURL("/api/desktop-auth/pay"), bytes.NewReader(payReqBody))
-	payReq.Header.Set("Authorization", "Bearer "+token)
-	payReq.Header.Set("Content-Type", "application/json")
-
-	payResp, err := b.tokenHTTPClient().Do(payReq)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "请求支付接口失败: " + err.Error()})
-		return
-	}
-	defer payResp.Body.Close()
-
-	var epayResp struct {
-		Success *bool           `json:"success"`
-		Message string          `json:"message"`
-		URL     string          `json:"url"`
-		Data    json.RawMessage `json:"data"`
-	}
-	if err := json.NewDecoder(payResp.Body).Decode(&epayResp); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "解析支付响应失败"})
-		return
-	}
-	if payResp.StatusCode >= 300 || strings.EqualFold(epayResp.Message, "error") || (epayResp.Success != nil && !*epayResp.Success) || strings.TrimSpace(epayResp.URL) == "" {
-		errMsg := strings.TrimSpace(epayResp.Message)
-		var dataStr string
-		if json.Unmarshal(epayResp.Data, &dataStr) == nil && strings.TrimSpace(dataStr) != "" {
-			errMsg = strings.TrimSpace(dataStr)
-		}
-		if errMsg == "" || strings.EqualFold(errMsg, "error") {
-			errMsg = "创建充值订单失败"
-		}
-		statusCode := http.StatusBadGateway
-		if payResp.StatusCode >= 400 && payResp.StatusCode < 500 {
-			statusCode = payResp.StatusCode
-		}
-		writeJSON(w, statusCode, map[string]any{"success": false, "message": errMsg})
-		return
-	}
-
-	rawParams := make(map[string]any)
-	if err := json.Unmarshal(epayResp.Data, &rawParams); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "支付签名参数格式错误"})
-		return
-	}
-	params := make(map[string]string, len(rawParams))
-	for k, v := range rawParams {
-		params[k] = fmt.Sprint(v)
-	}
-
-	if outTradeNo := strings.TrimSpace(params["out_trade_no"]); outTradeNo != "" {
-		tradeNo = outTradeNo
-	} else if tradeNo == "" {
-		tradeNo = "yc-" + randomHex(8)
-	}
-
-	checkoutURL := b.origin + "/api/payments/enterprise/topup-launch?trade_no=" + url.QueryEscape(tradeNo)
-
-	b.mu.Lock()
-	if b.topupOrders == nil {
-		b.topupOrders = make(map[string]topupOrderRecord)
-	}
-	b.pruneTopupOrdersLocked(time.Now())
-	b.topupOrders[tradeNo] = topupOrderRecord{
-		TradeNo:       tradeNo,
-		PaymentMethod: paymentMethod,
-		Amount:        amount,
-		CheckoutURL:   checkoutURL,
-		GatewayURL:    strings.TrimSpace(epayResp.URL),
-		GatewayParams: params,
-		CreatedAt:     time.Now(),
-	}
-	b.mu.Unlock()
-
-	amountStr := fmt.Sprintf("%.2f", amount)
-	if m := strings.TrimSpace(params["money"]); m != "" {
-		amountStr = m
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"message": "",
-		"data": map[string]any{
-			"trade_no":       tradeNo,
-			"payment_method": paymentMethod,
-			"checkout_url":   checkoutURL,
-			"amount": map[string]any{
-				"currency": "CNY",
-				"value":    amountStr,
-			},
-			"credit": map[string]any{
-				"currency": "CNY",
-				"value":    fmt.Sprintf("%.2f", amount),
-			},
-		},
+	writeJSON(w, http.StatusGone, map[string]any{
+		"success":         false,
+		"code":            "points_mode_enabled",
+		"message":         "已升级为全积分模式，请前往积分超市或会员中心下单",
+		"shop_endpoint":   "/api/yundashi/points/shop",
+		"orders_endpoint": "/api/yundashi/points/orders",
 	})
 }
 
@@ -473,74 +350,11 @@ func writeTopupLaunchExpired(w http.ResponseWriter) {
 }
 
 func (b *Bridge) handleTopupReconcile(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TradeNo string `json:"trade_no"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	tradeNo := strings.TrimSpace(req.TradeNo)
-
-	status := "pending"
-	credited := false
-	settled := false
-	retryAfter := 3
-
-	if tradeNo != "" {
-		if token := b.desktopToken(); token != "" {
-			statusReq, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, b.apiURL("/api/desktop-auth/topup/"+url.PathEscape(tradeNo)), nil)
-			statusReq.Header.Set("Authorization", "Bearer "+token)
-			if resp, err := b.tokenHTTPClient().Do(statusReq); err == nil {
-				defer resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					var body struct {
-						Success bool   `json:"success"`
-						Status  string `json:"status"`
-						Data    struct {
-							Status string `json:"status"`
-						} `json:"data"`
-					}
-					if json.NewDecoder(resp.Body).Decode(&body) == nil {
-						rawStatus := strings.ToLower(strings.TrimSpace(body.Data.Status))
-						if rawStatus == "" {
-							rawStatus = strings.ToLower(strings.TrimSpace(body.Status))
-						}
-						switch rawStatus {
-						case "success", "paid", "completed":
-							status = "success"
-							credited = true
-							settled = true
-							retryAfter = 0
-						case "failed", "cancelled", "expired":
-							status = "failed"
-							credited = false
-							settled = true
-							retryAfter = 0
-						default:
-							status = "pending"
-							credited = false
-							settled = false
-							retryAfter = 3
-						}
-					}
-				}
-			}
-		}
-	}
-
-	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
-	data := map[string]any{
-		"status":      status,
-		"credited":    credited,
-		"settled":     settled,
-		"retry_after": retryAfter,
-	}
-	if balanceOK {
-		data["balance_cny"] = balCNY
-		data["quota"] = quota
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"message": "",
-		"data":    data,
+	writeJSON(w, http.StatusGone, map[string]any{
+		"success":         false,
+		"code":            "points_mode_enabled",
+		"message":         "已升级为全积分模式，请通过积分订单接口查询订单状态",
+		"orders_endpoint": "/api/yundashi/points/orders",
 	})
 }
 
@@ -573,6 +387,7 @@ func (b *Bridge) handlePricingEstimate(w http.ResponseWriter, r *http.Request) {
 		Targets []struct {
 			Model   string `json:"model"`
 			Kind    string `json:"kind"`
+			Spec    string `json:"spec"`
 			Count   int    `json:"count"`
 			Seconds int    `json:"seconds"`
 		} `json:"targets"`
@@ -581,46 +396,62 @@ func (b *Bridge) handlePricingEstimate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	_, _, _ = b.catalog.get(r.Context())
-
-	c := b.catalog
-	c.mu.RLock()
-	pricingMap := c.pricing
-	groupRate := c.groupRate
-	c.mu.RUnlock()
 
 	items := make([]map[string]any, 0, len(req.Targets))
-	totalAmount := 0.0
+	var totalPoints int64
+	hasEstimated := false
 	for _, t := range req.Targets {
 		count := t.Count
 		if count <= 0 {
 			count = 1
 		}
-		entry, ok := pricingMap[t.Model]
-		unit := 0.0
-		basis := "estimated"
-		if ok && entry.ModelPrice > 0 {
-			unit = entry.ModelPrice * groupRate
-			basis = "model_price"
-		} else if ok && entry.ModelRatio > 0 {
-			unit = entry.ModelRatio * 0.002 * groupRate
-			basis = "model_ratio"
+		pointsVal := int64(0)
+		basis := "unavailable"
+		text := "—"
+		if b.points != nil && strings.TrimSpace(t.Model) != "" {
+			usage := PointsUsage{Output: int64(count)}
+			if strings.EqualFold(strings.TrimSpace(t.Kind), "video") {
+				sec := t.Seconds
+				if sec <= 0 {
+					sec = 5
+				}
+				usage = PointsUsage{Output: int64(sec * count), VideoWithoutInput: int64(sec * count)}
+			}
+			est, upErr := b.points.quotePoints(r.Context(), PointsQuoteRequest{
+				Model: strings.TrimSpace(t.Model),
+				Spec:  strings.TrimSpace(t.Spec),
+				Usage: usage,
+			})
+			if upErr == nil && est != nil {
+				if parsed, err := strconv.ParseInt(strings.TrimSpace(est.Points), 10, 64); err == nil && parsed >= 0 {
+					pointsVal = parsed
+					totalPoints += parsed
+					hasEstimated = true
+					basis = "points_quote"
+					text = fmt.Sprintf("%d 积分", parsed)
+				}
+			}
 		}
-		amount := unit * float64(count)
-		totalAmount += amount
 		items = append(items, map[string]any{
 			"model":  t.Model,
 			"kind":   t.Kind,
-			"amount": fmt.Sprintf("%.4f", amount),
+			"points": strconv.FormatInt(pointsVal, 10),
+			"amount": strconv.FormatInt(pointsVal, 10),
 			"basis":  basis,
-			"text":   fmt.Sprintf("¥%.4f", amount),
+			"text":   text,
 		})
 	}
+	summaryText := "—"
+	if hasEstimated {
+		summaryText = fmt.Sprintf("%d 积分", totalPoints)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": items,
+		"currency": "POINTS",
+		"items":    items,
 		"summary": map[string]any{
-			"amount": fmt.Sprintf("%.4f", totalAmount),
-			"text":   fmt.Sprintf("¥%.4f", totalAmount),
+			"points": strconv.FormatInt(totalPoints, 10),
+			"amount": strconv.FormatInt(totalPoints, 10),
+			"text":   summaryText,
 		},
 	})
 }
@@ -670,24 +501,6 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 
 	pricingMap := make(map[string]pricingEntry)
 	groupRate := 1.0
-	pReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.bridge.apiURL("/api/pricing"), nil)
-	if pResp, err := c.bridge.tokenHTTPClient().Do(pReq); err == nil {
-		defer pResp.Body.Close()
-		if pResp.StatusCode == http.StatusOK {
-			var pBody struct {
-				Data       []pricingEntry     `json:"data"`
-				GroupRatio map[string]float64 `json:"group_ratio"`
-			}
-			if json.NewDecoder(pResp.Body).Decode(&pBody) == nil {
-				for _, entry := range pBody.Data {
-					pricingMap[entry.ModelName] = entry
-				}
-				if r, ok := pBody.GroupRatio["default"]; ok && r > 0 {
-					groupRate = r
-				}
-			}
-		}
-	}
 
 	overrides := loadCapabilityOverrides()
 	items := make([]map[string]any, 0, len(modelsBody.Data))

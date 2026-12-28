@@ -41,9 +41,10 @@ type pendingAuth struct {
 	CodeVerifier string
 	Authorized   bool
 	ErrCode      string
-	BalanceCNY   string
+	Points       int64
+	FrozenPoints int64
 	Quota        int64
-	QuotaPerUnit int64
+	BalanceOK    bool
 	CreatedAt    time.Time
 }
 
@@ -234,15 +235,16 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	// Populate CookieJar immediately
 	_ = b.refreshSessionCookie(r.Context())
 
-	balCNY, quota, balanceOK := b.fetchBalance(r.Context())
+	bal, balanceOK := b.fetchBalance(r.Context())
 
 	b.mu.Lock()
 	target.Authorized = true
 	if balanceOK {
-		target.BalanceCNY = balCNY
-		target.Quota = quota
+		target.Points = bal.Points
+		target.FrozenPoints = bal.FrozenPoints
+		target.Quota = bal.Quota
+		target.BalanceOK = true
 	}
-	target.QuotaPerUnit = 500000
 	b.mu.Unlock()
 
 	brandName := strings.TrimSpace(b.contract.ProductName)
@@ -315,10 +317,11 @@ func (b *Bridge) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 			"display_name": displayName,
 			"email":        "",
 		},
-		"quota_per_unit": p.QuotaPerUnit,
+		"quota_display_type": "POINTS",
 	}
-	if p.BalanceCNY != "" {
-		payload["balance_cny"] = p.BalanceCNY
+	if p.BalanceOK {
+		payload["points"] = p.Points
+		payload["frozen_points"] = p.FrozenPoints
 		payload["quota"] = p.Quota
 	}
 	writeJSON(w, http.StatusOK, payload)

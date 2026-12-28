@@ -9,6 +9,9 @@ import {
     branchNodeFromHistoryItem,
     deleteNodeHistoryItem,
     formatHistoryDuration,
+    formatHistoryModelName,
+    getHistoryActiveBadgeStyle,
+    isDarkCanvasTheme,
     resolveNodeMediaHistory,
     switchNodeToHistoryItem,
 } from "./yundashi-node-history-utils";
@@ -59,9 +62,10 @@ export function YundashiNodeHistoryBadge({
 
     if (!isMediaNode || items.length === 0) return null;
 
-    // 单版本 (= 1) 仅悬停/选中或已展开时显示；多版本 (> 1) 常驻显示角标
+    // 单版本 (= 1) 仅悬停/选中、已展开或节点处于失败态时显示；多版本 (> 1) 常驻显示角标
     const isSingle = items.length === 1;
-    if (isSingle && !hovered && !isSelected && !open) return null;
+    const isErrorState = node.metadata?.status === "error";
+    if (isSingle && !isErrorState && !hovered && !isSelected && !open) return null;
 
     const isBusy = node.metadata?.status === "loading";
     const canMutate = !readOnly && !isBusy && Boolean(onUpdateNode);
@@ -95,6 +99,8 @@ export function YundashiNodeHistoryBadge({
     };
 
     const newestFirst = [...items].reverse();
+    const isDark = isDarkCanvasTheme(theme);
+    const activeBadgeStyle = getHistoryActiveBadgeStyle(theme);
 
     return (
         <div
@@ -239,11 +245,12 @@ export function YundashiNodeHistoryBadge({
                                     </button>
                                     <div className="min-w-0 flex-1">
                                         <div className="flex items-center gap-1.5">
-                                            <span className="truncate font-medium">#{origIndex + 1} {item.model || (isVideo ? "视频版本" : "图片版本")}</span>
+                                            <span className="truncate font-medium">#{origIndex + 1} {formatHistoryModelName(item.model, isVideo)}</span>
                                             {isActive ? (
                                                 <span
-                                                    className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-semibold"
-                                                    style={{ background: theme.accent.primary, color: "#fff" }}
+                                                    data-testid="yundashi-history-active-badge"
+                                                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                                                    style={activeBadgeStyle}
                                                 >
                                                     <Check className="size-2.5" />
                                                     当前
@@ -260,8 +267,8 @@ export function YundashiNodeHistoryBadge({
                                                 <button
                                                     type="button"
                                                     onClick={() => handleSwitch(item)}
-                                                    className="rounded border px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-white/10"
-                                                    style={{ borderColor: theme.toolbar.border }}
+                                                    className="rounded border px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-black/8 dark:hover:bg-white/10"
+                                                    style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
                                                 >
                                                     切回
                                                 </button>
@@ -270,8 +277,8 @@ export function YundashiNodeHistoryBadge({
                                                 <button
                                                     type="button"
                                                     onClick={() => handleBranch(item)}
-                                                    className="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-white/10"
-                                                    style={{ borderColor: theme.toolbar.border }}
+                                                    className="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium transition hover:bg-black/8 dark:hover:bg-white/10"
+                                                    style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
                                                     title="将此版本拉出为独立画布节点"
                                                 >
                                                     <GitBranch className="size-2.5" />
@@ -282,7 +289,8 @@ export function YundashiNodeHistoryBadge({
                                                 <button
                                                     type="button"
                                                     onClick={() => handleDelete(item.id)}
-                                                    className="ml-auto grid size-5 place-items-center rounded text-red-400 transition hover:bg-red-500/15"
+                                                    className="ml-auto grid size-5 place-items-center rounded transition hover:bg-red-500/15"
+                                                    style={{ color: isDark ? "#f87171" : "#dc2626" }}
                                                     aria-label="删除此历史版本"
                                                     title="删除此历史版本"
                                                 >

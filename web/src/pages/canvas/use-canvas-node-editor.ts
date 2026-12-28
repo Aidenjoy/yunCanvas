@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import { useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 
+import { restorePreviousMediaHistoryNode } from "@/components/yundashi/yundashi-node-history-utils";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { extractNodeFromCanvasFolder, FOLDER_COLLAPSED_HEIGHT, FOLDER_COLLAPSED_WIDTH, FRAME_COLLAPSED_HEIGHT, FRAME_COLLAPSED_WIDTH, getFrameChildIds, isCanvasFolderNode, isFrameNode, unpackCanvasFolder } from "@/lib/canvas/canvas-frame";
 import { buildCanvasMediaDownloadFileName } from "@/lib/canvas/canvas-media-download";
@@ -379,11 +380,19 @@ export function useCanvasNodeEditor({
         if (readOnly) return false;
         const liveNode = nodesRef.current.find((node) => node.id === nodeId);
         if (!liveNode) return false;
+        if (liveNode.type === CanvasNodeType.Video) {
+            const restored = restorePreviousMediaHistoryNode(liveNode);
+            if (!restored) return false;
+            const nextSnapshot = nodesRef.current.map((node) => (node.id === nodeId ? restored : node));
+            nodesRef.current = nextSnapshot;
+            setNodes((current) => current.map((node) => (node.id === nodeId ? restored : node)));
+            return true;
+        }
         const items = resolveCanvasNodeImageHistory(liveNode);
         const latest = items[items.length - 1];
         if (!latest) return false;
         return switchNodePrimaryHistoryImage(nodeId, latest, { silentSuccess: true });
-    }, [nodesRef, readOnly, switchNodePrimaryHistoryImage]);
+    }, [nodesRef, readOnly, setNodes, switchNodePrimaryHistoryImage]);
 
     const removeNodeHistoryImage = useCallback((
         nodeId: string,

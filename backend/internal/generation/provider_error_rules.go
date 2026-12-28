@@ -87,6 +87,8 @@ func categoryFromProviderMessage(raw string) (FailureCategory, bool) {
 		return CategoryInvalidParams, true
 	case containsContentSafety(normalized):
 		return moderationCategoryFromMessage(normalized), true
+	case strings.Contains(normalized, "insufficient_points") || strings.Contains(normalized, "可用积分不足") || strings.Contains(normalized, "积分不足"):
+		return CategoryQuotaUser, true
 	case strings.Contains(normalized, "insufficient_quota") || ((strings.Contains(normalized, "quota") || strings.Contains(normalized, "balance") || strings.Contains(normalized, "额度") || strings.Contains(normalized, "余额") || strings.Contains(normalized, "欠费")) && !strings.Contains(normalized, "rate")):
 		if strings.Contains(normalized, "arrearage") || strings.Contains(normalized, "billing_hard_limit") || strings.Contains(normalized, "供应商") {
 			return CategoryQuotaUpstream, true
@@ -514,7 +516,7 @@ func applyTerminalMessageCategory(failure *Failure, message string) bool {
 }
 
 func matchPersistedCategory(text string) FailureCategory {
-	if strings.HasPrefix(text, "当前账号额度不足") {
+	if strings.HasPrefix(text, "当前账号额度不足") || strings.HasPrefix(text, "可用积分不足") || strings.HasPrefix(text, "当前账号可用积分不足") {
 		return CategoryQuotaUser
 	}
 	if strings.HasPrefix(text, "提示词或参考素材未通过内容安全审核") {

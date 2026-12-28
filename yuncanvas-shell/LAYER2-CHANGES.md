@@ -30,7 +30,7 @@
 | `web/src/components/layout/workspace-sidebar-social-links.tsx` | `hideUpstreamLinks` 为真时隐藏 BeefTV 官网与 GitHub 外链 | 默认 `false`，原样渲染 |
 | `web/src/components/layout/workspace-sidebar-account.tsx` | 侧栏账号区读 `brand.productName`，品牌态挂载 `YundashiUpdateBadge` | 默认回退 `"BeefTV"`，`brand === null` 不渲染更新徽标 |
 | `web/src/components/beeftv-connection-actions.tsx` | 登录/连接按钮读 `brand.productName` | 默认回退 `"BeefTV"` |
-| `web/src/components/account-settings/account-balance-pane.tsx` | 退出账号弹窗文案读 `brand.productName`，品牌态挂载 `YundashiUpdateSection`；充值按 `created.opened` 分流，桌面端不再预开空白窗，避免与后端 `openURL` 拉起浏览器形成双开抢焦点 | 默认回退 `"BeefTV"`，`brand === null` 不渲染更新区块；非品牌环境行为不变 |
+| `web/src/components/account-settings/account-balance-pane.tsx` | 退出账号弹窗文案读 `brand.productName`，品牌态挂载 Layer 1 `YundashiAccountPointsPane`（全积分余额/积分超市/会员/明细/订单）与 `YundashiUpdateSection`，跳过旧人民币充值请求与 `¥`/`$` 充值 UI | 默认回退 `"BeefTV"`，`brand === null` 保持原版余额与充值界面 |
 | `web/src/components/account-settings/account-settings-modal.tsx` | 账号设置模型渠道标题读 `brand.productName` | 默认回退 `"BeefTV"` |
 | `web/src/components/onboarding/first-creation-guide.tsx` | 欢迎引导结束按钮读 `brand.productName` | 默认回退 `"BeefTV"` |
 | `web/src/pages/skills/publishing-panel.tsx` | `hideUpstreamLinks` 为真时不回退 `https://beeftv.cn/skills` | 默认 `false`，保留原回退 |
@@ -50,8 +50,8 @@
 | `plugin-packages/beeftv-plugin-market/client/index.js` | 市场卡片描述中的 `BeefTV` 动态读 `__YUNCANVAS_BRAND__.productName` | 无契约时回退 `"BeefTV"` |
 | `backend/internal/handler/appearance.go` | `/api/public/appearance` 品牌契约激活时替换产品名与 Logo | 未激活时返回原版外观配置 |
 | `backend/internal/handler/plugin.go` | `/api/plugins` 在 `yundashi.IsUtokenOnly()` 下过滤第三方渠道 protocol 插件 | 未激活时返回完整插件列表 |
-| `backend/internal/beeftv/topup.go` | `TopUpCheckoutResult` 透传 `checkoutUrl` 字段供前端兜底跳转；余额刷新失败/响应缺失可信余额时保留本地缓存余额且不覆盖落盘（`normalizeRemoteBalance` / `RefreshBalance`） | 字段为空时保持原行为；上游携带合法余额时按原逻辑归一化 |
-| `backend/internal/beeftv/topup_test.go` | 覆盖 `normalizeRemoteBalance` 回退语义与刷新失败保留缓存余额（不覆盖内存与落盘） | 仅新增测试，不改产品行为 |
+| `backend/internal/beeftv/topup.go` | `TopUpCheckoutResult` 透传 `checkoutUrl` 字段供前端兜底跳转；余额刷新失败/响应缺失可信余额时保留本地缓存余额且不覆盖落盘（`normalizeRemoteBalance` / `RefreshBalance`）；支持全积分模式 `points >= 0`（含 0 积分）正常刷新为 `BalanceZero`/`BalanceAvailable`，不再把 0 积分账号误报 502 | 字段为空时保持原行为；上游未携带 `points` 时按原逻辑校验 `balance_cny` / `quota` |
+| `backend/internal/beeftv/topup_test.go` | 覆盖 `normalizeRemoteBalance` 回退语义、刷新失败保留缓存余额及 `TestRefreshBalanceAcceptsZeroPointsWithoutBalanceCNY` 0 积分正常刷新单测 | 仅新增测试，不改产品行为 |
 | `web/src/services/api/request.ts` | 按路径分级超时：`POST /tasks` 30s、`/yundashi/director/*` 与 `/ops/generation.estimate` 120s，其余沿用原默认超时 | 未匹配路径仍走 `apiClient` 原 4s 默认超时 |
 | `web/src/lib/canvas/canvas-batch-download.ts` | 对象 URL 回收延迟从 1s 提高到 60s，避免批量下载被浏览器取消 | 仅调整回收延迟常量，下载逻辑不变 |
 | `backend/internal/beeftv/media.go` | `MediaTaskMissingError.Error()` 在契约激活时使用 `yundashi.ProductName()` 替代硬编码品牌名；`Execute`/`Resubmit`/`Query` 响应上限由 `4<<20` 提升至 `historicalReceiptLimit`（64MB）以支持大尺寸 Base64 生图响应 | 未激活时回退 `"BeefTV 查不到这个编号的提交记录"`；仅放宽 JSON 控制响应上限，行为兼容 |
@@ -76,7 +76,7 @@
 | `web/src/lib/canvas/canvas-project-generation.ts` | `runCanvasGenerationTaskToConsumer` 在 HTTP `409` 幂等冲突时清理节点 metadata 上残留的 `taskClientOperationId` | 非 `409` 错误行为完全不变 |
 | `web/src/pages/assets/assets-grid-cards.tsx` | 个人资产库图片卡片操作区挂载 `<SyncToCloudAssetButton />` | 仅在 `brand` 激活且 `asset.kind === "image"` 时渲染，无品牌契约返回 `null` |
 | `web/src/pages/assets/assets-generation-history.tsx` | 生成历史库图片卡片悬停操作栏挂载 `<SyncToCloudAssetButton />` | 仅在 `brand` 激活且 `asset.kind === "image"` 时渲染，无品牌契约返回 `null` |
-| `web/src/lib/canvas/canvas-image-history-tasks.ts` | 跳过已删除资产的历史任务并兜底解析异常，避免预览白屏 | 纯防御性容错，正常资产与任务行为完全不变 |
+| `web/src/lib/canvas/canvas-image-history-tasks.ts` | 跳过已删除资产的历史任务并兜底解析异常，同时扩展 `canBackfillNodeHistoryFromTasks`/`historyItemsFromTask` 支持 `Video` 节点成功视频任务回填 | 纯防御性容错与视频历史聚合扩展，图片逻辑不变 |
 | `web/test/canvas-image-history.test.tsx` | 已删除资产与异常解析兜底单测 | 仅测试文件，不影响运行时 |
 | `web/src/components/canvas/canvas-context-menu.tsx` | 图片节点右键菜单挂载「存入云端素材库」与「提交方舟审核」 | 仅在 `brand` 激活且存在图片内容时渲染，无品牌契约完全不渲染 |
 | `web/src/services/api/task-center.ts` | 为 `queryGenerationTask` 与 `listGenerationTasks` 显式设置 15s 超时，并将 `waitForGenerationTask` 连续失败容忍上限从 5 次放宽至 15 次 | 防止 4s 默认超时与瞬时抖动导致轮询提前中断、画布节点卡死在生成中 |
@@ -97,7 +97,7 @@
 | `web/test/canvas-media-download.test.ts` | 普通节点标题断言改用类型默认标题「图片」 | 对齐自定义标题继承行为，仅测试文件 |
 | `backend/internal/generation/managed_video_test.go` | 新增 `TestApplyManagedVideoTaskTypeConstraintsSeedance20Vs25` 断言 `2.0-mini` 保留自定义比例、`2.5` 强制 `adaptive` | 仅测试文件，验证首尾帧比例收窄逻辑 |
 | `web/src/components/canvas/canvas-folder-card.tsx` | `saveTitle` 调用 `patchCanvasDocument` 立即持久化 `/projects` 行内重命名到后端 | 修复 `/projects` 画布卡片行内改名刷新/重启后丢失 |
-| `web/src/components/layout/beeftv-connection-provider.tsx` | 首次挂载检测到已连接时触发一次 `getBeefTVConnection({ refresh: true })` | 修复启动后 `/api/beeftv/connection` 一直返回过期 `balanceCny` 缓存 |
+| `web/src/components/layout/beeftv-connection-provider.tsx` | 首次挂载检测到已连接时触发一次 `getBeefTVConnection({ refresh: true })`；放宽 `applyBalanceCnyIfCurrent`（`resolveAppliedBalanceState`）兼容整数积分与空 `balanceCny`；监听 `yundashi:session-expired` 联动刷新退出 | 仅放宽输入解析与事件监听，兼容传统 `"0.00"` 人民币格式 |
 | `backend/internal/skills/market_discovery.go` | 修复 `MarketSearch` 合并内置与远程技能时的分页偏移切片逻辑 | 防止第 2 页跳过远程前 5 条技能 |
 | `web/src/services/api/request.ts` | 新增 `POST /skills/market/install` 60s 请求超时白名单 | 避免下载安装远程技能包触发默认 4s 超时 |
 | `web/src/lib/generation-error-classifiers.ts` | 优先将 `auth_expired`/`revoked`/`连接已失效` 归类为 `auth`，品牌态文案去 API Key 措辞 | 修复 401/连接失效误报「模型不接受当前参数」 |
@@ -126,13 +126,13 @@
 | `web/src/pages/canvas/canvas-project-top-bar.tsx` | 顶栏右侧工具簇挂载 Layer 1 `<YundashiPointsBadge />`（收敛积分超市、开通会员/等级与总积分悬停面板） | 无品牌契约或未登录时 `<YundashiPointsBadge />` 返回 `null`，不影响原版顶栏 |
 | `web/src/pages/canvas/use-canvas-node-operations.ts` | 分镜组创建放宽为允许空 `Image` 节点参与，不足 2 个图片节点时明确提示 | 对齐 LibTV 空镜头分镜组体验 |
 | `web/src/lib/canvas/canvas-node-metadata-contract.ts` | 从 `UPLOAD_REPLACEMENT_RESET_KEYS` 移除 `prompt`/`model`/`references`/模型参数键，手动替换图片时原地保留提示词、参数与引用 | 修复手动上传替换图片丢失提示词与引用 |
-| `web/src/lib/canvas/canvas-file-upload.ts` | 替换占位阶段不再显式清空 `metadata.size`，确保生图尺寸配置一并保留 | 保留原节点生图分辨率配置 |
+| `web/src/lib/canvas/canvas-file-upload.ts` | 替换占位阶段不再显式清空 `metadata.size`，并通过 Layer 1 `resolveReplacedMediaMetadata` 在替换生成/带参考节点时保留 `nodeRole: "generator"`，避免 `resultOrigin: "upload"` 导致提示词栏、参考图与输入端口被隐藏 | 保留原节点生图分辨率与提示词/参考图可见性；纯上传静态素材节点仍保持 `nodeRole: "result"` |
 | `web/test/canvas-image-upload.test.tsx` | 同步更新替换元数据单测断言，对齐保留提示词/模型参数/引用的新语义 | 与新契约保持一致 |
 | `web/src/components/canvas/canvas-node.tsx` | 紧邻 `CanvasImageCropEditor` 挂载 Layer 1 `<YundashiGridSplitOverlay />` | 未激活时返回 `null`，0 副作用 |
 | `web/src/pages/canvas/canvas-project-overlays.tsx` | 宫格切分选择器改入交互式可调宫格编辑态，并与裁切态互斥 | 保留原有选行列交互，升级为所见即所得裁切 |
 | `web/src/pages/canvas/use-canvas-image-tools.ts` | `splitImageNode` 支持自定义百分比分割线、选区掩码及「发送到画布 / 创建分镜组 / 高清放大」三动作 | 未传自定义分割线时完全兼容原均分切分 |
 | `backend/internal/asset/library_canvas_guard.go` | `CanvasMediaReferences` 放宽至同时保护 `video` 节点 `imageHistory` 及其 `poster` 封面资源防 GC 误删 | 向下兼容已有 `image` 历史防删逻辑 |
-| `backend/internal/asset/image_history_gc_test.go` | 补充视频历史与封面防 GC 回归单测 `TestCanvasVideoHistoryAndPosterRetainedByGC` | 纯单测补充 |
+| `backend/internal/asset/image_history_gc_test.go` | 补充视频历史与封面防 GC 回归单测 `TestCanvasVideoHistoryAndPosterRetainedByGC`、无主清理保留 `poster-only` 封面单测 `TestDetachedCleanupRetainsPosterOnlyHistoryResource` 及 `maskStorageKey` 防误删单测 `TestDetachedCleanupRetainsMaskStorageKeyResource` | 纯单测补充 |
 | `backend/internal/canvas/image_history.go` | 允许 `video` 节点归档进 `imageHistory` 并透传 `poster`/`duration`/`durationMs`/`mediaType` | 图片节点历史逻辑完全不变 |
 | `backend/internal/canvas/task_bind.go` | `applyGenerationBindMetadata` 将视频节点纳入 `imageHistory` 归档范围 | 图片节点逻辑不变 |
 | `web/src/types/canvas.ts` | `CanvasImageHistoryItem` 补充可选字段 `poster`/`duration`/`mediaType` | 纯可选类型扩展 |
@@ -144,6 +144,27 @@
 | `web/src/components/canvas/canvas-connections.tsx` | 重构激活态/生成态连线为 LibTV 4 层结构：中性细底线 + 随动纯矢量电光蓝光晕（`46 154`）+ 蓝光主体（`42 158`）+ 冰白亮芯（`24 176`）+ 端口微光点与确定性相位错拍 | 未激活边保持原低对比度静态细线；零 blur filter |
 | `web/src/styles/globals/canvas/canvas-node-inspector.css` | 移除 `data-canvas-editor-panel-open` 对连线脉冲动画的误杀；新增总周期 `200` 正向流光脉冲动画（激活 `1.6s` / 生成态 `0.95s`），保留平移缩放期自动暂停隐藏与 `prefers-reduced-motion` / `.no-motion` 保护 | 严格保留 60fps 交互期防线 |
 | `web/test/canvas-image-history.test.tsx` | 更新手动上传替换单测断言，对齐「上传替换自动归档旧图与新图进 `imageHistory`、不再写入 `imageHistoryResetAt`」契约 | 纯单测对齐 |
+| `web/src/components/model-picker.tsx` | 模型选项旁挂载 Layer 1 `<YundashiModelRateBadge />` 展示模型计费倍率 | 无品牌契约、未登录或倍率为 `1` 时返回 `null` |
+| `web/src/components/canvas/canvas-node-prompt-panel-controls.tsx` | 提交按钮旁挂载 Layer 1 `<YundashiGenerationCostBadge />` 实时防抖展示预计积分与积分不足补分入口 | 无品牌契约、未登录或暂未定价时返回 `null` |
+| `web/src/lib/generation-error-classifiers.ts` | 补充 v1.2.0 计费错误码映射（`insufficient_points`/`rule_pending`/`price_unavailable`/`model_forbidden`/`request_conflict`/`credential_removed`）、纯文本「可用积分不足」与裸 HTTP `402` 归类 `quota_user`，以及品牌态 `quota_user` 积分不足文案 | 无品牌契约时保持上游原版文案 |
+| `web/src/hooks/use-external-mcp-activity-toast.ts` | 品牌态（全积分）下隐藏外部 MCP 通知中的 `约 ¥...` 人民币估算后缀 | 无品牌契约时原样展示 `约 ¥...` |
+| `backend/internal/generation/provider_error.go` | 新增 `applyPointsFailureCopy`，对 `insufficient_points` / `可用积分不足` / `price_unavailable` / `rule_pending` 保留明确中文积分提示，避免被 `CategoryQuotaUnknown` 覆写为通用渠道账单文案 | 仅在命中积分错误码或「可用积分不足」文案时生效，原版 BeefTV 错误分类完全不变 |
+| `backend/internal/generation/provider_error_extract.go` | 在 `managedCodeCategories` 补充 `insufficient_points` / `price_unavailable` / `rule_pending` 映射 | 纯增量错误码映射，不影响原有错误码 |
+| `backend/internal/generation/provider_error_rules.go` | `classifyTextMessage` 与 `matchPersistedCategory` 识别 `insufficient_points` / `可用积分不足` 归类为 `CategoryQuotaUser` | 纯增量匹配，不影响原有余额/额度分类 |
+| `backend/internal/generation/points_failure_test.go` | 补充 402/422 积分计费错误与纯文本「可用积分不足」文案透传回归单测 | 仅测试文件 |
+| `backend/internal/repository/video_recovery.go` | 新增 `IsDefiniteRejectionErrorCode`；`FailedVideosForRecovery` 排除 `dispatch_state IN ('not_sent', 'rejected_no_job')` 及无上游任务 ID 的确定性 4xx 拒单（`permission`/`auth`/`quota_user`/`invalid_request` 等），防止 402/403 进入 20 秒后台僵尸轮询 | 仅过滤提交阶段确定拒单且未创建上游任务的记录，不影响 `accepted` / `submission_unknown` 正常恢复 |
+| `backend/internal/repository/repository_tasks.go` | `UpdateTaskTerminalState` 对确定性 4xx 拒单（且无 `provider_request_id` 与 BeefTV 结算状态）直接写入 `recovery_outcome = 'no_result'` 并清空 `next_poll_at` | 已有上游任务 ID 或结算状态的任务保持原逻辑不变 |
+| `backend/internal/mediaattempt/managed_resubmit.go` | `ResolveMissingManagedSubmission` 遇到上游 404 且 `dispatch_state` 为 `rejected_no_job`/`not_sent` 或无上游 ID 的确定性 4xx 拒单（兼容老包升级脏行）时立即返回 `RecoveryNoResult` 终态收敛，熔断后续轮询 | 不影响正常 `submission_unknown` / `accepted` 在途任务的等待与手动补交 |
+| `backend/internal/mediaattempt/managed_media.go` | `ClassifyFailedVideoQueryOutcome` 对无上游 ID 的确定性 4xx 拒单遇到 `MediaTaskMissingError` 直接返回 `RecoveryNoResult` | 仅针对确定性拒单脏行兜底，不影响正常在途任务 |
+| `backend/internal/task/video_recovery_and_catalog.go` | `RecoverFailedVideo` 与 `RecordMissingVideoReceiptOutcome` 对老包升级残留的确定性 4xx 拒单脏行在首次扫描即收敛为 `RecoveryNoResult` 并清空 `next_poll_at`，不发起上游查询 | 不影响有 `provider_request_id` 或待结算任务的正常恢复 |
+| `backend/internal/mediaattempt/managed_resubmit_points_test.go` | 补充 402/403 拒单源头收敛、不进入视频恢复轮询、上游 404 熔断及老包升级脏行首次收敛回归单测 | 仅测试文件 |
+| `backend/internal/assets/references.go` | `isResourceLocatorField` 纳入 `"poster"` 与 `"maskStorageKey"`，保护视频节点 `imageHistory[].poster` 封面与局部编辑蒙版资源不被后台无主 GC 清理误删 | 纯增量引用字段，不影响其他资源清理 |
+| `backend/internal/handler/beeftv_connection.go` | `GET /api/beeftv/connection` 检测到本地 `yundashi.ActiveSessionExpired()` 时自动触发一次 `RefreshBalance` 同步退出，避免返回陈旧 `state: "connected"` | 无契约时 `ActiveSessionExpired()` 恒为 `false`，零影响 |
+| `web/src/pages/canvas/use-canvas-upload.ts` | `createFileNode` 在 `replaceId` 替换已有节点时传 `selectInsertedNode(id, "preserve")`，避免强制关闭当前打开的提示词面板 | 新建上传节点（无 `replaceId`）仍保持 `"close"` |
+| `web/src/pages/canvas/use-canvas-upload-dnd.ts` | `handleImportUrl` 替换已有节点时调用 Layer 1 `resolveReplacedMediaMetadata(..., "imported", ...)` 并保留打开的提示词面板 | 新建在线素材节点行为完全不变 |
+| `web/src/lib/canvas/canvas-generation-task-sync.ts` | `buildGenerationTaskNodeResult` 视频成功结算分支调用 Layer 1 `archiveVideoOnGenerationSuccess` 将新旧视频归档进 `metadata.imageHistory` | 仅增量写入 `imageHistory`，不影响视频节点原有渲染与元数据 |
+| `web/src/components/canvas/canvas-node-history-stack.tsx` | `CanvasHistoryRestoreAction` 放宽支持 `Video` 节点失败卡片展示「恢复上一版视频」按钮 | 图片节点行为与文案完全不变 |
+| `web/src/pages/canvas/use-canvas-node-editor.ts` | `restorePreviousNodeHistoryImage` 对 `Video` 节点调用 Layer 1 `restorePreviousMediaHistoryNode` 一键退出失败态并恢复上一版视频 | 图片节点分支完全不变 |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

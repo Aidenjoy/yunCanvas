@@ -261,7 +261,7 @@ export function useCanvasUpload({
             placeholderApplied = true;
             nodesRef.current = applyPlaceholder(nodesRef.current);
             setNodes(applyPlaceholder);
-            selectInsertedNode(id, "close");
+            selectInsertedNode(id, replaceId ? "preserve" : "close");
             let lastPercent: number | undefined;
             const onProgress = (loaded: number, total: number) => {
                 if (!guard.alive()) return;

@@ -222,6 +222,27 @@ func (s *Service) applyRemoteConnectionViewIfCurrent(seq uint64, view connection
 	}
 }
 
+func (s *Service) applyRemoteConnectionViewWithPoints(seq uint64, view connectionView, points *int64) {
+	s.applyRemoteConnectionViewIfCurrent(seq, view)
+	if points == nil || *points < 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.state.hasCredential() {
+		return
+	}
+	nextBalance := BalanceAvailable
+	if *points == 0 {
+		nextBalance = BalanceZero
+	}
+	if s.state.Balance != nextBalance || s.state.BalanceCNY != "" {
+		s.state.Balance = nextBalance
+		s.state.BalanceCNY = ""
+		_ = s.persistState(s.state)
+	}
+}
+
 func mapResolveError(err error) error {
 	var appErr *kernel.AppError
 	if errors.As(err, &appErr) {
@@ -305,15 +326,19 @@ func (s *Service) RefreshBalance(ctx context.Context) (Summary, error) {
 	if response.StatusCode >= 300 {
 		return s.Status(), s.mapUpstreamStatusError(response.StatusCode, raw, "刷新账户余额失败，请稍后重试")
 	}
-	var view connectionView
+	var view struct {
+		connectionView
+		Points *int64 `json:"points,omitempty"`
+	}
 	if err := json.Unmarshal(raw, &view); err != nil {
 		return s.Status(), kernel.WrapAppError(http.StatusBadGateway, "账户连接信息格式无效", err)
 	}
-	if !hasUsableRemoteBalance(view.BalanceCNY, view.Quota) {
+	hasPoints := view.Points != nil && *view.Points >= 0
+	if !hasPoints && !hasUsableRemoteBalance(view.BalanceCNY, view.Quota) {
 		// 上游 200 但没带可信余额：按刷新失败处理，保留本地缓存余额且不落盘覆盖。
 		return s.Status(), kernel.NewAppError(http.StatusBadGateway, "刷新账户余额失败，请稍后重试")
 	}
-	s.applyRemoteConnectionViewIfCurrent(seq, view)
+	s.applyRemoteConnectionViewWithPoints(seq, view.connectionView, view.Points)
 	s.NoteRemoteCatalogETag(firstNonEmpty(view.CatalogETag, response.Header.Get(CatalogETagHeader)))
 	return s.Status(), nil
 }

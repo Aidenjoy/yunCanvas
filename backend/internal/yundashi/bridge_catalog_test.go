@@ -601,3 +601,39 @@ func TestReloginAfter401ClearsCatalogAndRecovers(t *testing.T) {
 		t.Fatalf("handleModels after relogin status = %d, want 200 (body=%s)", mRec2.Code, mRec2.Body.String())
 	}
 }
+
+func TestCatalogRefreshDoesNotCallDeprecatedPricing(t *testing.T) {
+	var pricingHits int
+	utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/modelsinfo/canvas":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"doubao-seedream-5-5","object":"model","type":"image"}]}`))
+		case "/api/pricing":
+			pricingHits++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer utoken.Close()
+
+	b := newTestBridge(t, utoken.URL, &persistedSession{
+		DesktopToken: "dt-pricing",
+		APIKey:       "sk-pricing",
+		BridgeAPIKey: "sk-yundashi-pricing",
+		UserID:       8,
+		Username:     "u8",
+	})
+	b.catalog = newCatalogCache(b)
+
+	mRec := httptest.NewRecorder()
+	b.handleModels(mRec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("handleModels status = %d, want 200 (body=%s)", mRec.Code, mRec.Body.String())
+	}
+	if pricingHits != 0 {
+		t.Fatalf("expected 0 hits to deprecated /api/pricing, got %d", pricingHits)
+	}
+}

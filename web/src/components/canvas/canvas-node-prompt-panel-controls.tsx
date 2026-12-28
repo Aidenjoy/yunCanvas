@@ -3,6 +3,7 @@ import { useMemo, type CSSProperties, type ReactNode } from "react";
 import { ArrowUp, LoaderCircle } from "lucide-react";
 
 import { GenerationCostLabel, useGenerationCostEstimateState } from "@/components/generation/generation-cost-badge";
+import { YundashiGenerationCostBadge } from "@/components/yundashi/yundashi-generation-cost-badge";
 import { useOptionalBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { ModelPicker } from "@/components/model-picker";
 import { Tooltip } from "@/components/ui/base/tooltip";
@@ -372,6 +373,7 @@ export function CanvasNodePromptFooterControls({
                 />
             ) : null}
             {settingsControl}
+            <YundashiGenerationCostBadge mode={mode} config={config} hasReferenceInput={Boolean(activeReferenceCount > 0 || (requirements.input?.imageCount || 0) > 0 || (requirements.input?.videoCount || 0) > 0)} />
             {submitControl}
         </div>
     );

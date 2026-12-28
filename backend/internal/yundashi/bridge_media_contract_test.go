@@ -312,8 +312,79 @@ func TestMediaSubmitAuthFailureKeepsStatusWithEnvelope(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("纯文本上游错误必须被包成 JSON 信封: %s", rec.Body.String())
 	}
-	if resp.Error.Code != "insufficient_quota" || resp.Error.Message == "" {
+	if resp.Error.Code != "insufficient_points" || resp.Error.Message == "" {
 		t.Fatalf("unexpected envelope: %+v", resp.Error)
+	}
+}
+
+func TestMediaSubmitPointsErrorsFailFastWithoutRetry(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		body        string
+		wantCode    string
+		wantMessage string
+	}{
+		{
+			name:        "402 insufficient_points",
+			status:      http.StatusPaymentRequired,
+			body:        `{"error":{"code":"insufficient_points","message":"可用积分不足"}}`,
+			wantCode:    "insufficient_points",
+			wantMessage: "可用积分不足，请先获取积分",
+		},
+		{
+			name:        "422 PRICE_UNAVAILABLE",
+			status:      http.StatusUnprocessableEntity,
+			body:        `{"error":{"code":"PRICE_UNAVAILABLE","message":"model price unavailable"}}`,
+			wantCode:    "price_unavailable",
+			wantMessage: "当前模型或规格暂未配置积分定价，请切换其他模型或稍后重试",
+		},
+		{
+			name:        "422 RULE_PENDING",
+			status:      http.StatusUnprocessableEntity,
+			body:        `{"error":{"code":"RULE_PENDING","message":"rule pending"}}`,
+			wantCode:    "rule_pending",
+			wantMessage: "当前模型积分规则尚未生效，请稍后重试",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			utoken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer utoken.Close()
+
+			b := newTestBridge(t, utoken.URL, &persistedSession{DesktopToken: "dt-test", UserID: 1, Username: "test"})
+			req := httptest.NewRequest(http.MethodPost, "/v1/media/tasks", bytes.NewBufferString(
+				`{"task_ref":"ref-points-err","media_type":"image","model":"m","input":{"prompt":"p"}}`))
+			rec := httptest.NewRecorder()
+			b.handleMediaTaskSubmit(rec, req)
+
+			if calls != 1 {
+				t.Fatalf("upstream calls = %d, want 1 (0 retries)", calls)
+			}
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.status, rec.Body.String())
+			}
+			var resp struct {
+				Error struct {
+					Code        string `json:"code"`
+					Message     string `json:"message"`
+					UserMessage string `json:"user_message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal response: %v (%s)", err, rec.Body.String())
+			}
+			if resp.Error.Code != tc.wantCode || resp.Error.Message != tc.wantMessage {
+				t.Fatalf("got error=%+v, want code=%q msg=%q", resp.Error, tc.wantCode, tc.wantMessage)
+			}
+		})
 	}
 }
 

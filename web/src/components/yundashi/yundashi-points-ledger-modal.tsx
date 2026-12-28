@@ -1,35 +1,38 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { App, Button, Input, Modal, Pagination, Select, Table, Tabs, Tag } from "antd";
+import { Button, Empty, Input, Modal, Pagination, Select, Table, Tabs, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { Copy, Download, RotateCcw, Search } from "lucide-react";
+import { yundashiToast } from "./yundashi-toast";
 
 import {
-    BUCKET_LABEL_MAP,
-    downloadPointsLedgerCsv,
-    fetchPointsLedger,
-    formatPointsDate,
-    formatPointsNumber,
-    type PointsLedgerItem,
-    type PointsLedgerTab,
+    dateRangeToShanghaiUnix,
+    downloadPointsDetailsCsv,
+    fetchPointsDetails,
+    formatPointsAmount,
+    formatShanghaiUnix,
+    PointsApiError,
+    SOURCE_LABEL_MAP,
+    TASK_TYPE_LABEL_MAP,
+    type PointsDetailItem,
+    type PointsDetailTab,
 } from "./points-api";
 
 const TASK_TYPE_OPTIONS = [
     { value: "all", label: "全部任务类型" },
     { value: "image", label: "生图" },
     { value: "video", label: "生视频" },
-    { value: "text", label: "文本/对话" },
-    { value: "director", label: "云导演" },
+    { value: "text", label: "文本" },
     { value: "audio", label: "音频" },
+    { value: "batch", label: "批量" },
 ];
 
-const TASK_TYPE_LABEL_MAP: Record<string, string> = {
-    image: "生图",
-    video: "生视频",
-    text: "文本/对话",
-    director: "云导演",
-    audio: "音频",
-    other: "其他",
-};
+const SOURCE_OPTIONS = [
+    { value: "all", label: "全部来源" },
+    { value: "register", label: "注册礼" },
+    { value: "login", label: "每日登录" },
+    { value: "member", label: "会员发放" },
+    { value: "recharge", label: "充值到账" },
+];
 
 function defaultDateRange(): { startDate: string; endDate: string } {
     const end = new Date();
@@ -40,65 +43,75 @@ function defaultDateRange(): { startDate: string; endDate: string } {
 }
 
 export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-    const { message } = App.useApp();
     const initialRange = useMemo(() => defaultDateRange(), []);
 
-    // 默认 Tab 为 earned（已获取）
-    const [tab, setTab] = useState<PointsLedgerTab>("earned");
+    const [tab, setTab] = useState<PointsDetailTab>("earned");
     const [startDate, setStartDate] = useState(initialRange.startDate);
     const [endDate, setEndDate] = useState(initialRange.endDate);
     const [taskType, setTaskType] = useState("all");
     const [modelKeyword, setModelKeyword] = useState("");
     const [appliedModel, setAppliedModel] = useState("");
+    const [sourceFilter, setSourceFilter] = useState("all");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
 
     const [loading, setLoading] = useState(false);
     const [exporting, setExporting] = useState(false);
-    const [items, setItems] = useState<PointsLedgerItem[]>([]);
+    const [items, setItems] = useState<PointsDetailItem[]>([]);
     const [total, setTotal] = useState(0);
-    const [totalPoints, setTotalPoints] = useState(0);
+    const [rulePendingMessage, setRulePendingMessage] = useState<string | null>(null);
 
-    const loadLedger = useCallback(
+    const loadDetails = useCallback(
         async (signal?: AbortSignal) => {
             setLoading(true);
+            setRulePendingMessage(null);
             try {
-                const res = await fetchPointsLedger(
+                const { from, until } = dateRangeToShanghaiUnix(startDate, endDate);
+                const res = await fetchPointsDetails(
                     {
                         tab,
-                        startDate,
-                        endDate,
-                        taskType: tab === "earned" ? undefined : taskType,
-                        model: tab === "earned" ? undefined : appliedModel,
+                        from,
+                        until,
+                        task_type: tab === "spent" ? taskType : undefined,
+                        model: tab === "spent" ? appliedModel : undefined,
+                        source: tab === "expired" ? sourceFilter : undefined,
                         page,
-                        pageSize,
+                        page_size: pageSize,
                     },
                     signal,
                 );
                 if (signal?.aborted) return;
                 setItems(res.items || []);
                 setTotal(res.total || 0);
-                setTotalPoints(res.summary?.totalPoints || 0);
             } catch (err) {
-                if (!signal?.aborted) {
-                    message.error(err instanceof Error ? err.message : "加载积分明细失败");
+                if (signal?.aborted) return;
+                if (
+                    tab === "expired" &&
+                    err instanceof PointsApiError &&
+                    (err.status === 422 || err.code === "RULE_PENDING")
+                ) {
+                    setItems([]);
+                    setTotal(0);
+                    setRulePendingMessage("过期明细暂未开放");
+                    return;
                 }
+                yundashiToast.error(err instanceof Error ? err.message : "加载积分明细失败");
             } finally {
                 if (!signal?.aborted) setLoading(false);
             }
         },
-        [tab, startDate, endDate, taskType, appliedModel, page, pageSize, message],
+        [tab, startDate, endDate, taskType, appliedModel, sourceFilter, page, pageSize],
     );
 
     useEffect(() => {
         if (!open) return;
         const controller = new AbortController();
-        void loadLedger(controller.signal);
+        void loadDetails(controller.signal);
         return () => controller.abort();
-    }, [open, loadLedger]);
+    }, [open, loadDetails]);
 
     const handleTabChange = (next: string) => {
-        setTab(next as PointsLedgerTab);
+        setTab(next as PointsDetailTab);
         setPage(1);
     };
 
@@ -109,246 +122,234 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
         setTaskType("all");
         setModelKeyword("");
         setAppliedModel("");
+        setSourceFilter("all");
         setPage(1);
     };
 
     const handleExport = async () => {
-        if (total === 0) {
-            message.info("当前筛选条件下暂无可导出记录");
+        if (rulePendingMessage) {
+            yundashiToast.info(rulePendingMessage);
             return;
         }
         setExporting(true);
         try {
-            const filename = await downloadPointsLedgerCsv({
+            const { from, until } = dateRangeToShanghaiUnix(startDate, endDate);
+            const filename = await downloadPointsDetailsCsv({
                 tab,
-                startDate,
-                endDate,
-                taskType: tab === "earned" ? undefined : taskType,
-                model: tab === "earned" ? undefined : appliedModel,
+                from,
+                until,
+                task_type: tab === "spent" ? taskType : undefined,
+                model: tab === "spent" ? appliedModel : undefined,
+                source: tab === "expired" ? sourceFilter : undefined,
             });
-            message.success(`已导出 ${filename}`);
+            yundashiToast.success(`已导出 ${filename}`);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "导出失败，请重试");
+            yundashiToast.error(err instanceof Error ? err.message : "导出失败，请重试");
         } finally {
             setExporting(false);
         }
     };
 
-    const copyTaskId = async (taskId?: string) => {
-        if (!taskId) return;
+    const copyText = async (val?: string, label = "任务 ID") => {
+        if (!val) return;
         try {
-            await navigator.clipboard.writeText(taskId);
-            message.success("已复制任务 ID");
+            await navigator.clipboard.writeText(val);
+            yundashiToast.success(`已复制${label}`);
         } catch {
-            message.warning("复制失败，请手动复制");
+            yundashiToast.warning("复制失败，请手动复制");
         }
     };
 
-    const columns = useMemo<ColumnsType<PointsLedgerItem>>(() => {
+    const columns = useMemo<ColumnsType<PointsDetailItem>>(() => {
         if (tab === "earned") {
             return [
                 {
-                    title: "获取时间",
-                    dataIndex: "createdAt",
-                    key: "createdAt",
-                    width: 148,
-                    render: (v: string) => <span className="tabular-nums text-xs">{formatPointsDate(v, true)}</span>,
+                    title: "到账时间",
+                    dataIndex: "time",
+                    key: "time",
+                    width: 158,
+                    render: (v: number) => <span className="tabular-nums text-xs">{formatShanghaiUnix(v, true)}</span>,
                 },
                 {
-                    title: "获取来源",
-                    dataIndex: "sourceType",
-                    key: "sourceType",
-                    width: 140,
-                    render: (v?: string) => v || "积分发放",
-                },
-                {
-                    title: "积分类型",
-                    dataIndex: "bucketType",
-                    key: "bucketType",
-                    width: 112,
-                    render: (v: PointsLedgerItem["bucketType"], row) => (
-                        <Tag bordered={false}>{row.bucketLabel || BUCKET_LABEL_MAP[v] || v}</Tag>
+                    title: "来源",
+                    dataIndex: "source",
+                    key: "source",
+                    width: 100,
+                    render: (v?: string) => (
+                        <Tag bordered={false}>{SOURCE_LABEL_MAP[v || ""] || v || "积分发放"}</Tag>
                     ),
                 },
                 {
-                    title: "变动积分",
+                    title: "详情",
+                    dataIndex: "detail",
+                    key: "detail",
+                    ellipsis: true,
+                    render: (v?: string) => <span className="text-xs">{v || "—"}</span>,
+                },
+                {
+                    title: "生效时间",
+                    dataIndex: "effective_at",
+                    key: "effective_at",
+                    width: 158,
+                    render: (v?: number) => <span className="tabular-nums text-xs">{formatShanghaiUnix(v, true)}</span>,
+                },
+                {
+                    title: "到期时间",
+                    dataIndex: "expires_at",
+                    key: "expires_at",
+                    width: 158,
+                    render: (v: number | undefined, row) => {
+                        const displaySec = row.source === "login" && v && v > 0 ? v - 1 : v;
+                        return <span className="tabular-nums text-xs">{formatShanghaiUnix(displaySec, true)}</span>;
+                    },
+                },
+                {
+                    title: "积分",
                     dataIndex: "points",
                     key: "points",
                     width: 96,
                     align: "right",
-                    render: (v: number) => <span className="font-semibold text-emerald-500 tabular-nums">+{formatPointsNumber(v)}</span>,
-                },
-                {
-                    title: "生效时间",
-                    dataIndex: "effectiveAt",
-                    key: "effectiveAt",
-                    width: 112,
-                    render: (v?: string) => <span className="tabular-nums text-xs">{formatPointsDate(v)}</span>,
-                },
-                {
-                    title: "到期时间",
-                    dataIndex: "expireAt",
-                    key: "expireAt",
-                    width: 112,
-                    render: (v?: string) => <span className="tabular-nums text-xs">{formatPointsDate(v)}</span>,
-                },
-                {
-                    title: "订单号 / 备注",
-                    key: "orderRemark",
-                    ellipsis: true,
-                    render: (_, row) => (
-                        <span className="text-xs opacity-80">
-                            {[row.orderNo, row.remark].filter(Boolean).join(" · ") || "—"}
-                        </span>
+                    render: (v: string) => (
+                        <span className="font-semibold text-emerald-500 tabular-nums">+{formatPointsAmount(v)}</span>
                     ),
                 },
             ];
         }
 
-        if (tab === "refunded") {
+        if (tab === "expired") {
             return [
                 {
-                    title: "返还时间",
-                    dataIndex: "createdAt",
-                    key: "createdAt",
-                    width: 148,
-                    render: (v: string) => <span className="tabular-nums text-xs">{formatPointsDate(v, true)}</span>,
+                    title: "过期时间",
+                    dataIndex: "time",
+                    key: "time",
+                    width: 158,
+                    render: (v: number) => <span className="tabular-nums text-xs">{formatShanghaiUnix(v, true)}</span>,
                 },
                 {
-                    title: "项目名称",
-                    dataIndex: "projectName",
-                    key: "projectName",
-                    width: 140,
-                    ellipsis: true,
-                    render: (v?: string) => v || "—",
-                },
-                {
-                    title: "返还原因",
-                    dataIndex: "sourceType",
-                    key: "sourceType",
-                    width: 150,
-                    ellipsis: true,
-                    render: (v?: string) => v || "任务失败自动返还",
-                },
-                {
-                    title: "任务 / 模型",
-                    key: "taskModel",
-                    width: 180,
-                    ellipsis: true,
-                    render: (_, row) => (
-                        <div className="text-xs">
-                            <span>{TASK_TYPE_LABEL_MAP[row.taskType || ""] || row.taskType || "—"}</span>
-                            {row.model ? <span className="ml-1.5 opacity-70">{row.model}</span> : null}
-                        </div>
+                    title: "来源",
+                    dataIndex: "source",
+                    key: "source",
+                    width: 100,
+                    render: (v?: string) => (
+                        <Tag bordered={false}>{SOURCE_LABEL_MAP[v || ""] || v || "—"}</Tag>
                     ),
                 },
                 {
-                    title: "返还积分池",
-                    dataIndex: "bucketType",
-                    key: "bucketType",
-                    width: 112,
-                    render: (v: PointsLedgerItem["bucketType"], row) => (
-                        <Tag bordered={false}>{row.bucketLabel || BUCKET_LABEL_MAP[v] || v}</Tag>
-                    ),
+                    title: "详情",
+                    dataIndex: "detail",
+                    key: "detail",
+                    ellipsis: true,
+                    render: (v?: string) => <span className="text-xs">{v || "—"}</span>,
                 },
                 {
-                    title: "变动积分",
+                    title: "原始获取时间",
+                    dataIndex: "effective_at",
+                    key: "effective_at",
+                    width: 158,
+                    render: (v?: number) => <span className="tabular-nums text-xs">{formatShanghaiUnix(v, true)}</span>,
+                },
+                {
+                    title: "原始到账分",
+                    dataIndex: "original_points",
+                    key: "original_points",
+                    width: 104,
+                    align: "right",
+                    render: (v?: string) => <span className="tabular-nums text-xs opacity-75">{formatPointsAmount(v)}</span>,
+                },
+                {
+                    title: "本次过期分",
                     dataIndex: "points",
                     key: "points",
-                    width: 92,
+                    width: 104,
                     align: "right",
-                    render: (v: number) => <span className="font-semibold text-emerald-500 tabular-nums">+{formatPointsNumber(v)}</span>,
-                },
-                {
-                    title: "任务 ID",
-                    dataIndex: "taskId",
-                    key: "taskId",
-                    width: 132,
-                    render: (v?: string) =>
-                        v ? (
-                            <button
-                                type="button"
-                                className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-xs opacity-75 hover:opacity-100 cursor-pointer"
-                                onClick={() => void copyTaskId(v)}
-                                title="点击复制任务 ID"
-                            >
-                                <span className="max-w-[96px] truncate font-mono">{v}</span>
-                                <Copy className="size-3 shrink-0" />
-                            </button>
-                        ) : (
-                            "—"
-                        ),
+                    render: (v: string) => (
+                        <span className="font-semibold text-neutral-500 tabular-nums">-{formatPointsAmount(v)}</span>
+                    ),
                 },
             ];
         }
 
-        // consumed
+        // spent (debit / refund)
         return [
             {
-                title: "消耗时间",
-                dataIndex: "createdAt",
-                key: "createdAt",
-                width: 148,
-                render: (v: string) => <span className="tabular-nums text-xs">{formatPointsDate(v, true)}</span>,
+                title: "发生时间",
+                dataIndex: "time",
+                key: "time",
+                width: 156,
+                render: (v: number) => <span className="tabular-nums text-xs">{formatShanghaiUnix(v, true)}</span>,
             },
             {
-                title: "项目名称",
-                dataIndex: "projectName",
-                key: "projectName",
-                width: 140,
+                title: "项目 / 类型",
+                key: "projectTask",
+                width: 150,
                 ellipsis: true,
-                render: (v?: string) => v || "—",
+                render: (_, row) => (
+                    <div className="text-xs">
+                        <div className="truncate font-medium">{row.project || "—"}</div>
+                        <div className="opacity-65">{TASK_TYPE_LABEL_MAP[row.task_type || ""] || row.task_type || "—"}</div>
+                    </div>
+                ),
             },
             {
-                title: "任务类型",
-                dataIndex: "taskType",
-                key: "taskType",
-                width: 88,
-                render: (v?: string) => TASK_TYPE_LABEL_MAP[v || ""] || v || "—",
-            },
-            {
-                title: "模型 / 规格",
-                key: "modelSpec",
+                title: "模型 / 详情",
+                key: "modelDetail",
                 width: 210,
                 ellipsis: true,
                 render: (_, row) => (
                     <div className="text-xs">
                         <div className="truncate font-medium">{row.model || "—"}</div>
-                        {row.specSummary ? <div className="truncate opacity-65">{row.specSummary}</div> : null}
+                        {row.detail ? <div className="truncate opacity-65">{row.detail}</div> : null}
                     </div>
                 ),
             },
             {
-                title: "消耗积分池",
-                dataIndex: "bucketType",
-                key: "bucketType",
-                width: 112,
-                render: (v: PointsLedgerItem["bucketType"], row) => (
-                    <Tag bordered={false}>{row.bucketLabel || BUCKET_LABEL_MAP[v] || v}</Tag>
-                ),
+                title: "操作 / 冲正关联",
+                key: "action",
+                width: 148,
+                render: (_, row) => {
+                    const isRefund = row.action === "refund";
+                    return (
+                        <div className="text-xs">
+                            <Tag color={isRefund ? "blue" : "default"} bordered={false}>
+                                {isRefund ? "冲正退回" : "扣减"}
+                            </Tag>
+                            {isRefund && row.original_id ? (
+                                <div className="mt-0.5 text-[11px] opacity-65">原流水 #{row.original_id}</div>
+                            ) : null}
+                        </div>
+                    );
+                },
             },
             {
                 title: "变动积分",
                 dataIndex: "points",
                 key: "points",
-                width: 92,
+                width: 96,
                 align: "right",
-                render: (v: number) => <span className="font-semibold text-amber-500 tabular-nums">-{formatPointsNumber(v)}</span>,
+                render: (v: string, row) => {
+                    const isRefund = row.action === "refund";
+                    return (
+                        <span className={`font-semibold tabular-nums ${isRefund ? "text-emerald-500" : "text-amber-500"}`}>
+                            {isRefund ? "+" : "-"}
+                            {formatPointsAmount(v)}
+                        </span>
+                    );
+                },
             },
             {
                 title: "任务 ID",
-                dataIndex: "taskId",
-                key: "taskId",
-                width: 132,
+                dataIndex: "task_id",
+                key: "task_id",
+                width: 124,
                 render: (v?: string) =>
                     v ? (
                         <button
                             type="button"
-                            className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-xs opacity-75 hover:opacity-100 cursor-pointer"
-                            onClick={() => void copyTaskId(v)}
+                            className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-xs opacity-75 hover:opacity-100"
+                            onClick={() => void copyText(v, "任务 ID")}
                             title="点击复制任务 ID"
                         >
-                            <span className="max-w-[96px] truncate font-mono">{v}</span>
+                            <span className="max-w-[92px] truncate font-mono">{v}</span>
                             <Copy className="size-3 shrink-0" />
                         </button>
                     ) : (
@@ -358,15 +359,13 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
         ];
     }, [tab]);
 
-    const summaryPrefix = tab === "consumed" ? "-" : "+";
-
     return (
         <Modal
             title="积分管理与明细"
             open={open}
             onCancel={onClose}
             footer={null}
-            width={960}
+            width={980}
             destroyOnHidden
         >
             <Tabs
@@ -374,18 +373,18 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
                 onChange={handleTabChange}
                 items={[
                     { key: "earned", label: "已获取" },
-                    { key: "consumed", label: "已消耗" },
-                    { key: "refunded", label: "已返还" },
+                    { key: "spent", label: "已消耗" },
+                    { key: "expired", label: "已过期" },
                 ]}
                 tabBarExtraContent={
                     <Button
                         size="small"
                         icon={<Download className="size-3.5" />}
                         loading={exporting}
-                        disabled={total === 0}
+                        disabled={Boolean(rulePendingMessage)}
                         onClick={() => void handleExport()}
                     >
-                        导出当前筛选明细
+                        导出当前筛选 CSV
                     </Button>
                 }
             />
@@ -400,7 +399,7 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
                             setStartDate(e.target.value);
                             setPage(1);
                         }}
-                        className="h-7 rounded-md border border-border bg-transparent px-2 text-xs"
+                        className="rounded border border-black/15 bg-transparent px-2 py-1 text-xs dark:border-white/15"
                     />
                 </label>
                 <label className="inline-flex items-center gap-1.5 text-xs">
@@ -412,85 +411,104 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
                             setEndDate(e.target.value);
                             setPage(1);
                         }}
-                        className="h-7 rounded-md border border-border bg-transparent px-2 text-xs"
+                        className="rounded border border-black/15 bg-transparent px-2 py-1 text-xs dark:border-white/15"
                     />
                 </label>
 
-                {tab !== "earned" ? (
+                {tab === "spent" ? (
                     <>
                         <Select
                             size="small"
                             value={taskType}
-                            onChange={(v) => {
-                                setTaskType(v);
+                            options={TASK_TYPE_OPTIONS}
+                            style={{ width: 132 }}
+                            onChange={(val) => {
+                                setTaskType(val);
                                 setPage(1);
                             }}
-                            style={{ width: 132 }}
-                            options={TASK_TYPE_OPTIONS}
                         />
                         <Input
                             size="small"
-                            allowClear
+                            placeholder="精确模型名（回车筛选）"
                             value={modelKeyword}
-                            onChange={(e) => setModelKeyword(e.target.value)}
+                            style={{ width: 200 }}
+                            allowClear
+                            onChange={(e) => {
+                                setModelKeyword(e.target.value);
+                                if (!e.target.value) {
+                                    setAppliedModel("");
+                                    setPage(1);
+                                }
+                            }}
                             onPressEnter={() => {
                                 setAppliedModel(modelKeyword.trim());
                                 setPage(1);
                             }}
-                            placeholder="筛选模型名称"
-                            style={{ width: 170 }}
-                            suffix={<Search className="size-3.5 opacity-50" />}
+                            suffix={
+                                <Search
+                                    className="size-3.5 cursor-pointer opacity-60"
+                                    onClick={() => {
+                                        setAppliedModel(modelKeyword.trim());
+                                        setPage(1);
+                                    }}
+                                />
+                            }
                         />
-                        <Button
-                            size="small"
-                            onClick={() => {
-                                setAppliedModel(modelKeyword.trim());
-                                setPage(1);
-                            }}
-                        >
-                            筛选
-                        </Button>
                     </>
                 ) : null}
 
+                {tab === "expired" ? (
+                    <Select
+                        size="small"
+                        value={sourceFilter}
+                        options={SOURCE_OPTIONS}
+                        style={{ width: 132 }}
+                        onChange={(val) => {
+                            setSourceFilter(val);
+                            setPage(1);
+                        }}
+                    />
+                ) : null}
+
                 <Button size="small" type="text" icon={<RotateCcw className="size-3.5" />} onClick={handleResetFilters}>
-                    重置
+                    重置筛选
                 </Button>
             </div>
 
-            <div className="yundashi-points-ledger-summary">
-                <span>共 {total} 条记录</span>
-                <span className="tabular-nums font-medium">
-                    当前筛选合计：{summaryPrefix}
-                    {formatPointsNumber(totalPoints)} 积分
-                </span>
-            </div>
+            {rulePendingMessage ? (
+                <div className="py-14">
+                    <Empty description={rulePendingMessage} />
+                </div>
+            ) : (
+                <>
+                    <Table<PointsDetailItem>
+                        size="small"
+                        rowKey={(row) => `${row.id}-${row.record_id || row.batch_id}`}
+                        loading={loading}
+                        columns={columns}
+                        dataSource={items}
+                        pagination={false}
+                        scroll={{ x: 860, y: 380 }}
+                        locale={{ emptyText: "当前筛选条件下暂无记录" }}
+                    />
 
-            <Table<PointsLedgerItem>
-                rowKey="id"
-                size="small"
-                loading={loading}
-                columns={columns}
-                dataSource={items}
-                pagination={false}
-                scroll={{ x: 820, y: 360 }}
-                locale={{ emptyText: "当前筛选条件下暂无积分记录" }}
-            />
-
-            <div className="mt-3 flex justify-end">
-                <Pagination
-                    size="small"
-                    current={page}
-                    pageSize={pageSize}
-                    total={total}
-                    showSizeChanger
-                    pageSizeOptions={[20, 50, 100]}
-                    onChange={(nextPage, nextSize) => {
-                        setPage(nextPage);
-                        setPageSize(nextSize);
-                    }}
-                />
-            </div>
+                    <div className="mt-3 flex items-center justify-between text-xs">
+                        <span className="opacity-70">共 {total} 条记录</span>
+                        <Pagination
+                            size="small"
+                            current={page}
+                            pageSize={pageSize}
+                            total={total}
+                            showSizeChanger
+                            pageSizeOptions={[10, 20, 50, 100]}
+                            onChange={(nextPage, nextSize) => {
+                                setPage(nextSize !== pageSize ? 1 : nextPage);
+                                setPageSize(nextSize);
+                            }}
+                        />
+                    </div>
+                </>
+            )}
         </Modal>
     );
 }

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { CachedResourceImage } from "@/components/cached-resource-image";
 import type { CanvasTheme } from "@/lib/canvas-theme";
+import { resolveNodeMediaHistory } from "@/components/yundashi/yundashi-node-history-utils";
 import { activeImageHistoryIndex, resolveCanvasNodeImageHistory } from "@/lib/canvas/canvas-image-history";
 import { CanvasNodeType, type CanvasImageHistoryItem, type CanvasNodeData } from "@/types/canvas";
 
@@ -155,8 +156,8 @@ export function CanvasHistoryRestoreAction({
     theme: CanvasTheme;
     onRestore?: (node: CanvasNodeData) => void;
 }) {
-    if (!onRestore || node.type !== CanvasNodeType.Image || node.metadata?.isBatchRoot) return null;
-    const items = resolveCanvasNodeImageHistory(node);
+    if (!onRestore || (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video) || node.metadata?.isBatchRoot) return null;
+    const items = node.type === CanvasNodeType.Video ? resolveNodeMediaHistory(node) : resolveCanvasNodeImageHistory(node);
     if (!items.length) return null;
     return (
         <button
@@ -176,7 +177,7 @@ export function CanvasHistoryRestoreAction({
             onMouseDown={(event) => event.stopPropagation()}
         >
             <History className="size-3.5" />
-            恢复上一版图片
+            {node.type === CanvasNodeType.Video ? "恢复上一版视频" : "恢复上一版图片"}
         </button>
     );
 }

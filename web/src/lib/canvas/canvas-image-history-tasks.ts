@@ -30,8 +30,13 @@ function normalizedStorageKey(storageKey?: string, content?: string): string | u
     return owned ? resourceStorageKey(owned) : undefined;
 }
 
+function isVideoGenerationTask(task: GenerationTask): boolean {
+    const inputMode = generationTaskInput(task)?.mode;
+    return inputMode === "video" || task.type === "canvas_video";
+}
+
 export function canBackfillNodeHistoryFromTasks(node: CanvasNodeData | null | undefined): boolean {
-    if (!node || node.type !== CanvasNodeType.Image || node.metadata?.isBatchRoot) return false;
+    if (!node || (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video) || node.metadata?.isBatchRoot) return false;
     const origin = node.metadata?.resultOrigin;
     if (origin === "upload" || origin === "imported" || origin === "library" || node.metadata?.importSource) return false;
     return Boolean(
@@ -42,8 +47,9 @@ export function canBackfillNodeHistoryFromTasks(node: CanvasNodeData | null | un
     );
 }
 
-function historyItemsFromTask(task: GenerationTask, nodeId: string, resetEpochMs?: number): CanvasImageHistoryItem[] {
-    if (!task || task.status !== "succeeded" || !isImageGenerationTask(task)) return [];
+function historyItemsFromTask(task: GenerationTask, nodeId: string, resetEpochMs?: number, mediaType: "image" | "video" = "image"): CanvasImageHistoryItem[] {
+    if (!task || task.status !== "succeeded") return [];
+    if (mediaType === "video" ? !isVideoGenerationTask(task) : !isImageGenerationTask(task)) return [];
     if (resetEpochMs !== undefined && Number.isFinite(resetEpochMs)) {
         const taskTime = Date.parse(task.completedAt || task.createdAt || task.created_at || "");
         if (!Number.isFinite(taskTime) || taskTime <= resetEpochMs) return [];
@@ -83,6 +89,35 @@ function historyItemsFromTask(task: GenerationTask, nodeId: string, resetEpochMs
     const size = typeof config?.size === "string" && config.size.trim() ? config.size.trim() : undefined;
     const quality = typeof config?.quality === "string" && config.quality.trim() ? config.quality.trim() : undefined;
     const createdAt = (task.completedAt || task.createdAt || task.created_at || "").trim() || undefined;
+    if (mediaType === "video") {
+        const video = parsed.video;
+        if (!video) return [];
+        const storageKey = normalizedStorageKey(video.storageKey, video.dataUrl || video.url);
+        const ownedId = extractOwnedResourceId(storageKey, video.dataUrl || video.url);
+        const content = nonDataUrl(video.url || video.dataUrl) || (ownedId ? resourceFileUrl(ownedId) : undefined);
+        if (!storageKey && !content) return [];
+        const id = buildImageHistoryItemId({ taskId: task.id, outputIndex: 0, storageKey, content });
+        if (!id) return [];
+        const duration = typeof video.durationMs === "number" && video.durationMs > 0 ? Math.round(video.durationMs / 1000) : undefined;
+        return [{
+            id,
+            mediaType: "video",
+            taskId: task.id,
+            outputIndex: 0,
+            ...(storageKey ? { storageKey } : {}),
+            ...(content ? { content } : {}),
+            ...(duration ? { duration } : {}),
+            ...(video.width && video.width > 0 ? { naturalWidth: video.width } : {}),
+            ...(video.height && video.height > 0 ? { naturalHeight: video.height } : {}),
+            ...(video.bytes && video.bytes > 0 ? { bytes: video.bytes } : {}),
+            ...(video.mimeType?.trim() ? { mimeType: video.mimeType.trim() } : {}),
+            ...(task.model?.trim() ? { model: task.model.trim() } : {}),
+            ...(size ? { size } : {}),
+            ...(quality ? { quality } : {}),
+            ...(task.prompt?.trim() ? { prompt: task.prompt.trim() } : {}),
+            ...(createdAt ? { createdAt } : {}),
+        }];
+    }
     const images = parsed.images || [];
 
     return images.flatMap((image, index) => {
@@ -118,11 +153,13 @@ export function discoverNodeImageHistoryFromTasks(
     if (!projectTasks?.length) return [];
     let nodeId: string;
     let resetEpochMs: number | undefined;
+    let mediaType: "image" | "video" = "image";
     if (typeof nodeOrId === "string") {
         nodeId = nodeOrId;
     } else {
         if (!canBackfillNodeHistoryFromTasks(nodeOrId)) return [];
         nodeId = nodeOrId.id;
+        mediaType = nodeOrId.type === CanvasNodeType.Video ? "video" : "image";
         if (nodeOrId.metadata?.imageHistoryResetAt) {
             const parsedEpoch = Date.parse(nodeOrId.metadata.imageHistoryResetAt);
             if (Number.isFinite(parsedEpoch)) resetEpochMs = parsedEpoch;
@@ -136,7 +173,7 @@ export function discoverNodeImageHistoryFromTasks(
     });
     const out: CanvasImageHistoryItem[] = [];
     for (const task of sortedTasks) {
-        out.push(...historyItemsFromTask(task, nodeId, resetEpochMs));
+        out.push(...historyItemsFromTask(task, nodeId, resetEpochMs, mediaType));
     }
     return out;
 }

@@ -1,15 +1,15 @@
 import { create } from "zustand";
 
 import {
-    fetchPointsSummary,
-    type PointsSummary,
+    fetchPointsPanel,
+    type PointsPanel,
 } from "./points-api";
 
 export const YUNDASHI_POINTS_REFRESH_EVENT = "yundashi:points-refresh";
 
 type PointsStoreState = {
     accountId: string | null;
-    summary: PointsSummary | null;
+    panel: PointsPanel | null;
     loading: boolean;
     stale: boolean;
     error: string | null;
@@ -17,19 +17,19 @@ type PointsStoreState = {
     ledgerModalOpen: boolean;
     orderModalOpen: boolean;
     syncAccount: (accountId: string | null) => void;
-    refreshSummary: (options?: { force?: boolean; silent?: boolean }) => Promise<PointsSummary | null>;
-    applySummary: (summary: PointsSummary) => void;
+    refreshPanel: (options?: { force?: boolean; silent?: boolean }) => Promise<PointsPanel | null>;
+    applyPanel: (panel: PointsPanel) => void;
     setLedgerModalOpen: (open: boolean) => void;
     setOrderModalOpen: (open: boolean) => void;
     reset: () => void;
 };
 
-let inflightPromise: Promise<PointsSummary | null> | null = null;
+let inflightPromise: Promise<PointsPanel | null> | null = null;
 const MIN_REFRESH_GAP_MS = 2_000;
 
 export const useYundashiPointsStore = create<PointsStoreState>((set, get) => ({
     accountId: null,
-    summary: null,
+    panel: null,
     loading: false,
     stale: false,
     error: null,
@@ -46,20 +46,20 @@ export const useYundashiPointsStore = create<PointsStoreState>((set, get) => ({
         }
         set({
             accountId: nextAccountId,
-            summary: null,
+            panel: null,
             stale: false,
             error: null,
             lastFetchedAt: 0,
         });
-        void get().refreshSummary({ force: true, silent: true });
+        void get().refreshPanel({ force: true, silent: true });
     },
 
-    refreshSummary: async (options) => {
+    refreshPanel: async (options) => {
         const force = Boolean(options?.force);
         const now = Date.now();
         const state = get();
-        if (!force && state.summary && now - state.lastFetchedAt < MIN_REFRESH_GAP_MS) {
-            return state.summary;
+        if (!force && state.panel && now - state.lastFetchedAt < MIN_REFRESH_GAP_MS) {
+            return state.panel;
         }
         if (inflightPromise) return inflightPromise;
 
@@ -70,12 +70,11 @@ export const useYundashiPointsStore = create<PointsStoreState>((set, get) => ({
         }
 
         const targetAccountId = get().accountId;
-        inflightPromise = fetchPointsSummary({ refresh: force })
+        inflightPromise = fetchPointsPanel({ refresh: force })
             .then((data) => {
-                // 切号或登出后丢弃过期响应
                 if (get().accountId !== targetAccountId) return null;
                 set({
-                    summary: data,
+                    panel: data,
                     loading: false,
                     stale: Boolean(data.stale),
                     error: null,
@@ -85,8 +84,7 @@ export const useYundashiPointsStore = create<PointsStoreState>((set, get) => ({
             })
             .catch((err) => {
                 if (get().accountId !== targetAccountId) return null;
-                // 防归零：请求失败时保留上一次可信 summary，仅标记 stale=true
-                const prev = get().summary;
+                const prev = get().panel;
                 set({
                     loading: false,
                     stale: Boolean(prev),
@@ -101,10 +99,10 @@ export const useYundashiPointsStore = create<PointsStoreState>((set, get) => ({
         return inflightPromise;
     },
 
-    applySummary: (summary) => {
+    applyPanel: (panel) => {
         set({
-            summary,
-            stale: Boolean(summary.stale),
+            panel,
+            stale: Boolean(panel.stale),
             error: null,
             lastFetchedAt: Date.now(),
         });
@@ -116,7 +114,7 @@ export const useYundashiPointsStore = create<PointsStoreState>((set, get) => ({
     reset: () => {
         set({
             accountId: null,
-            summary: null,
+            panel: null,
             loading: false,
             stale: false,
             error: null,

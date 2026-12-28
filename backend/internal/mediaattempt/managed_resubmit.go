@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"infinite-canvas/backend/internal/beeftv"
 	"infinite-canvas/backend/internal/model"
+	"infinite-canvas/backend/internal/repository"
 	localtask "infinite-canvas/backend/internal/task"
+
+	"gorm.io/gorm"
 )
 
 // managedRecoveryCollectWait 是一次恢复里等待托管任务结果的上限。
@@ -33,12 +37,24 @@ func (s *Service) ResolveMissingManagedSubmission(ctx context.Context, task mode
 	if task.BeefUsageState != nil || task.BeefBillingState != nil || task.BeefReconcileDeadline != nil {
 		return "", false, nil
 	}
+	if strings.TrimSpace(task.ProviderRequestID) == "" && repository.IsDefiniteRejectionErrorCode(task.ErrorCode) {
+		return localtask.RecoveryNoResult, false, nil
+	}
 	attempt, err := s.repo.LatestRouteAttempt(task.ID)
 	if err != nil || attempt == nil || attempt.RouteRun != task.RouteRun {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return localtask.RecoveryUnrecoverable, false, nil
+		}
 		return "", false, err
+	}
+	if attempt.DispatchState == "rejected_no_job" || attempt.DispatchState == "not_sent" {
+		return localtask.RecoveryNoResult, false, nil
 	}
 	row, err := s.repo.ImageSubmission(attempt.ID, task.ID, task.UserID)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return localtask.RecoveryUnrecoverable, false, nil
+		}
 		return "", false, err
 	}
 	if FrozenRequestExpired(row) {

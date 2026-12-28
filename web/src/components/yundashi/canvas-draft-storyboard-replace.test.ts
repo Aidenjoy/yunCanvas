@@ -1,10 +1,21 @@
 // @ts-nocheck
 import { describe, expect, spyOn, test } from "bun:test";
 
-import { applyInitialReplacementUploadPlaceholder, buildSettledUploadNodeMetadata } from "@/lib/canvas/canvas-file-upload";
+import {
+    applyDecodedUploadPlaceholder,
+    applyInitialReplacementUploadPlaceholder,
+    buildSettledUploadedCanvasNode,
+    buildSettledUploadNodeMetadata,
+} from "@/lib/canvas/canvas-file-upload";
+import { canCanvasNodeAcceptGenerationTask } from "@/lib/canvas/canvas-generation-task-identity";
 import { UPLOAD_REPLACEMENT_RESET_KEYS } from "@/lib/canvas/canvas-node-metadata-contract";
+import { canOpenCanvasNodePromptPanel, normalizeCanvasMediaNodeSemantics } from "@/lib/canvas/canvas-node-semantics";
+import { canNodeAcceptInputConnection, getNodeGenerationMode } from "@/lib/canvas/node-registry";
+import "@/lib/canvas/node-registry/definitions/builtin-nodes";
 import { http } from "@/services/api/request";
+import { CanvasNodeType } from "@/types/canvas";
 import { applyAgentDraftToCanvas } from "./canvas-ai-tools-api";
+import { resolveReplacedMediaMetadata } from "./yundashi-node-history-utils";
 
 describe("image replacement preserves prompt, model params, and references", () => {
     test("UPLOAD_REPLACEMENT_RESET_KEYS no longer clears prompt, model, or references", () => {
@@ -66,6 +77,139 @@ describe("image replacement preserves prompt, model params, and references", () 
         const next = applyInitialReplacementUploadPlaceholder(nodes as any, "img-1", "att-2");
         expect(next[0].metadata?.size).toBe("16:9");
         expect(next[0].metadata?.prompt).toBe("rain");
+    });
+
+    test("full upload replacement pipeline (toolbar/drop/paste/reference) keeps Composer, prompt, references, input port, and imageHistory on generated nodes", () => {
+        const originalGeneratedNode = {
+            id: "img-gen-1",
+            type: CanvasNodeType.Image,
+            title: "镜头5 首帧",
+            position: { x: 200, y: 120 },
+            width: 320,
+            height: 180,
+            metadata: {
+                nodeRole: "result" as const,
+                resultOrigin: "generated" as const,
+                content: "/api/resources/res-old-gen/file",
+                storageKey: "resource:res-old-gen",
+                prompt: "雨夜天台，赛博霓虹",
+                composerContent: "参考角色 @图1 雨夜天台，赛博霓虹",
+                model: "doubao-seedream-4.0",
+                size: "16:9",
+                quality: "2K",
+                references: [{ id: "ref-1", nodeId: "node-char-1", label: "图1" }],
+                taskId: "task-old-1",
+                status: "success" as const,
+            },
+        };
+        const incomingConnections = [{ id: "conn-1", fromNodeId: "node-char-1", toNodeId: "img-gen-1" }];
+
+        // Stage 1: initial replacement placeholder (before decode)
+        const stage1 = applyInitialReplacementUploadPlaceholder([originalGeneratedNode as any], "img-gen-1", "att-full-1")[0]!;
+        expect(canOpenCanvasNodePromptPanel(stage1)).toBe(true);
+        expect(stage1.metadata?.nodeRole).toBe("generator");
+        expect(stage1.metadata?.resultOrigin).toBe("upload");
+        expect(stage1.metadata?.prompt).toBe("雨夜天台，赛博霓虹");
+        expect(stage1.metadata?.composerContent).toBe("参考角色 @图1 雨夜天台，赛博霓虹");
+        expect(stage1.metadata?.references).toEqual([{ id: "ref-1", nodeId: "node-char-1", label: "图1" }]);
+
+        // Stage 2: decoded placeholder
+        const decodedPlaceholder = {
+            id: "img-gen-1",
+            type: CanvasNodeType.Image,
+            title: "replacement",
+            position: { x: 200, y: 120 },
+            width: 360,
+            height: 202,
+            metadata: { fileUpload: "uploading" as const, naturalWidth: 1920, naturalHeight: 1080 },
+        };
+        const stage2 = applyDecodedUploadPlaceholder([stage1], decodedPlaceholder as any, "att-full-1", "img-gen-1")[0]!;
+        expect(canOpenCanvasNodePromptPanel(stage2)).toBe(true);
+        expect(stage2.metadata?.nodeRole).toBe("generator");
+        expect(stage2.metadata?.resultOrigin).toBe("upload");
+
+        // Stage 3: settled uploaded node
+        const settled = buildSettledUploadedCanvasNode(
+            stage2,
+            { type: CanvasNodeType.Image, title: "replacement" },
+            {
+                content: "/api/resources/res-new-upload/file",
+                storageKey: "resource:res-new-upload",
+                naturalWidth: 1920,
+                naturalHeight: 1080,
+                mimeType: "image/png",
+                status: "success",
+            },
+            { replace: true, attemptId: "att-full-1" },
+        );
+
+        // Stage 4: simulate page reload / snapshot normalization
+        const normalized = normalizeCanvasMediaNodeSemantics(settled);
+
+        expect(normalized.metadata?.content).toBe("/api/resources/res-new-upload/file");
+        expect(normalized.metadata?.prompt).toBe("雨夜天台，赛博霓虹");
+        expect(normalized.metadata?.composerContent).toBe("参考角色 @图1 雨夜天台，赛博霓虹");
+        expect(normalized.metadata?.model).toBe("doubao-seedream-4.0");
+        expect(normalized.metadata?.size).toBe("16:9");
+        expect(normalized.metadata?.quality).toBe("2K");
+        expect(normalized.metadata?.references).toEqual([{ id: "ref-1", nodeId: "node-char-1", label: "图1" }]);
+        expect(normalized.metadata?.imageHistoryResetAt).toBeUndefined();
+        expect(normalized.metadata?.imageHistory?.length).toBeGreaterThanOrEqual(2);
+        expect(incomingConnections[0].toNodeId).toBe(normalized.id);
+
+        // Critical UI visibility checks: Composer, generation mode, and input port all stay active
+        expect(canOpenCanvasNodePromptPanel(normalized)).toBe(true);
+        expect(getNodeGenerationMode(normalized)).toBe("image");
+        expect(canNodeAcceptInputConnection(normalized)).toBe(true);
+
+        // Old cancelled task still cannot overwrite the replaced image (resultOrigin remains "upload")
+        expect(normalized.metadata?.resultOrigin).toBe("upload");
+        expect(canCanvasNodeAcceptGenerationTask(normalized, { id: "task-old-1", status: "succeeded" } as any)).toBe(false);
+    });
+
+    test("URL import replacement preserves generator role on generated nodes, while pure uploaded nodes stay non-generator", () => {
+        const generatedNode = {
+            id: "img-gen-url",
+            type: CanvasNodeType.Image,
+            metadata: {
+                nodeRole: "result" as const,
+                resultOrigin: "generated" as const,
+                prompt: "水墨山水",
+                composerContent: "参考 @图1 水墨山水",
+                references: [{ id: "ref-u1", nodeId: "src-1", label: "图1" }],
+                content: "/api/resources/res-gen/file",
+            },
+        };
+        const importedReplacedMeta = resolveReplacedMediaMetadata(
+            generatedNode as any,
+            "imported",
+            buildSettledUploadNodeMetadata(generatedNode.metadata as any, { content: "https://cdn.example.com/new.png", status: "success" }, { replace: true, attemptId: "att-url-1" }),
+        );
+        const importedReplacedNode = normalizeCanvasMediaNodeSemantics({ ...generatedNode, metadata: importedReplacedMeta } as any);
+        expect(canOpenCanvasNodePromptPanel(importedReplacedNode)).toBe(true);
+        expect(importedReplacedNode.metadata?.resultOrigin).toBe("imported");
+        expect(importedReplacedNode.metadata?.prompt).toBe("水墨山水");
+        expect(importedReplacedNode.metadata?.references).toEqual([{ id: "ref-u1", nodeId: "src-1", label: "图1" }]);
+
+        // Pure static uploaded asset without composer/references remains a non-generator asset card
+        const pureUploadNode = {
+            id: "img-pure-upload",
+            type: CanvasNodeType.Image,
+            metadata: {
+                nodeRole: "result" as const,
+                resultOrigin: "upload" as const,
+                content: "/api/resources/res-up-1/file",
+                prompt: "photo.png",
+            },
+        };
+        const pureReplacedMeta = resolveReplacedMediaMetadata(
+            pureUploadNode as any,
+            "upload",
+            buildSettledUploadNodeMetadata(pureUploadNode.metadata as any, { content: "/api/resources/res-up-2/file", status: "success" }, { replace: true, attemptId: "att-up-2" }),
+        );
+        const pureReplacedNode = normalizeCanvasMediaNodeSemantics({ ...pureUploadNode, metadata: pureReplacedMeta } as any);
+        expect(pureReplacedNode.metadata?.nodeRole).toBe("result");
+        expect(canOpenCanvasNodePromptPanel(pureReplacedNode)).toBe(false);
     });
 
     test("applyAgentDraftToCanvas reads real result.canvas.revision and chains expectedRevision 1 -> 2 -> 3", async () => {

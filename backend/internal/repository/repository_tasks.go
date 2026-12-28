@@ -296,13 +296,18 @@ func (r *Repository) UpdateTaskTerminalState(id string, owner string, expected m
 		}
 		diagnosticJSON = string(data)
 	}
+	updates := map[string]any{
+		"status": status, "stage": stage, "error": errorText, "error_code": errorCode, "completed_at": &completedAt,
+		"failure_diagnostics": diagnosticJSON,
+		"lease_owner":         "", "lease_expires_at": nil, "updated_at": completedAt,
+	}
+	if status == model.TaskStatusFailed && stage != "submission_unknown" && IsDefiniteRejectionErrorCode(errorCode) {
+		updates["next_poll_at"] = nil
+		updates["recovery_outcome"] = gorm.Expr("CASE WHEN COALESCE(provider_request_id, '') = '' AND beef_usage_state IS NULL AND beef_billing_state IS NULL AND (recovery_outcome IS NULL OR recovery_outcome = '') THEN 'no_result' ELSE recovery_outcome END")
+	}
 	result := r.taskLeaseWriter(r.db.Model(&model.Task{}), owner).
 		Where("id = ? AND status = ?", id, expected).
-		Updates(map[string]any{
-			"status": status, "stage": stage, "error": errorText, "error_code": errorCode, "completed_at": &completedAt,
-			"failure_diagnostics": diagnosticJSON,
-			"lease_owner":         "", "lease_expires_at": nil, "updated_at": completedAt,
-		})
+		Updates(updates)
 	if result.RowsAffected == 1 && result.Error == nil {
 		r.notifyTaskChanged(id)
 	}

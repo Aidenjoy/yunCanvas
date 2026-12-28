@@ -7,6 +7,7 @@ import (
 
 	"infinite-canvas/backend/internal/beeftv"
 	"infinite-canvas/backend/internal/kernel"
+	"infinite-canvas/backend/internal/yundashi"
 
 	"github.com/gin-gonic/gin"
 )
@@ -79,7 +80,12 @@ func RegisterBeefTVConnectionRoutes(r *gin.RouterGroup, connections beefTVConnec
 			ok(c, summary)
 			return
 		}
-		ok(c, connection.Status())
+		summary := connection.Status()
+		if summary.State == "connected" && yundashi.ActiveSessionExpired() {
+			_, _ = connection.RefreshBalance(c.Request.Context())
+			summary = connection.Status()
+		}
+		ok(c, summary)
 	})
 	r.GET("/beeftv/connection/topup/info", func(c *gin.Context) {
 		if _, err := workspaceForLocalRequest(c, connections); err != nil {

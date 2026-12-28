@@ -5,63 +5,27 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestTopupFlowWithUTokenDesktopAuth(t *testing.T) {
-	var payCalls atomic.Int32
-	var orderStatus atomic.Value
-	orderStatus.Store("pending")
-
 	utokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer desktop-tok-123" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop-auth/topup/info":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"success": true,
-				"data": map[string]any{
-					"enable_online_topup": true,
-					"pay_methods": []map[string]any{
-						{"name": "支付宝", "type": "alipay"},
-						{"name": "微信支付", "type": "wxpay"},
-					},
-					"min_topup": 10,
-				},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop-auth/pay":
-			n := payCalls.Add(1)
-			outTradeNo := "USR1NOabc123"
-			if n > 1 {
-				outTradeNo = "USR1NOabc124"
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"message": "success",
-				"url":     "https://pay.example.com/submit.php",
-				"data": map[string]any{
-					"out_trade_no": outTradeNo,
-					"money":        "50.00",
-					"type":         "wxpay",
-					"sign":         "sig-xyz",
-				},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop-auth/topup/USR1NOabc123":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"success": true,
-				"data": map[string]any{
-					"status": orderStatus.Load().(string),
-				},
-			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop-auth/balance":
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success": true,
 				"data": map[string]any{
-					"balance_cny": "150.00",
-					"quota":       75000000,
+					"points":             120,
+					"frozen_points":      10,
+					"utoken_balance":     nil,
+					"wallet_balance":     120,
+					"wallet_quota":       120,
+					"quota_display_type": "TOKENS",
 				},
 			})
 		default:
@@ -74,116 +38,77 @@ func TestTopupFlowWithUTokenDesktopAuth(t *testing.T) {
 		origin:     "http://127.0.0.1:43210",
 		contract:   RuntimeContract{CanvasBaseURL: utokenSrv.URL},
 		httpClient: utokenSrv.Client(),
-		session:    &persistedSession{DesktopToken: "desktop-tok-123"},
+		session:    &persistedSession{DesktopToken: "desktop-tok-123", UserID: 7, Username: "alice"},
+	}
+	b.catalog = newCatalogCache(b)
+
+	// 1. Connection returns integer points without balance_cny, ¥, or 500000
+	connRec := httptest.NewRecorder()
+	b.handleGetConnection(connRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/connection", nil))
+	if connRec.Code != http.StatusOK {
+		t.Fatalf("connection status = %d, body = %s", connRec.Code, connRec.Body.String())
+	}
+	connBody := connRec.Body.String()
+	for _, forbidden := range []string{"balance_cny", "500000", "¥"} {
+		if strings.Contains(connBody, forbidden) {
+			t.Fatalf("connection body must not contain %q: %s", forbidden, connBody)
+		}
+	}
+	var connRes map[string]any
+	if err := json.Unmarshal(connRec.Body.Bytes(), &connRes); err != nil {
+		t.Fatalf("unmarshal connection: %v", err)
+	}
+	if connRes["points"] != float64(120) || connRes["frozen_points"] != float64(10) || connRes["quota_display_type"] != "POINTS" {
+		t.Fatalf("unexpected points payload: %+v", connRes)
 	}
 
-	// 1. Topup info
-	infoReq := httptest.NewRequest(http.MethodGet, "/v1/beeftv/topup/info", nil)
+	// 2. Legacy topup/info reports POINTS mode with online RMB topup disabled
 	infoRec := httptest.NewRecorder()
-	b.handleTopupInfo(infoRec, infoReq)
+	b.handleTopupInfo(infoRec, httptest.NewRequest(http.MethodGet, "/v1/beeftv/topup/info", nil))
 	if infoRec.Code != http.StatusOK {
 		t.Fatalf("info status = %d, body = %s", infoRec.Code, infoRec.Body.String())
+	}
+	infoBody := infoRec.Body.String()
+	if strings.Contains(infoBody, "balance_cny") || strings.Contains(infoBody, "¥") {
+		t.Fatalf("topup/info must not leak RMB fields: %s", infoBody)
 	}
 	var infoRes struct {
 		Success bool `json:"success"`
 		Data    struct {
-			MinTopup   int `json:"min_topup"`
-			PayMethods []struct {
-				Type string `json:"type"`
-			} `json:"pay_methods"`
+			Currency          string `json:"currency"`
+			EnableOnlineTopup bool   `json:"enable_online_topup"`
+			Points            int64  `json:"points"`
+			FrozenPoints      int64  `json:"frozen_points"`
+			ShopEndpoint      string `json:"shop_endpoint"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(infoRec.Body.Bytes(), &infoRes); err != nil {
 		t.Fatalf("unmarshal info: %v", err)
 	}
-	if !infoRes.Success || infoRes.Data.MinTopup != 10 || len(infoRes.Data.PayMethods) != 2 {
-		t.Fatalf("unexpected info: %+v", infoRes)
+	if !infoRes.Success || infoRes.Data.Currency != "POINTS" || infoRes.Data.EnableOnlineTopup || infoRes.Data.Points != 120 || infoRes.Data.FrozenPoints != 10 || infoRes.Data.ShopEndpoint == "" {
+		t.Fatalf("unexpected points topup/info: %+v", infoRes)
 	}
 
-	// 2. Create topup order with amount=50
-	req := httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/checkout", strings.NewReader(`{"payment_method":"wxpay","amount":50}`))
-	rec := httptest.NewRecorder()
-	b.handleTopupCheckout(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("checkout status = %d, body = %s", rec.Code, rec.Body.String())
+	// 3. Legacy RMB checkout & reconcile return 410 Gone directing to points shop/orders
+	checkoutRec := httptest.NewRecorder()
+	b.handleTopupCheckout(checkoutRec, httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/checkout", strings.NewReader(`{"payment_method":"wxpay","amount":50}`)))
+	if checkoutRec.Code != http.StatusGone {
+		t.Fatalf("checkout status = %d, want 410 (body=%s)", checkoutRec.Code, checkoutRec.Body.String())
 	}
-	var res struct {
-		Success bool `json:"success"`
-		Data    struct {
-			TradeNo       string `json:"trade_no"`
-			PaymentMethod string `json:"payment_method"`
-			CheckoutURL   string `json:"checkout_url"`
-			Amount        struct {
-				Currency string `json:"currency"`
-				Value    string `json:"value"`
-			} `json:"amount"`
-			Credit struct {
-				Currency string `json:"currency"`
-				Value    string `json:"value"`
-			} `json:"credit"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatalf("unmarshal checkout: %v", err)
-	}
-	if !res.Success || res.Data.TradeNo != "USR1NOabc123" {
-		t.Fatalf("unexpected trade_no: %+v", res.Data)
-	}
-	if res.Data.PaymentMethod != "wxpay" || res.Data.Amount.Currency != "CNY" || res.Data.Amount.Value != "50.00" || res.Data.Credit.Value != "50.00" {
-		t.Fatalf("unexpected amount/credit: %+v", res.Data)
-	}
-	if res.Data.CheckoutURL != "http://127.0.0.1:43210/api/payments/enterprise/topup-launch?trade_no=USR1NOabc123" {
-		t.Fatalf("unexpected checkout_url: %s", res.Data.CheckoutURL)
+	reconcileRec := httptest.NewRecorder()
+	b.handleTopupReconcile(reconcileRec, httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/reconcile", strings.NewReader(`{"trade_no":"USR1NOabc123"}`)))
+	if reconcileRec.Code != http.StatusGone {
+		t.Fatalf("reconcile status = %d, want 410 (body=%s)", reconcileRec.Code, reconcileRec.Body.String())
 	}
 
-	// 3. Reopen by trade_no creates a fresh UToken order (avoids Epay 40900 duplicate out_trade_no)
-	req2 := httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/checkout", strings.NewReader(`{"payment_method":"wxpay","trade_no":"USR1NOabc123"}`))
-	rec2 := httptest.NewRecorder()
-	b.handleTopupCheckout(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("reopen status = %d", rec2.Code)
+	// 4. Legacy pricing/estimate never emits ¥
+	estRec := httptest.NewRecorder()
+	b.handlePricingEstimate(estRec, httptest.NewRequest(http.MethodPost, "/v1/pricing/estimate", strings.NewReader(`{"targets":[{"model":"gpt-4o","kind":"image","count":1}]}`)))
+	if estRec.Code != http.StatusOK {
+		t.Fatalf("estimate status = %d, body = %s", estRec.Code, estRec.Body.String())
 	}
-	var res2 struct {
-		Success bool `json:"success"`
-		Data    struct {
-			TradeNo     string `json:"trade_no"`
-			CheckoutURL string `json:"checkout_url"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(rec2.Body.Bytes(), &res2); err != nil {
-		t.Fatalf("unmarshal reopen: %v", err)
-	}
-	if !res2.Success || res2.Data.TradeNo != "USR1NOabc124" {
-		t.Fatalf("expected fresh trade_no USR1NOabc124 on reopen, got %+v", res2.Data)
-	}
-	if payCalls.Load() != 2 {
-		t.Fatalf("expected 2 pay calls, got %d", payCalls.Load())
-	}
-
-	// 4. Launch renders auto-submitting epay POST form
-	launchReq := httptest.NewRequest(http.MethodGet, "/api/payments/enterprise/topup-launch?trade_no=USR1NOabc123", nil)
-	launchRec := httptest.NewRecorder()
-	b.handleTopupLaunch(launchRec, launchReq)
-	if launchRec.Code != http.StatusOK {
-		t.Fatalf("launch status = %d", launchRec.Code)
-	}
-	htmlBody := launchRec.Body.String()
-	if !strings.Contains(htmlBody, `action="https://pay.example.com/submit.php"`) || !strings.Contains(htmlBody, `name="sign" value="sig-xyz"`) {
-		t.Fatalf("unexpected launch html: %s", htmlBody)
-	}
-
-	// 5. Reconcile pending -> paid
-	recPending := httptest.NewRecorder()
-	b.handleTopupReconcile(recPending, httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/reconcile", strings.NewReader(`{"trade_no":"USR1NOabc123"}`)))
-	if !strings.Contains(recPending.Body.String(), `"status":"pending"`) {
-		t.Fatalf("expected pending, got %s", recPending.Body.String())
-	}
-
-	orderStatus.Store("success")
-	recPaid := httptest.NewRecorder()
-	b.handleTopupReconcile(recPaid, httptest.NewRequest(http.MethodPost, "/v1/beeftv/topup/reconcile", strings.NewReader(`{"trade_no":"USR1NOabc123"}`)))
-	if !strings.Contains(recPaid.Body.String(), `"status":"success"`) || !strings.Contains(recPaid.Body.String(), `"credited":true`) {
-		t.Fatalf("expected success, got %s", recPaid.Body.String())
+	if strings.Contains(estRec.Body.String(), "¥") {
+		t.Fatalf("pricing/estimate must not contain ¥: %s", estRec.Body.String())
 	}
 }
 

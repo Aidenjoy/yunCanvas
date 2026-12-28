@@ -10,6 +10,8 @@ import {
     type ArkListedAssetItem,
 } from "./ark-assets-api";
 import { uploadYundashiSourceAsset } from "./source-assets-api";
+import { notifyYundashiSessionExpired, YUNDASHI_SESSION_EXPIRED_EVENT } from "./yundashi-session-events";
+import { yundashiToast } from "./yundashi-toast";
 
 const ARK_POLL_INTERVALS_MS = [3000, 5000, 10000] as const;
 const ARK_POLL_MAX_DURATION_MS = 10 * 60 * 1000;
@@ -32,7 +34,7 @@ type YundashiArkAssetsPanelProps = {
 };
 
 export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset }: YundashiArkAssetsPanelProps) {
-    const { message, modal } = App.useApp();
+    const { modal } = App.useApp();
     const { connect } = useBeefTVConnection();
     const [items, setItems] = useState<ArkListedAssetItem[]>([]);
     const [unauthenticated, setUnauthenticated] = useState(false);
@@ -40,7 +42,34 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
     const [submitting, setSubmitting] = useState(false);
     const [urlInput, setUrlInput] = useState("");
     const [pollTimedOut, setPollTimedOut] = useState(false);
+    const [errorBanner, setErrorBanner] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const errorTimerRef = useRef<number | null>(null);
+
+    const showVisibleError = useCallback((msg: string) => {
+        setErrorBanner(msg);
+        if (errorTimerRef.current !== null) {
+            window.clearTimeout(errorTimerRef.current);
+        }
+        errorTimerRef.current = window.setTimeout(() => {
+            setErrorBanner(null);
+            errorTimerRef.current = null;
+        }, 6000);
+    }, []);
+
+    useEffect(() => {
+        const onExpired = () => {
+            setUnauthenticated(true);
+            setItems([]);
+        };
+        window.addEventListener(YUNDASHI_SESSION_EXPIRED_EVENT, onExpired);
+        return () => {
+            window.removeEventListener(YUNDASHI_SESSION_EXPIRED_EVENT, onExpired);
+            if (errorTimerRef.current !== null) {
+                window.clearTimeout(errorTimerRef.current);
+            }
+        };
+    }, []);
     const pollTimerRef = useRef<number | null>(null);
     const pollStartedAtRef = useRef<number | null>(null);
     const pollStepRef = useRef(0);
@@ -72,13 +101,16 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
             if (isArkUnauthenticatedError(err)) {
                 setUnauthenticated(true);
                 setItems([]);
+                notifyYundashiSessionExpired();
             } else {
-                message.error(err instanceof Error ? err.message : "加载方舟素材库失败");
+                const msg = err instanceof Error ? err.message : "加载方舟素材库失败";
+                showVisibleError(msg);
+                yundashiToast.error(msg);
             }
         } finally {
             setLoading(false);
         }
-    }, [fetchList, message]);
+    }, [fetchList, showVisibleError]);
 
     useEffect(() => {
         if (!authenticated) return;
@@ -139,18 +171,26 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
         if (submitting) return;
         const trimmed = urlInput.trim();
         if (!trimmed) {
-            message.warning("请输入公网可访问的图片地址");
+            yundashiToast.warning("请输入公网可访问的图片地址");
             return;
         }
         setSubmitting(true);
         try {
             await syncYundashiArkAsset({ url: trimmed, assetType: "Image" });
-            message.success("已提交方舟素材审核");
+            yundashiToast.success("已提交方舟素材审核");
             setUrlInput("");
             resetPollWindow();
             await load();
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "提交方舟素材失败");
+            if (isArkUnauthenticatedError(err)) {
+                setUnauthenticated(true);
+                setItems([]);
+                notifyYundashiSessionExpired();
+            } else {
+                const msg = err instanceof Error ? err.message : "提交方舟素材失败";
+                showVisibleError(msg);
+                yundashiToast.error(msg);
+            }
         } finally {
             setSubmitting(false);
         }
@@ -175,11 +215,19 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                         name: file.name,
                         assetType: "Image",
                     });
-                    message.success(`已提交「${file.name}」进行方舟素材审核`);
+                    yundashiToast.success(`已提交「${file.name}」进行方舟素材审核`);
                     resetPollWindow();
                     await load();
                 } catch (err) {
-                    message.error(err instanceof Error ? err.message : "上传到方舟素材库失败");
+                    if (isArkUnauthenticatedError(err)) {
+                        setUnauthenticated(true);
+                        setItems([]);
+                        notifyYundashiSessionExpired();
+                    } else {
+                        const msg = err instanceof Error ? err.message : "上传到方舟素材库失败";
+                        showVisibleError(msg);
+                        yundashiToast.error(msg);
+                    }
                 } finally {
                     setSubmitting(false);
                 }
@@ -195,9 +243,9 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
         }
         try {
             await navigator.clipboard.writeText(uri);
-            message.success(`已复制 ${uri}，请在视频节点切换为「参考生成」并绑定为参考图`);
+            yundashiToast.success(`已复制 ${uri}，请在视频节点切换为「参考生成」并绑定为参考图`);
         } catch {
-            message.info(`请手动复制引用标识：${uri}`);
+            yundashiToast.info(`请手动复制引用标识：${uri}`);
         }
     };
 
@@ -224,6 +272,23 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
 
     return (
         <div className="flex flex-col gap-4">
+            {errorBanner ? (
+                <div
+                    role="alert"
+                    data-testid="yundashi-ark-error-alert"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/12 px-3 py-2 text-xs font-medium text-red-500 dark:text-red-300"
+                >
+                    <span>{errorBanner}</span>
+                    <button
+                        type="button"
+                        aria-label="关闭错误提示"
+                        className="shrink-0 opacity-75 hover:opacity-100"
+                        onClick={() => setErrorBanner(null)}
+                    >
+                        ×
+                    </button>
+                </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-3">
                 <input
                     ref={fileInputRef}
@@ -318,11 +383,13 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                                                     ...(item.Model ? { model: item.Model } : {}),
                                                     forceRetry: true,
                                                 });
-                                                message.success("已重新提交方舟素材审核");
+                                                yundashiToast.success("已重新提交方舟素材审核");
                                                 resetPollWindow();
                                                 await load();
                                             } catch (err) {
-                                                message.error(err instanceof Error ? err.message : "重新提交审核失败");
+                                                const msg = err instanceof Error ? err.message : "重新提交审核失败";
+                                                showVisibleError(msg);
+                                                yundashiToast.error(msg);
                                             } finally {
                                                 setSubmitting(false);
                                             }
@@ -339,9 +406,11 @@ export function YundashiArkAssetsPanel({ authenticated = true, onSelectArkAsset 
                                         try {
                                             await removeLocalYundashiArkAsset(item.Id);
                                             setItems((prev) => prev.filter((x) => x.Id !== item.Id));
-                                            message.success("已移除本地缓存记录");
+                                            yundashiToast.success("已移除本地缓存记录");
                                         } catch (err) {
-                                            message.error(err instanceof Error ? err.message : "移除本地记录失败");
+                                            const msg = err instanceof Error ? err.message : "移除本地记录失败";
+                                            showVisibleError(msg);
+                                            yundashiToast.error(msg);
                                         }
                                     }}
                                 >

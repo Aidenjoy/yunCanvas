@@ -16,7 +16,7 @@ import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { isCanvasMediaNode, mediaResultMetadata } from "@/lib/canvas/canvas-node-semantics";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
-import { archiveMediaOnUploadReplace } from "@/components/yundashi/yundashi-node-history-utils";
+import { archiveMediaOnUploadReplace, resolveReplacedMediaMetadata } from "@/components/yundashi/yundashi-node-history-utils";
 
 export {
     clearReplacedGenerationTaskMetadata,
@@ -172,7 +172,7 @@ export function applyInitialReplacementUploadPlaceholder(
         return {
             ...item,
             metadata: isCanvasMediaNode(item)
-                ? mediaResultMetadata("upload", baseMeta)
+                ? resolveReplacedMediaMetadata(item, "upload", baseMeta)
                 : { ...baseMeta, resultOrigin: "upload" },
         };
     });
@@ -210,7 +210,7 @@ export function applyDecodedUploadPlaceholder(
             width: keepManualResize ? item.width : uploadPlaceholder.width,
             height: keepManualResize ? item.height : uploadPlaceholder.height,
             metadata: isCanvasMediaNode(item)
-                ? mediaResultMetadata("upload", nextMeta)
+                ? resolveReplacedMediaMetadata(item, "upload", nextMeta)
                 : { ...nextMeta, resultOrigin: "upload" },
         };
     });
@@ -247,7 +247,7 @@ export function buildSettledUploadedCanvasNode(
             : {}),
         metadata: placeholder.type === CanvasNodeType.Text
             ? { ...settledMetadata, resultOrigin: "upload" }
-            : mediaResultMetadata("upload", settledMetadata),
+            : (options.replace ? resolveReplacedMediaMetadata(currentNode, "upload", settledMetadata) : mediaResultMetadata("upload", settledMetadata)),
     };
 }
 
