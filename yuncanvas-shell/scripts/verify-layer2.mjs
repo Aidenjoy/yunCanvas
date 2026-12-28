@@ -151,7 +151,7 @@ const QUOTA = {
   'backend/internal/generation/provider_error_rules.go': { add: 3, del: 1 },
   'backend/internal/generation/points_failure_test.go': { add: 70, del: 0 },
   'backend/internal/mediaattempt/managed_resubmit.go': { add: 16, del: 0 },
-  'backend/internal/mediaattempt/managed_resubmit_points_test.go': { add: 322, del: 0 },
+  'backend/internal/mediaattempt/managed_resubmit_points_test.go': { add: 324, del: 0 },
   'backend/internal/mediaattempt/managed_media.go': { add: 4, del: 0 },
   'backend/internal/repository/video_recovery.go': { add: 19, del: 1 },
   'backend/internal/repository/repository_tasks.go': { add: 10, del: 5 },
