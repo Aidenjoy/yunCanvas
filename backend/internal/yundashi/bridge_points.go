@@ -152,8 +152,8 @@ type PointsUpstreamError struct {
 }
 
 type CashierLaunchRequest struct {
-	Scene  string `json:"scene"`  // "mall" | "membership" | "topup"
-	Source string `json:"source"` // "topbar" | "error_402" | "ledger"
+	Scene  string `json:"scene"`  // "mall" | "membership" | "topup" | "orders"
+	Source string `json:"source"` // "topbar" | "error_402" | "ledger" | "account"
 }
 
 type CashierLaunchData struct {
@@ -622,12 +622,21 @@ func (pm *pointsManager) doCanvasPointsUpstream(ctx context.Context, method, pat
 		return pm.bridge.sessionHTTPClient().Do(req)
 	}
 
+	if u, parseErr := url.Parse(pm.bridge.apiURL(path)); parseErr == nil {
+		pm.bridge.mu.RLock()
+		jar := pm.bridge.jar
+		pm.bridge.mu.RUnlock()
+		if jar == nil || len(jar.Cookies(u)) == 0 {
+			_ = pm.bridge.refreshSessionCookie(ctx)
+		}
+	}
+
 	resp, err := doOnce()
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		if refreshErr := pm.bridge.refreshSessionCookie(ctx); refreshErr == nil {
+		if refreshErr := pm.bridge.refreshSessionCookieWithForce(ctx, true); refreshErr == nil {
 			_ = resp.Body.Close()
 			return doOnce()
 		}
@@ -879,7 +888,7 @@ func (pm *pointsManager) getDetails(ctx context.Context, query PointsDetailsQuer
 	if env.Data.Items == nil {
 		env.Data.Items = []PointsDetailItem{}
 	}
-	return env.Data, nil
+	return filterPointsDetailsDataByRange(env.Data, query), nil
 }
 
 func (pm *pointsManager) handleExportCSV(c *gin.Context, query PointsDetailsQuery) {
@@ -925,6 +934,14 @@ func (pm *pointsManager) handleExportCSV(c *gin.Context, query PointsDetailsQuer
 	}
 	c.Header("Content-Type", contentType)
 	c.Header("Content-Disposition", disposition)
-	c.Status(http.StatusOK)
-	_, _ = io.Copy(c.Writer, resp.Body)
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if readErr != nil {
+		writePointsError(c, &PointsUpstreamError{
+			Status:  http.StatusBadGateway,
+			Message: "读取导出文件失败",
+		})
+		return
+	}
+	filteredCSV := filterPointsCSVByRange(bodyBytes, query)
+	c.Data(http.StatusOK, contentType, filteredCSV)
 }

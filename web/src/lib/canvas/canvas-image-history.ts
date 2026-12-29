@@ -220,7 +220,8 @@ export function resolveCanvasNodeImageHistory(
             }
         }
         if (extra.length) {
-            list = sanitizeHistoryList([...extra, ...list]);
+            // 新发现项追加在已有持久化顺序之后，仅按严格不同的有效时间戳重排，避免同时间戳时把新项倒置到旧项前。
+            list = sanitizeHistoryList([...list, ...extra]);
             list.sort((left, right) => {
                 const leftTime = left.createdAt ? Date.parse(left.createdAt) : Number.NaN;
                 const rightTime = right.createdAt ? Date.parse(right.createdAt) : Number.NaN;
@@ -348,7 +349,8 @@ export function planPrimaryImageHistorySwitch(
             mimeType: canonicalItem.mimeType || node.metadata?.mimeType,
             taskId: canonicalItem.taskId,
             taskOutputIndex: canonicalItem.taskId ? canonicalItem.outputIndex : undefined,
-            ...(canonicalItem.createdAt ? { taskCompletedAt: canonicalItem.createdAt } : {}),
+            taskCompletedAt: canonicalItem.createdAt,
+            taskCreatedAt: undefined,
             imageHistory: nextHistory,
             imageHistoryRemovedIds: nextRemovedIds.length ? nextRemovedIds : undefined,
         },

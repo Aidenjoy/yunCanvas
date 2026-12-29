@@ -464,23 +464,46 @@ func (pm *pointsManager) mockExportCSV(query PointsDetailsQuery) ([]byte, *Point
 	return buf.Bytes(), nil
 }
 
-func (pm *pointsManager) mockLaunchCashier(scene string) *CashierLaunchData {
-	path := "/h5/points-mall"
-	label := "积分超市"
-	if scene == "membership" {
-		path = "/h5/membership"
-		label = "会员方案"
-	} else if scene == "topup" {
-		path = "/h5/points-mall?scene=topup"
-		label = "积分充值"
+// resolvePointsCashierPath maps desktop cashier scenes to the real utoken web routes
+// (/rewards?tab=shop for points store / topup, /rewards?tab=plans for membership,
+// /rewards?tab=orders for order history).
+func resolvePointsCashierPath(scene string) (path string, label string) {
+	switch strings.ToLower(strings.TrimSpace(scene)) {
+	case "membership":
+		return "/rewards?tab=plans", "会员方案"
+	case "orders":
+		return "/rewards?tab=orders", "订单记录"
+	case "topup":
+		return "/rewards?tab=shop", "积分充值"
+	default:
+		return "/rewards?tab=shop", "积分超市"
 	}
+}
+
+// buildPointsCashierURL joins baseURL and scenePath safely via net/url so query
+// parameters never produce malformed double question marks (?tab=...?).
+func buildPointsCashierURL(baseURL string, scenePath string) (string, error) {
+	base, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return "", err
+	}
+	rel, err := url.Parse(strings.TrimSpace(scenePath))
+	if err != nil {
+		return "", err
+	}
+	resolved := base.ResolveReference(rel)
+	return resolved.String(), nil
+}
+
+func (pm *pointsManager) mockLaunchCashier(scene string) *CashierLaunchData {
+	path, label := resolvePointsCashierPath(scene)
 	return &CashierLaunchData{
 		Scene:       scene,
 		Opened:      false,
 		CheckoutURL: pm.bridge.apiURL(path),
 		TradeNo:     fmt.Sprintf("MOCK_%d", time.Now().Unix()),
 		MockMode:    true,
-		Message:     fmt.Sprintf("当前为本地积分 Mock 模式，已模拟拉起「%s」H5 收银台", label),
+		Message:     fmt.Sprintf("当前为本地积分 Mock 模式，已模拟拉起「%s」收银台", label),
 	}
 }
 
@@ -542,7 +565,7 @@ func (pm *pointsManager) mockTopUp(bucketType string, points int64) *PointsPanel
 func (pm *pointsManager) launchCashier(ctx context.Context, req CashierLaunchRequest) (*CashierLaunchData, *PointsUpstreamError) {
 	scene := strings.ToLower(strings.TrimSpace(req.Scene))
 	switch scene {
-	case "mall", "membership", "topup":
+	case "mall", "membership", "topup", "orders":
 	default:
 		scene = "mall"
 	}
@@ -550,14 +573,10 @@ func (pm *pointsManager) launchCashier(ctx context.Context, req CashierLaunchReq
 		return pm.mockLaunchCashier(scene), nil
 	}
 
-	var targetURL string
-	switch scene {
-	case "membership":
-		targetURL = pm.bridge.apiURL("/h5/membership")
-	case "topup":
-		targetURL = pm.bridge.apiURL("/h5/points-mall?scene=topup")
-	default:
-		targetURL = pm.bridge.apiURL("/h5/points-mall")
+	path, _ := resolvePointsCashierPath(scene)
+	targetURL, urlErr := buildPointsCashierURL(pm.bridge.contract.EffectiveBaseURL(), path)
+	if urlErr != nil {
+		targetURL = pm.bridge.apiURL(path)
 	}
 
 	validated, err := validateCashierURL(pm.bridge.contract.EffectiveBaseURL(), targetURL)

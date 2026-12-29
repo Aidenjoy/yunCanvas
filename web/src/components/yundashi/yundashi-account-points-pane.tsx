@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Tag } from "antd";
-import { Crown, ListOrdered, RefreshCw, ShoppingBag, Zap } from "lucide-react";
+import { ArrowUpDown, Crown, ListOrdered, ReceiptText, RefreshCw, ShoppingBag, Zap } from "lucide-react";
 import { yundashiToast } from "./yundashi-toast";
 
 import {
@@ -36,9 +36,7 @@ export function YundashiAccountPointsPane({ connected, busy }: { connected: bool
         if (launchingScene) return;
         setLaunchingScene(scene);
         try {
-            await launchPointsCashierAndOpen(scene);
-        } catch (err) {
-            yundashiToast.error(err instanceof Error ? err.message : "打开积分收银台失败，请稍后重试");
+            await launchPointsCashierAndOpen(scene, "account", yundashiToast);
         } finally {
             setLaunchingScene(null);
         }
@@ -129,8 +127,20 @@ export function YundashiAccountPointsPane({ connected, busy }: { connected: bool
                         >
                             积分明细
                         </Button>
-                        <Button disabled={busy} onClick={() => setOrderModalOpen(true)}>
+                        <Button
+                            icon={<ReceiptText size={14} />}
+                            loading={launchingScene === "orders"}
+                            disabled={busy}
+                            onClick={() => void handleLaunch("orders")}
+                        >
                             订单记录
+                        </Button>
+                        <Button
+                            icon={<ArrowUpDown size={14} />}
+                            disabled={busy}
+                            onClick={() => setOrderModalOpen(true)}
+                        >
+                            扣费顺序
                         </Button>
                     </div>
                 </section>

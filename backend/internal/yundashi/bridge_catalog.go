@@ -541,7 +541,12 @@ func (c *catalogCache) refresh(ctx context.Context) (struct {
 	c.etag = etag
 	c.pricing = pricingMap
 	c.groupRate = groupRate
-	c.expiresAt = time.Now().Add(60 * time.Second)
+	if len(items) > 0 {
+		c.expiresAt = time.Now().Add(60 * time.Second)
+	} else {
+		// 空目录不缓存：避免上游短暂返回空列表后锁死 60s。
+		c.expiresAt = time.Time{}
+	}
 	c.mu.Unlock()
 
 	out.raw = raw

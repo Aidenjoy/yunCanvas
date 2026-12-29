@@ -1,16 +1,27 @@
 // @ts-nocheck
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { buildSettledUploadNodeMetadata } from "@/lib/canvas/canvas-file-upload";
 import { buildGenerationTaskNodeResult } from "@/lib/canvas/canvas-generation-task-sync";
+import { resolveCanvasNodeImageHistory } from "@/lib/canvas/canvas-image-history";
 import { discoverNodeImageHistoryFromTasks } from "@/lib/canvas/canvas-image-history-tasks";
 import { canGenerateImageInPlace, canGenerateMediaInPlace } from "@/lib/canvas/canvas-generation-layout";
+import { stampCanvasNodeChanges } from "@/lib/canvas/canvas-node-timestamps";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import { buildAssetReplacedImageNode } from "./yundashi-asset-replace-utils";
+import {
+    computeHistoryPopoverPosition,
+    HISTORY_POPOVER_Z_INDEX,
+    shouldCloseHistoryPopoverOnPointerDown,
+} from "./yundashi-node-history-popover";
 import {
     activeNodeHistoryIndex,
     archiveMediaOnUploadReplace,
     branchNodeFromHistoryItem,
+    cloneCanvasNodeHistoryFields,
     deleteNodeHistoryItem,
     formatHistoryModelName,
     getHistoryActiveBadgeStyle,
@@ -325,5 +336,281 @@ describe("yundashi unified node history (image + video)", () => {
         expect(items[0].createdAt).toBeUndefined();
         expect(items[0].taskId).toBeUndefined();
         expect(activeNodeHistoryIndex(legacyFailedNode, items)).toBe(-1);
+    });
+
+    test("history popover portals to document.body above Composer (zIndex 2150 < Toast 2300), clamps viewport, and ignores inside clicks", () => {
+        const src = readFileSync(resolve(import.meta.dir, "./yundashi-node-history-popover.tsx"), "utf8");
+        expect(src).toContain("createPortal(");
+        expect(src).toContain("document.body");
+        expect(src).toContain('position: "fixed"');
+        expect(HISTORY_POPOVER_Z_INDEX).toBe(2150);
+        expect(HISTORY_POPOVER_Z_INDEX).toBeGreaterThan(1101); // above Composer / dialog popover
+        expect(HISTORY_POPOVER_Z_INDEX).toBeLessThan(2300); // below yundashi-toast
+
+        // Flips upward when near bottom of viewport
+        const flipped = computeHistoryPopoverPosition(
+            { top: 680, bottom: 708, left: 900, right: 980 },
+            { width: 1280, height: 760 },
+            320,
+        );
+        expect(flipped.top).toBeLessThan(680);
+        expect(flipped.left).toBeGreaterThanOrEqual(12);
+
+        // Inside-panel / trigger clicks do not close; outside clicks close
+        const triggerNode = {} as Node;
+        const panelNode = {} as Node;
+        const outsideNode = {} as Node;
+        const triggerEl = { contains: (n: Node | null) => n === triggerNode };
+        const panelEl = { contains: (n: Node | null) => n === panelNode };
+        expect(shouldCloseHistoryPopoverOnPointerDown(panelNode, triggerEl, panelEl)).toBe(false);
+        expect(shouldCloseHistoryPopoverOnPointerDown(triggerNode, triggerEl, panelEl)).toBe(false);
+        expect(shouldCloseHistoryPopoverOnPointerDown(outsideNode, triggerEl, panelEl)).toBe(true);
+    });
+
+    test("switching back to #1 does not leak #2 timestamp/model onto #1", () => {
+        const nodeAtV2: CanvasNodeData = {
+            id: "img-cat-1",
+            type: CanvasNodeType.Image,
+            title: "红围巾橘猫",
+            position: { x: 0, y: 0 },
+            width: 320,
+            height: 320,
+            metadata: {
+                nodeRole: "generator",
+                resultOrigin: "generated",
+                status: "success",
+                content: "/api/resources/res-cat-v2/file",
+                storageKey: "resource:res-cat-v2",
+                taskId: "task-cat-v2",
+                model: "doubao-seedream-5-0-flash",
+                taskCompletedAt: "2026-12-17T14:14:00.000Z",
+                imageHistory: [
+                    {
+                        id: "storage:resource:res-cat-v1",
+                        mediaType: "image",
+                        storageKey: "resource:res-cat-v1",
+                        content: "/api/resources/res-cat-v1/file",
+                    },
+                    {
+                        id: "task-cat-v2:0",
+                        mediaType: "image",
+                        taskId: "task-cat-v2",
+                        outputIndex: 0,
+                        storageKey: "resource:res-cat-v2",
+                        content: "/api/resources/res-cat-v2/file",
+                        model: "doubao-seedream-5-0-flash",
+                        createdAt: "2026-12-17T14:14:00.000Z",
+                    },
+                ],
+            },
+        };
+
+        const switchedToV1 = switchNodeToHistoryItem(nodeAtV2, nodeAtV2.metadata!.imageHistory![0]!);
+        expect(switchedToV1.metadata?.taskCompletedAt).toBeUndefined();
+        expect(switchedToV1.metadata?.taskCreatedAt).toBeUndefined();
+
+        const resolved = resolveNodeMediaHistory(switchedToV1);
+        expect(resolved.length).toBe(2);
+        expect(resolved[0].storageKey).toBe("resource:res-cat-v1");
+        expect(resolved[0].createdAt).toBeUndefined();
+        expect(resolved[0].model).toBeUndefined();
+        expect(resolved[1].storageKey).toBe("resource:res-cat-v2");
+        expect(resolved[1].createdAt).toBe("2026-12-17T14:14:00.000Z");
+        expect(resolved[1].model).toBe("doubao-seedream-5-0-flash");
+        expect(activeNodeHistoryIndex(switchedToV1, resolved)).toBe(0);
+    });
+
+    test("adversarial multi-round Ctrl+Z / Ctrl+Y stress test with identical timestamps preserves exact history count, order, and active badge", () => {
+        const SAME_TS = "2026-12-17T14:14:00.000Z";
+
+        // Step 0: 生成 #1
+        const step0: CanvasNodeData = {
+            id: "img-stress-1",
+            type: CanvasNodeType.Image,
+            title: "压测节点",
+            position: { x: 100, y: 100 },
+            width: 320,
+            height: 320,
+            metadata: {
+                nodeRole: "generator",
+                resultOrigin: "generated",
+                status: "success",
+                content: "/api/resources/res-v1/file",
+                storageKey: "resource:res-v1",
+                taskId: "task-v1",
+                taskOutputIndex: 0,
+                model: "doubao-seedream-5-0-flash",
+                taskCompletedAt: SAME_TS,
+                prompt: "红围巾橘猫",
+                imageHistory: [
+                    {
+                        id: "task-v1:0",
+                        mediaType: "image",
+                        taskId: "task-v1",
+                        outputIndex: 0,
+                        storageKey: "resource:res-v1",
+                        content: "/api/resources/res-v1/file",
+                        model: "doubao-seedream-5-0-flash",
+                        createdAt: SAME_TS,
+                    },
+                ],
+            },
+        };
+
+        // Step 1: 生成 #2（与 #1 完全相同时间戳）
+        const step1: CanvasNodeData = {
+            ...cloneCanvasNodeHistoryFields(step0),
+            metadata: {
+                ...cloneCanvasNodeHistoryFields(step0).metadata,
+                content: "/api/resources/res-v2/file",
+                storageKey: "resource:res-v2",
+                taskId: "task-v2",
+                taskOutputIndex: 0,
+                taskCompletedAt: SAME_TS,
+                imageHistory: [
+                    ...cloneCanvasNodeHistoryFields(step0).metadata!.imageHistory!,
+                    {
+                        id: "task-v2:0",
+                        mediaType: "image",
+                        taskId: "task-v2",
+                        outputIndex: 0,
+                        storageKey: "resource:res-v2",
+                        content: "/api/resources/res-v2/file",
+                        model: "doubao-seedream-5-0-flash",
+                        createdAt: SAME_TS,
+                    },
+                ],
+            },
+        };
+
+        // Step 2: 切回 #1
+        const step2 = switchNodeToHistoryItem(step1, step1.metadata!.imageHistory![0]!);
+
+        // Step 3: 从素材库替换产生 #3
+        const step3 = buildAssetReplacedImageNode(step2, {
+            id: "asset-v3",
+            title: "素材库图3",
+            category: "environment",
+            kindLabel: "图片",
+            mediaKind: "image",
+            asset: {
+                id: "asset-v3",
+                kind: "image",
+                title: "素材库图3",
+                category: "environment",
+                createdAt: SAME_TS,
+                updatedAt: SAME_TS,
+                data: {
+                    dataUrl: "/api/resources/res-v3/file",
+                    storageKey: "resource:res-v3",
+                    width: 1024,
+                    height: 1024,
+                    bytes: 12345,
+                    mimeType: "image/png",
+                },
+            },
+        });
+
+        // Step 4: 删除 #2
+        const step4 = deleteNodeHistoryItem(step3, "task-v2:0");
+
+        const timeline = [step0, step1, step2, step3, step4];
+        const snapshotSignature = (node: CanvasNodeData) => {
+            const history = resolveNodeMediaHistory(node);
+            const activeIdx = activeNodeHistoryIndex(node, history);
+            return {
+                content: node.metadata?.content,
+                storageKey: node.metadata?.storageKey,
+                historyPairs: history.map((item) => [item.id, item.content]),
+                badge: `${activeIdx + 1}/${history.length}`,
+            };
+        };
+
+        const expectedSignatures = timeline.map(snapshotSignature);
+        expect(expectedSignatures[0].badge).toBe("1/1");
+        expect(expectedSignatures[1].badge).toBe("2/2");
+        expect(expectedSignatures[2].badge).toBe("1/2");
+        expect(expectedSignatures[3].badge).toBe("3/3");
+        expect(expectedSignatures[4].badge).toBe("2/2");
+        expect(expectedSignatures[4].historyPairs.map((p) => p[0])).toEqual(["task-v1:0", "storage:resource:res-v3"]);
+
+        // 模拟 useCanvasHistory 的深拷贝补丁栈 + stampCanvasNodeChanges
+        const past: Array<{ before: CanvasNodeData; after: CanvasNodeData }> = [];
+        const future: Array<{ before: CanvasNodeData; after: CanvasNodeData }> = [];
+        let live: CanvasNodeData = cloneCanvasNodeHistoryFields(step0);
+        for (let i = 1; i < timeline.length; i += 1) {
+            const nextNode = cloneCanvasNodeHistoryFields(timeline[i]!);
+            past.push({ before: cloneCanvasNodeHistoryFields(live), after: cloneCanvasNodeHistoryFields(nextNode) });
+            live = stampCanvasNodeChanges([live], [nextNode])[0]!;
+        }
+
+        const undo = () => {
+            const patch = past.pop()!;
+            future.push(patch);
+            live = stampCanvasNodeChanges([live], [cloneCanvasNodeHistoryFields(patch.before)])[0]!;
+        };
+        const redo = () => {
+            const patch = future.pop()!;
+            past.push(patch);
+            live = stampCanvasNodeChanges([live], [cloneCanvasNodeHistoryFields(patch.after)])[0]!;
+        };
+
+        // 连续 3 轮完整 Undo 到底 ↔ Redo 到顶，逐帧校验 0 丢图、0 重复、0 乱序
+        for (let round = 0; round < 3; round += 1) {
+            for (let idx = timeline.length - 2; idx >= 0; idx -= 1) {
+                undo();
+                expect(snapshotSignature(live)).toEqual(expectedSignatures[idx]);
+            }
+            expect(past.length).toBe(0);
+            expect(future.length).toBe(timeline.length - 1);
+
+            for (let idx = 1; idx < timeline.length; idx += 1) {
+                redo();
+                expect(snapshotSignature(live)).toEqual(expectedSignatures[idx]);
+            }
+            expect(future.length).toBe(0);
+            expect(past.length).toBe(timeline.length - 1);
+        }
+
+        // 中途停在 Step 2（1/2）并与同时间戳任务回填叠加，验证不会把 #2 倒置到 #1 前面
+        undo(); // -> step3
+        undo(); // -> step2
+        expect(snapshotSignature(live)).toEqual(expectedSignatures[2]);
+        const discoveredWithSameTs = [
+            {
+                id: "task-v2:0",
+                mediaType: "image" as const,
+                taskId: "task-v2",
+                outputIndex: 0,
+                storageKey: "resource:res-v2",
+                content: "/api/resources/res-v2/file",
+                createdAt: SAME_TS,
+            },
+            {
+                id: "task-v3-extra:0",
+                mediaType: "image" as const,
+                taskId: "task-v3-extra",
+                outputIndex: 0,
+                storageKey: "resource:res-v3-extra",
+                content: "/api/resources/res-v3-extra/file",
+                createdAt: SAME_TS,
+            },
+        ];
+        const merged = resolveCanvasNodeImageHistory(live, discoveredWithSameTs);
+        expect(merged.map((item) => item.id)).toEqual(["task-v1:0", "task-v2:0", "task-v3-extra:0"]);
+
+        // 中途从 Step 2 做一次切换再撤销，精确回到 Step 2
+        const switchedMid = switchNodeToHistoryItem(live, live.metadata!.imageHistory![1]!);
+        past.push({ before: cloneCanvasNodeHistoryFields(live), after: cloneCanvasNodeHistoryFields(switchedMid) });
+        future.length = 0;
+        live = stampCanvasNodeChanges([live], [switchedMid])[0]!;
+        expect(snapshotSignature(live).badge).toBe("2/2");
+        undo();
+        expect(snapshotSignature(live)).toEqual(expectedSignatures[2]);
+
+        // 验证 use-canvas-history.ts 包含防抖落盘、applyingHistoryRef 基线对齐与深拷贝保护
+        const historyHookSrc = readFileSync(resolve(import.meta.dir, "../../pages/canvas/use-canvas-history.ts"), "utf8");
+        expect(historyHookSrc).toContain("cloneCanvasNodeHistoryFields");
+        expect(historyHookSrc).toContain("lastHistoryRef.current = next;");
     });
 });

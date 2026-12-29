@@ -80,6 +80,7 @@ function useConnectionState() {
     const actionPending = useRef(false);
     const lifecycleSyncInFlight = useRef(false);
     const lastLifecycleSyncAt = useRef(0);
+    const lastZeroModelSyncAt = useRef(0);
     const mutationSeq = useRef(0);
     const scheduleNextPoll = useRef<((summary?: BeefTVConnectionSummary | null) => void) | null>(null);
 
@@ -142,7 +143,13 @@ function useConnectionState() {
         }
         const retry = catalogSync.current?.state === summary.state ? catalogSync.current : null;
         if (retry?.pending) return;
-        const needsSync = shouldSyncManagedBeefTVRevision(previousState, summary, appliedCatalogRevision.current, initialHydratedRevision.current);
+        const hasZeroLocalModels = summary.state === "connected"
+            && useConfigStore.getState().config.channels.every((ch) => !ch.models?.length)
+            && Date.now() - lastZeroModelSyncAt.current > 15_000;
+        if (hasZeroLocalModels) {
+            lastZeroModelSyncAt.current = Date.now();
+        }
+        const needsSync = hasZeroLocalModels || shouldSyncManagedBeefTVRevision(previousState, summary, appliedCatalogRevision.current, initialHydratedRevision.current);
         if (!needsSync && !(retry && options?.allowRetry)) {
             if (summary.state === "connected") {
                 const baseline = appliedCatalogRevision.current === null

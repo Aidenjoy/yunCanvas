@@ -27,6 +27,7 @@ import { isCanvasMediaResultNode } from "@/lib/canvas/canvas-node-semantics";
 import { isCanvasNodeGenerating } from "@/lib/canvas/canvas-node-task-state";
 import { useCanvasPickConnectStore } from "@/lib/canvas/canvas-text-mention";
 import { useYundashiGridSplitStore } from "@/components/yundashi/yundashi-grid-split-utils";
+import { YundashiAssetReplaceModal } from "@/components/yundashi/yundashi-asset-replace-modal";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { shouldMountCanvasPromptPanel } from "./canvas-pointer-chrome";
 import { CanvasProjectSelectionToolbar } from "./canvas-project-selection-toolbar";
@@ -431,6 +432,12 @@ export function CanvasProjectStageOverlays(props: CanvasProjectStageOverlaysProp
                     } : { onConfirm: (range, durationMs) => void confirmInlineVideoTrim(inlineVideoEditorNode, range, durationMs) })}
                 />
             ) : null}
+            <YundashiAssetReplaceModal
+                nodesRef={document.nodesRef}
+                setNodes={document.setNodes}
+                pageUi={pageUi}
+                readOnly={readOnly}
+            />
         </>
     );
 }

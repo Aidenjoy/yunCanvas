@@ -14,6 +14,20 @@ import {
     type GridSplitConfirmPayload,
 } from "./yundashi-grid-split-utils";
 
+export const GRID_SPLIT_PILL_BUTTON_STYLE = {
+    background: "rgba(17, 24, 39, 0.78)",
+    borderColor: "rgba(255, 255, 255, 0.22)",
+    color: "#ffffff",
+    backdropFilter: "blur(6px)",
+} as const;
+
+export const GRID_SPLIT_ACTION_BAR_STYLE = {
+    background: "rgba(17, 24, 39, 0.92)",
+    borderColor: "rgba(255, 255, 255, 0.16)",
+    color: "#ffffff",
+    backdropFilter: "blur(12px)",
+} as const;
+
 type YundashiGridSplitEditorProps = {
     rows: number;
     columns: number;
@@ -181,8 +195,13 @@ export function YundashiGridSplitEditor({
                             <span
                                 data-canvas-live-scale
                                 data-canvas-no-zoom
-                                className="pointer-events-none absolute left-1.5 bottom-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white/90 shadow-sm"
-                                style={{ transform: screenScale, transformOrigin: "left bottom" }}
+                                className="pointer-events-none absolute left-1.5 bottom-1.5 rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums shadow-sm"
+                                style={{
+                                    transform: screenScale,
+                                    transformOrigin: "left bottom",
+                                    background: "rgba(17, 24, 39, 0.78)",
+                                    color: "#ffffff",
+                                }}
                             >
                                 {rect.sw} × {rect.sh}
                             </span>
@@ -197,8 +216,14 @@ export function YundashiGridSplitEditor({
                                     event.stopPropagation();
                                     toggleCell(rect.key);
                                 }}
-                                className={`absolute right-1.5 top-1.5 grid size-5 place-items-center rounded-md border transition ${checked ? "border-white bg-white text-black shadow-sm" : "border-white/65 bg-black/45 text-transparent hover:border-white"}`}
-                                style={{ transform: screenScale, transformOrigin: "right top" }}
+                                className="absolute right-1.5 top-1.5 grid size-5 place-items-center rounded-md border shadow-sm transition"
+                                style={{
+                                    transform: screenScale,
+                                    transformOrigin: "right top",
+                                    background: checked ? "#ffffff" : "rgba(17, 24, 39, 0.58)",
+                                    borderColor: checked ? "#ffffff" : "rgba(255, 255, 255, 0.72)",
+                                    color: checked ? "#111827" : "transparent",
+                                }}
                             >
                                 <Check className="size-3.5" strokeWidth={2.8} />
                             </button>
@@ -258,19 +283,23 @@ export function YundashiGridSplitEditor({
             >
                 <button
                     type="button"
+                    data-testid="grid-split-reset-btn"
                     onClick={resetUniform}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-[#1b1b1d]/88 px-2.5 text-xs font-medium text-white shadow-md backdrop-blur-md transition hover:bg-[#2a2a2e]"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium shadow-md transition hover:brightness-125 active:brightness-95"
+                    style={GRID_SPLIT_PILL_BUTTON_STYLE}
                 >
-                    <RotateCcw className="size-3.5" />
-                    <span>重置均分</span>
+                    <RotateCcw className="size-3.5" style={{ color: "#ffffff" }} />
+                    <span style={{ color: "#ffffff" }}>重置均分</span>
                 </button>
                 <button
                     type="button"
+                    data-testid="grid-split-toggle-all-btn"
                     onClick={toggleAll}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-[#1b1b1d]/88 px-2.5 text-xs font-medium text-white shadow-md backdrop-blur-md transition hover:bg-[#2a2a2e]"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium shadow-md transition hover:brightness-125 active:brightness-95"
+                    style={GRID_SPLIT_PILL_BUTTON_STYLE}
                 >
-                    {allSelected ? <CheckSquare className="size-3.5" /> : <Square className="size-3.5" />}
-                    <span>{allSelected ? "取消全选" : "全选"}</span>
+                    {allSelected ? <CheckSquare className="size-3.5" style={{ color: "#ffffff" }} /> : <Square className="size-3.5" style={{ color: "#ffffff" }} />}
+                    <span style={{ color: "#ffffff" }}>{allSelected ? "取消全选" : "全选"}</span>
                 </button>
             </div>
 
@@ -278,8 +307,9 @@ export function YundashiGridSplitEditor({
             <div
                 data-canvas-live-scale
                 data-canvas-no-zoom
-                className="absolute left-1/2 z-20 flex h-11 items-center gap-1.5 whitespace-nowrap rounded-2xl border border-white/12 bg-[#202020]/94 px-2 text-white shadow-xl backdrop-blur-xl"
+                className="absolute left-1/2 z-20 flex h-11 items-center gap-1.5 whitespace-nowrap rounded-2xl border px-2 shadow-xl"
                 style={{
+                    ...GRID_SPLIT_ACTION_BAR_STYLE,
                     top: "calc(100% + 12px * var(--canvas-live-inverse-scale, 1))",
                     transform: `translateX(-50%) ${screenScale}`,
                     transformOrigin: "center top",
@@ -291,12 +321,13 @@ export function YundashiGridSplitEditor({
                     title="取消宫格切分 (Esc)"
                     onClick={onCancel}
                     disabled={Boolean(submittingAction)}
-                    className="inline-flex h-8 items-center gap-1 rounded-xl px-2 text-xs text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+                    className="inline-flex h-8 items-center gap-1 rounded-xl px-2 text-xs transition hover:bg-white/12 disabled:cursor-not-allowed"
+                    style={{ color: submittingAction ? "rgba(255, 255, 255, 0.45)" : "rgba(255, 255, 255, 0.88)" }}
                 >
                     <X className="size-3.5" />
                     <span>宫格切分</span>
                 </button>
-                <span className="border-l border-white/12 pl-2.5 pr-1 text-xs font-medium tabular-nums text-white/80">
+                <span className="border-l border-white/15 pl-2.5 pr-1 text-xs font-medium tabular-nums" style={{ color: "rgba(255, 255, 255, 0.85)" }}>
                     已选择 {selectedCount} 项
                 </span>
                 <button
@@ -304,7 +335,8 @@ export function YundashiGridSplitEditor({
                     title={selectedCount < 2 ? "创建分镜组需要至少选择 2 格" : "将勾选格子打包为分镜组"}
                     disabled={Boolean(submittingAction) || selectedCount < 2}
                     onClick={() => void handleAction("storyboard")}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition hover:bg-white/12 disabled:cursor-not-allowed"
+                    style={{ color: submittingAction || selectedCount < 2 ? "rgba(255, 255, 255, 0.45)" : "#ffffff" }}
                 >
                     {submittingAction === "storyboard" ? <LoaderCircle className="size-3.5 animate-spin" /> : <LayoutGrid className="size-3.5" />}
                     <span>创建分镜组</span>
@@ -314,7 +346,8 @@ export function YundashiGridSplitEditor({
                     title="切分后自动创建 AI 画质提升批量节点（需确认后执行）"
                     disabled={Boolean(submittingAction) || selectedCount === 0}
                     onClick={() => void handleAction("upscale")}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition hover:bg-white/12 disabled:cursor-not-allowed"
+                    style={{ color: submittingAction || selectedCount === 0 ? "rgba(255, 255, 255, 0.45)" : "#ffffff" }}
                 >
                     {submittingAction === "upscale" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
                     <span>高清放大</span>
@@ -323,7 +356,11 @@ export function YundashiGridSplitEditor({
                     type="button"
                     disabled={Boolean(submittingAction) || selectedCount === 0}
                     onClick={() => void handleAction("canvas")}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-semibold text-black transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition hover:brightness-95 disabled:cursor-not-allowed"
+                    style={{
+                        background: submittingAction || selectedCount === 0 ? "rgba(255, 255, 255, 0.45)" : "#ffffff",
+                        color: "#111827",
+                    }}
                 >
                     {submittingAction === "canvas" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
                     <span>发送到画布</span>

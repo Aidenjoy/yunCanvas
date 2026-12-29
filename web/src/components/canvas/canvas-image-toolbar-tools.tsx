@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
-import { Brush, Camera, Copy, FileText, Globe2, Grid2x2, Layers, Lock, LockOpen, Maximize2, PencilLine, Crop, SlidersHorizontal, Smile, Sun, Upload, Scaling } from "lucide-react";
+import { Brush, Camera, Copy, FileText, FolderOpen, Globe2, Grid2x2, Layers, Lock, LockOpen, Maximize2, PencilLine, Crop, SlidersHorizontal, Smile, Sun, Upload, Scaling } from "lucide-react";
 
 import type { CanvasNodeData } from "@/types/canvas";
 import type { NodeToolbarGroup } from "@/lib/canvas/tool-registry";
 import type { CanvasWorkflowContribution } from "@/lib/canvas/workflow-capability";
+import { openYundashiAssetReplacePicker } from "@/components/yundashi/yundashi-asset-replace-utils";
 
-type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "annotation" | "maskEdit" | "emotion" | "portraitTexture" | "crop" | "split" | "layerSplit" | "upscale" | "superResolve" | "angle" | "lighting" | "panorama" | "view";
+type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "replaceFromLibrary" | "resize" | "annotation" | "maskEdit" | "emotion" | "portraitTexture" | "crop" | "split" | "layerSplit" | "upscale" | "superResolve" | "angle" | "lighting" | "panorama" | "view";
 
 type ImageToolHandlers = {
     onUpload: (node: CanvasNodeData) => void;
@@ -62,12 +63,21 @@ const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "replace",
-        label: "替换图片",
+        label: "替换本地图片",
         icon: () => <Upload className="size-3.5" />,
         group: "more",
         section: "素材",
         order: 45,
         run: (node, handlers) => handlers.onUpload(node),
+    },
+    {
+        id: "replaceFromLibrary",
+        label: "从素材库替换",
+        icon: () => <FolderOpen className="size-3.5" />,
+        group: "more",
+        section: "素材",
+        order: 46,
+        run: (node) => openYundashiAssetReplacePicker(node),
     },
     {
         id: "resize",

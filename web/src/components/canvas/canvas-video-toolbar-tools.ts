@@ -55,8 +55,10 @@ function selectTools(tools: ToolbarTool[], ids: string[]) {
 }
 
 export function resolveMediaNodeSettingsTools(tools: ToolbarTool[], media: "image" | "video") {
-    const [replace, aspectRatio] = media === "image" ? ["replace", "resize"] : ["uploadVideo", "video-aspect-ratio"];
-    return selectTools(tools, [replace, aspectRatio, "node-lock", "info"]);
+    const ids = media === "image"
+        ? ["replace", "replaceFromLibrary", "resize", "node-lock", "info"]
+        : ["uploadVideo", "video-aspect-ratio", "node-lock", "info"];
+    return selectTools(tools, ids);
 }
 
 /**

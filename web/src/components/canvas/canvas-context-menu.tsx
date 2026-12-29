@@ -34,6 +34,7 @@ import {
 import { CanvasCreateMenu, type CanvasCreateCommand } from "@/components/canvas/canvas-create-menu";
 import { CanvasStoryboardBindSubmenu, type CanvasStoryboardMenuTarget } from "@/components/canvas/canvas-context-menu-storyboard";
 import { importCanvasNodeToCloudSource, resolveCanvasImageNodeSource, submitCanvasNodeToArkReview } from "@/components/yundashi/canvas-node-cloud-actions";
+import { openYundashiAssetReplacePicker } from "@/components/yundashi/yundashi-asset-replace-utils";
 import { useUserStore } from "@/stores/use-user-store";
 import { ASSET_CATEGORY_OPTIONS } from "@/lib/asset-category";
 import { aceternityMotion } from "@/lib/aceternity-motion";
@@ -320,6 +321,8 @@ export function CanvasNodeContextMenu({
                                     {isImage ? (
                                         <>
                                             <MenuButton icon={<Maximize2 />} label="全景预览" disabled={!canOpenPreview} onClick={() => runAction(onViewMedia)} />
+                                            <MenuButton icon={<Upload />} label="替换本地图片" onClick={() => runAction(onUpload)} />
+                                            <MenuButton icon={<FolderOpen />} label="从素材库替换" onClick={() => runAction(() => openYundashiAssetReplacePicker(node))} />
                                             <MenuButton
                                                 icon={<Info />}
                                                 label={(node?.metadata?.imageHistory?.length || 0) > 1 ? `生成信息与历史 (${node!.metadata!.imageHistory!.length})` : "生成信息"}

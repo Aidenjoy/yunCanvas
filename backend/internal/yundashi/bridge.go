@@ -71,6 +71,11 @@ type Bridge struct {
 	updater *UpdateManager
 	points  *pointsManager
 	sf      sfGroup
+
+	sessionCookieMu      sync.Mutex
+	sessionCookieAt      time.Time
+	sessionCooldownUntil time.Time
+	session429Backoff    time.Duration
 }
 
 type persistedSession struct {
@@ -332,10 +337,32 @@ func (b *Bridge) sessionFilePath() string {
 	return filepath.Join(b.dataDir, sessionFileName)
 }
 
+func (b *Bridge) migrateLegacyDomainFile(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	target := strings.TrimRight(strings.TrimSpace(b.contract.EffectiveBaseURL()), "/")
+	if target == "" {
+		target = "https://plavo.yundashi.com"
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	text := string(raw)
+	replaced := strings.ReplaceAll(text, "https://canvas.yundashi.com", target)
+	replaced = strings.ReplaceAll(replaced, "http://canvas.yundashi.com", target)
+	if replaced != text {
+		_ = atomicWriteFile(path, []byte(replaced), 0o600)
+	}
+}
+
 func (b *Bridge) loadSession() error {
 	if strings.TrimSpace(b.dataDir) == "" {
 		return nil
 	}
+	b.migrateLegacyDomainFile(b.sessionFilePath())
+	b.migrateLegacyDomainFile(filepath.Join(b.dataDir, "beeftv-connection.json"))
 	raw, err := os.ReadFile(b.sessionFilePath())
 	if err != nil {
 		return err
@@ -398,6 +425,11 @@ func (b *Bridge) resetCookieJarLocked() {
 	b.jar = jar
 	b.httpClient = &http.Client{Jar: jar, Timeout: sessionTimeout, Transport: b.upstreamTransport()}
 	b.uploadClient = &http.Client{Jar: jar, Timeout: uploadTimeout, Transport: b.upstreamTransport()}
+	b.sessionCookieMu.Lock()
+	b.sessionCookieAt = time.Time{}
+	b.sessionCooldownUntil = time.Time{}
+	b.session429Backoff = 0
+	b.sessionCookieMu.Unlock()
 }
 
 func (b *Bridge) clearSession() {

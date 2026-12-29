@@ -97,7 +97,7 @@
 | `web/test/canvas-media-download.test.ts` | 普通节点标题断言改用类型默认标题「图片」 | 对齐自定义标题继承行为，仅测试文件 |
 | `backend/internal/generation/managed_video_test.go` | 新增 `TestApplyManagedVideoTaskTypeConstraintsSeedance20Vs25` 断言 `2.0-mini` 保留自定义比例、`2.5` 强制 `adaptive` | 仅测试文件，验证首尾帧比例收窄逻辑 |
 | `web/src/components/canvas/canvas-folder-card.tsx` | `saveTitle` 调用 `patchCanvasDocument` 立即持久化 `/projects` 行内重命名到后端 | 修复 `/projects` 画布卡片行内改名刷新/重启后丢失 |
-| `web/src/components/layout/beeftv-connection-provider.tsx` | 首次挂载检测到已连接时触发一次 `getBeefTVConnection({ refresh: true })`；放宽 `applyBalanceCnyIfCurrent`（`resolveAppliedBalanceState`）兼容整数积分与空 `balanceCny`；监听 `yundashi:session-expired` 联动刷新退出 | 仅放宽输入解析与事件监听，兼容传统 `"0.00"` 人民币格式 |
+| `web/src/components/layout/beeftv-connection-provider.tsx` | 首次挂载检测到已连接时触发一次 `getBeefTVConnection({ refresh: true })`；放宽 `applyBalanceCnyIfCurrent`（`resolveAppliedBalanceState`）兼容整数积分与空 `balanceCny`；监听 `yundashi:session-expired` 联动刷新退出；已连接但本地模型数为 0 时防抖触发目录自愈同步 | 仅放宽输入解析与 0 模型自愈同步，兼容传统 `"0.00"` 人民币格式 |
 | `backend/internal/skills/market_discovery.go` | 修复 `MarketSearch` 合并内置与远程技能时的分页偏移切片逻辑 | 防止第 2 页跳过远程前 5 条技能 |
 | `web/src/services/api/request.ts` | 新增 `POST /skills/market/install` 60s 请求超时白名单 | 避免下载安装远程技能包触发默认 4s 超时 |
 | `web/src/lib/generation-error-classifiers.ts` | 优先将 `auth_expired`/`revoked`/`连接已失效` 归类为 `auth`，品牌态文案去 API Key 措辞 | 修复 401/连接失效误报「模型不接受当前参数」 |
@@ -141,8 +141,8 @@
 | `web/src/components/canvas/canvas-node-prompt-sections.tsx` | 在 `CanvasNodePromptComposerHeader` 仅展开态（`expanded`）挂载 `<YundashiComposerUploadMenu />`（避免与内联态重复） | 音频/文本节点与只读态不渲染 |
 | `web/src/lib/canvas/canvas-generation-layout.ts` | `canGenerateMediaInPlace` 统一图片与视频节点默认原地重生成（不再裂变新节点，旧图/旧视频自动进右上角历史） | 显式声明 `generationResultPlacement: "new-version"` 时仍新建节点 |
 | `web/src/pages/canvas/canvas-media-generation-executors.ts` | 视频节点原地重生成前通过 `resolveNodeMediaHistory` 归档旧视频至 `imageHistory` | 与图片节点历史归档行为一致 |
-| `web/src/components/canvas/canvas-connections.tsx` | 重构激活态/生成态连线为 LibTV 4 层结构：中性细底线 + 随动纯矢量电光蓝光晕（`46 154`）+ 蓝光主体（`42 158`）+ 冰白亮芯（`24 176`）+ 端口微光点与确定性相位错拍 | 未激活边保持原低对比度静态细线；零 blur filter |
-| `web/src/styles/globals/canvas/canvas-node-inspector.css` | 移除 `data-canvas-editor-panel-open` 对连线脉冲动画的误杀；新增总周期 `200` 正向流光脉冲动画（激活 `1.6s` / 生成态 `0.95s`），保留平移缩放期自动暂停隐藏与 `prefers-reduced-motion` / `.no-motion` 保护 | 严格保留 60fps 交互期防线 |
+| `web/src/components/canvas/canvas-connections.tsx` | 重构激活态/生成态连线为 `pathLength="100"` 归一化三层彗星流光（总周期 `140`，`glow 32 108` / `beam 22 118` / `core 10 130`，每条线同一时刻最多 1 道流光），适配暗/浅双主题冰银极光雾蓝配色、端口微光点与 FNV-1a 相位错拍 | 未激活边保持低对比度静态细线；0 `feGaussianBlur` / 0 `drop-shadow` |
+| `web/src/styles/globals/canvas/canvas-node-inspector.css` | 移除 `data-canvas-editor-panel-open` 对连线脉冲动画的误杀；新增总周期 `140` 头部对齐三层彗星流光动画（常态 `1.1s` / 生成态 `0.65s`），保留平移缩放期自动暂停隐藏与 `prefers-reduced-motion` / `.no-motion` 保护 | 严格保留 60fps 交互期防线 |
 | `web/test/canvas-image-history.test.tsx` | 更新手动上传替换单测断言，对齐「上传替换自动归档旧图与新图进 `imageHistory`、不再写入 `imageHistoryResetAt`」契约 | 纯单测对齐 |
 | `web/src/components/model-picker.tsx` | 模型选项旁挂载 Layer 1 `<YundashiModelRateBadge />` 展示模型计费倍率 | 无品牌契约、未登录或倍率为 `1` 时返回 `null` |
 | `web/src/components/canvas/canvas-node-prompt-panel-controls.tsx` | 提交按钮旁挂载 Layer 1 `<YundashiGenerationCostBadge />` 实时防抖展示预计积分与积分不足补分入口 | 无品牌契约、未登录或暂未定价时返回 `null` |
@@ -165,6 +165,12 @@
 | `web/src/lib/canvas/canvas-generation-task-sync.ts` | `buildGenerationTaskNodeResult` 视频成功结算分支调用 Layer 1 `archiveVideoOnGenerationSuccess` 将新旧视频归档进 `metadata.imageHistory` | 仅增量写入 `imageHistory`，不影响视频节点原有渲染与元数据 |
 | `web/src/components/canvas/canvas-node-history-stack.tsx` | `CanvasHistoryRestoreAction` 放宽支持 `Video` 节点失败卡片展示「恢复上一版视频」按钮 | 图片节点行为与文案完全不变 |
 | `web/src/pages/canvas/use-canvas-node-editor.ts` | `restorePreviousNodeHistoryImage` 对 `Video` 节点调用 Layer 1 `restorePreviousMediaHistoryNode` 一键退出失败态并恢复上一版视频 | 图片节点分支完全不变 |
+| `web/src/components/canvas/canvas-image-toolbar-tools.tsx` | 图片节点设置菜单将「替换图片」细分为「替换本地图片」与「从素材库替换」（调用 Layer 1 `openYundashiAssetReplacePicker`） | 保持原本地替换逻辑不变 |
+| `web/src/components/canvas/canvas-video-toolbar-tools.ts` | `resolveMediaNodeSettingsTools` 在图片模式下同时暴露 `replace` 与 `replaceFromLibrary` | 视频模式完全不变 |
+| `web/src/components/canvas/canvas-context-menu.tsx` | 图片节点右键菜单补充「替换本地图片」与「从素材库替换」双入口 | 仅对单选图片节点展示 |
+| `web/src/pages/canvas/canvas-project-overlays.tsx` | 挂载 Layer 1 `<YundashiAssetReplaceModal />` 处理素材库单选替换图片与历史/提示词保留 | 只读态自动禁用 |
+| `web/src/lib/canvas/canvas-image-history.ts` | `resolveCanvasNodeImageHistory` 将任务回填项追加在已有顺序之后再按严格不同时间戳排序（避免同时间戳倒置）；`planPrimaryImageHistorySwitch` 清理 `taskCreatedAt` 并精确同步 `taskCompletedAt` | 保持既有历史去重与上限裁剪逻辑不变 |
+| `web/src/pages/canvas/use-canvas-history.ts` | 撤销前先落盘 180ms 防抖内的待提交编辑；`applyingHistoryRef` 期间将 `lastHistoryRef` 对齐到 `stampCanvasNodeChanges` 后的节点快照防止撤销本身被误记为新编辑清空 `future`；补丁进出栈通过 Layer 1 `cloneCanvasNodeHistoryFields` 深拷贝历史数组 | 仅加固撤销/重做栈隔离与一致性，不改变外部 API |
 
 ## 构建期由 Layer 1 overlay 接管的文件（不占 Layer 2 配额）
 

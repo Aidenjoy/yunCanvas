@@ -80,9 +80,40 @@ func loadContract(candidates []string) (RuntimeContract, bool) {
 		if strings.TrimSpace(parsed.CanvasBaseURL) == "" {
 			parsed.CanvasBaseURL = parsed.UtokenBaseURL
 		}
+		parsed.CanvasBaseURL = normalizeLegacyCanvasDomain(parsed.CanvasBaseURL)
+		parsed.UtokenBaseURL = normalizeLegacyCanvasDomain(parsed.UtokenBaseURL)
+		if parsed.UpdateFeedURL != nil {
+			migrated := normalizeLegacyUpdateFeedURL(*parsed.UpdateFeedURL)
+			parsed.UpdateFeedURL = &migrated
+		}
+		if parsed.Update != nil {
+			parsed.Update.FeedURL = normalizeLegacyUpdateFeedURL(parsed.Update.FeedURL)
+		}
 		return parsed, true
 	}
 	return RuntimeContract{}, false
+}
+
+func normalizeLegacyCanvasDomain(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	for _, legacy := range []string{"https://canvas.yundashi.com", "http://canvas.yundashi.com"} {
+		if lower == legacy || strings.HasPrefix(lower, legacy+"/") {
+			return "https://plavo.yundashi.com" + trimmed[len(legacy):]
+		}
+	}
+	return trimmed
+}
+
+func normalizeLegacyUpdateFeedURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	for _, legacy := range []string{"https://canvas.yundashi.com", "http://canvas.yundashi.com"} {
+		if lower == legacy || strings.HasPrefix(lower, legacy+"/") {
+			return "https://token.yundashi.com" + trimmed[len(legacy):]
+		}
+	}
+	return trimmed
 }
 
 func candidatePaths() []string {

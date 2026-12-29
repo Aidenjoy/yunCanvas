@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -371,6 +372,12 @@ func (b *Bridge) forwardUploadToUserAuth(ctx context.Context, contentType string
 			log.Printf("[yundashi] upload forward attempt %d/%d failed after %s: %v",
 				attempt+1, uploadForwardAttempts, formatUploadDuration(time.Since(attemptStarted)), err)
 			outcome.Err, outcome.Status, outcome.Body = err, 0, nil
+			if errors.Is(err, errSessionAuthExpired) || !b.isAuthenticated() {
+				outcome.Status = http.StatusUnauthorized
+				outcome.Attempts = attempt + 1
+				outcome.Duration = time.Since(started)
+				return outcome
+			}
 			if ctx.Err() != nil {
 				outcome.Attempts = attempt + 1
 				outcome.Duration = time.Since(started)

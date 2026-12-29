@@ -8,7 +8,7 @@ export type PointsSource = "register" | "login" | "member" | "recharge";
 export type PointsTaskType = "image" | "video" | "text" | "audio" | "batch";
 export type PointsMembershipStatus = "none" | "active" | "expired";
 export type PointsMembershipCycle = "none" | "year" | "quarter" | "month";
-export type CashierScene = "mall" | "membership" | "topup";
+export type CashierScene = "mall" | "membership" | "topup" | "orders";
 
 export type PointsBalance = {
     total: string;
@@ -129,6 +129,8 @@ export type PointsEstimate = {
     multiplier: string;
     amount: string;
     points: string;
+    estimated_points?: string;
+    available_points?: string;
     sufficient: boolean;
 };
 
@@ -332,6 +334,17 @@ export async function downloadPointsDetailsCsv(query: Omit<PointsDetailsQuery, "
         }
         throw new PointsApiError(error instanceof Error ? error.message : "导出失败");
     }
+}
+
+export function resolvePointsCashierPath(scene: CashierScene): string {
+    if (scene === "membership") return "/rewards?tab=plans";
+    if (scene === "orders") return "/rewards?tab=orders";
+    return "/rewards?tab=shop";
+}
+
+export function resolvePointsCashierUrl(baseUrl: string, scene: CashierScene): string {
+    const trimmed = baseUrl.trim().replace(/\/+$/, "");
+    return `${trimmed}${resolvePointsCashierPath(scene)}`;
 }
 
 export function launchPointsCashier(scene: CashierScene, source = "topbar") {
@@ -600,9 +613,22 @@ export function formatShanghaiUnix(sec: number | null | undefined, withTime = fa
 }
 
 /**
+ * Normalizes YYYY-MM-DD start/end dates so startDate <= endDate (auto-swapping if reversed).
+ */
+export function normalizeDateRangeOrder(startDate?: string, endDate?: string): { startDate: string; endDate: string } {
+    const s = (startDate || "").trim();
+    const e = (endDate || "").trim();
+    if (s && e && /^\d{4}-\d{2}-\d{2}$/.test(s) && /^\d{4}-\d{2}-\d{2}$/.test(e) && s > e) {
+        return { startDate: e, endDate: s };
+    }
+    return { startDate: s, endDate: e };
+}
+
+/**
  * Converts YYYY-MM-DD start/end dates into Asia/Shanghai Unix seconds:
  * - from: startDate 00:00:00 (inclusive)
  * - until: (endDate + 1 day) 00:00:00 (exclusive)
+ * Automatically swaps reversed dates instead of silently dropping the date filter.
  */
 export function dateRangeToShanghaiUnix(startDate?: string, endDate?: string): { from?: number; until?: number } {
     const parseYMD = (raw?: string): number | undefined => {
@@ -612,11 +638,31 @@ export function dateRangeToShanghaiUnix(startDate?: string, endDate?: string): {
         const utcMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0);
         return Math.floor(utcMs / 1000) - SHANGHAI_OFFSET_SEC;
     };
-    const from = parseYMD(startDate);
-    const endStart = parseYMD(endDate);
+    const normalized = normalizeDateRangeOrder(startDate, endDate);
+    const from = parseYMD(normalized.startDate);
+    const endStart = parseYMD(normalized.endDate);
     const until = endStart !== undefined ? endStart + 86400 : undefined;
     if (from !== undefined && until !== undefined && until <= from) {
-        return {};
+        return { from, until: from + 86400 };
     }
     return { from, until };
+}
+
+/**
+ * Client-side strict [from, until) filter on PointsDetailItem.time so out-of-range
+ * records (e.g. upstream timezone drift) never leak into the visible list or count.
+ */
+export function filterPointsDetailsByDateRange(
+    items: readonly PointsDetailItem[],
+    range: { from?: number; until?: number },
+): PointsDetailItem[] {
+    const { from, until } = range;
+    if (!from && !until) return [...items];
+    return items.filter((item) => {
+        const ts = item?.time;
+        if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return false;
+        if (from && ts < from) return false;
+        if (until && ts >= until) return false;
+        return true;
+    });
 }

@@ -42,7 +42,7 @@
         }
     }
 
-    [data-canvas-viewport-interacting="true"] :where(.canvas-connection-flow, .canvas-connection-comet, .canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core, .canvas-connection-draft) { animation: none !important; }
+    [data-canvas-viewport-interacting="true"] :where(.canvas-connection-flow, .canvas-connection-comet, .canvas-connection-pulse-glow, .canvas-connection-pulse-beam, .canvas-connection-pulse-core, .canvas-connection-draft) { animation: none !important; }
     [data-canvas-viewport-interacting="true"] :where(.canvas-node-toolbar, [data-canvas-node-panel]) { will-change: transform; }
 
     [data-canvas-viewport-interacting="true"] :where(.canvas-node-toolbar, .canvas-node-toolbar > div, [data-canvas-node-panel], [data-canvas-node-panel] .canvas-floating-panel, [data-canvas-node-panel] .canvas-node-panel-placement-change) {
@@ -90,27 +90,30 @@
         }
     }
 
-    /* 随动蓝白光束脉冲：三层共用固定总周期 200（from 200 -> to 0 从源节点正向流向目标节点）。 */
-    .canvas-connection-pulse-halo,
-    .canvas-connection-pulse-body {
-        animation: canvas-connection-pulse 1.6s var(--motion-ease-linear) infinite;
+    /* 三层彗星流光（pathLength=100、总周期 140 > 100）：每条连线同一时刻最多 1 道流光，头部对齐呈头亮尾淡 */
+    .canvas-connection-pulse-glow {
+        animation: canvas-connection-pulse-glow 1.1s var(--motion-ease-linear) infinite;
+    }
+
+    .canvas-connection-pulse-beam {
+        animation: canvas-connection-pulse-beam 1.1s var(--motion-ease-linear) infinite;
     }
 
     .canvas-connection-pulse-core {
-        animation: canvas-connection-pulse-core 1.6s var(--motion-ease-linear) infinite;
+        animation: canvas-connection-pulse-core 1.1s var(--motion-ease-linear) infinite;
     }
 
-    g[data-connection-generating="true"] > :where(.canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core) {
-        animation-duration: 0.95s;
+    g[data-connection-generating="true"] > :where(.canvas-connection-pulse-glow, .canvas-connection-pulse-beam, .canvas-connection-pulse-core) {
+        animation-duration: 0.65s;
     }
 
     @media (prefers-reduced-motion: reduce) {
-        :where(.canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core) {
+        :where(.canvas-connection-pulse-glow, .canvas-connection-pulse-beam, .canvas-connection-pulse-core) {
             animation: none;
         }
     }
 
-    .no-motion :where(.canvas-connection-pulse-halo, .canvas-connection-pulse-body, .canvas-connection-pulse-core) {
+    .no-motion :where(.canvas-connection-pulse-glow, .canvas-connection-pulse-beam, .canvas-connection-pulse-core) {
         animation: none;
     }
 
@@ -147,22 +150,32 @@
         animation: canvas-node-panel-placement-blur 180ms var(--motion-ease-out) both;
     }
 
-    @keyframes canvas-connection-pulse {
+    @keyframes canvas-connection-pulse-glow {
         from {
-            stroke-dashoffset: 200;
+            stroke-dashoffset: 140;
         }
         to {
             stroke-dashoffset: 0;
         }
     }
 
-    /* 亮芯比主体短 18px，偏置 -8 使 24px 冰白亮芯始终稳稳落在 42px 蓝光主体前中段 */
-    @keyframes canvas-connection-pulse-core {
+    /* 中层主体（22 118）偏置 -10，前端与外层柔光（32 108）头部严丝合缝对齐 */
+    @keyframes canvas-connection-pulse-beam {
         from {
-            stroke-dashoffset: 192;
+            stroke-dashoffset: 130;
         }
         to {
-            stroke-dashoffset: -8;
+            stroke-dashoffset: -10;
+        }
+    }
+
+    /* 内层锋头（10 130）偏置 -22，紧贴流光最前端 10 单位形成头亮尾淡彗星质感 */
+    @keyframes canvas-connection-pulse-core {
+        from {
+            stroke-dashoffset: 118;
+        }
+        to {
+            stroke-dashoffset: -22;
         }
     }
 

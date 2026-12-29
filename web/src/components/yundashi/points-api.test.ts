@@ -1,5 +1,7 @@
 // @ts-nocheck
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { resolveAppliedBalanceState } from "@/components/layout/beeftv-connection-provider";
 import {
@@ -8,12 +10,17 @@ import {
     buildPointsUsage,
     dateRangeToShanghaiUnix,
     DEFAULT_POINTS_ORDER,
+    filterPointsDetailsByDateRange,
     formatPointsAmount,
     formatShanghaiUnix,
     isYhTaskId,
+    normalizeDateRangeOrder,
     resolveModelRateMultiplier,
+    resolvePointsCashierPath,
+    resolvePointsCashierUrl,
     resolveSpecForMode,
 } from "./points-api";
+import { resolveCostBadgeInsufficientDisplay } from "./yundashi-generation-cost-badge";
 
 describe("yundashi points v1.2.0 helpers", () => {
     test("formats string and large integer points without precision loss", () => {
@@ -35,12 +42,34 @@ describe("yundashi points v1.2.0 helpers", () => {
         expect(formatShanghaiUnix(undefined)).toBe("—");
     });
 
-    test("converts YYYY-MM-DD range to Asia/Shanghai [from, until)", () => {
+    test("converts YYYY-MM-DD range to Asia/Shanghai [from, until) and auto-swaps inverted dates", () => {
         const range = dateRangeToShanghaiUnix("2026-12-22", "2026-12-22");
         expect(range.from).toBe(1797868800); // 2026-12-22 00:00:00 +08:00
         expect(range.until).toBe(1797868800 + 86400); // 2026-12-23 00:00:00 +08:00
-        // invalid inverted range returns empty
-        expect(dateRangeToShanghaiUnix("2026-12-23", "2026-12-22")).toEqual({});
+        // inverted range auto-swaps instead of silently dropping date filter
+        expect(normalizeDateRangeOrder("2026-12-23", "2026-12-22")).toEqual({
+            startDate: "2026-12-22",
+            endDate: "2026-12-23",
+        });
+        expect(dateRangeToShanghaiUnix("2026-12-23", "2026-12-22")).toEqual({
+            from: 1797868800,
+            until: 1797868800 + 2 * 86400,
+        });
+    });
+
+    test("filters cross-day records strictly by Asia/Shanghai [from, until) and restores all on reset", () => {
+        const toUnix = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+        const rows = [
+            { id: "1", batch_id: "b1", points: "10", time: toUnix("2026-12-28T17:52:00+08:00") },
+            { id: "2", batch_id: "b2", points: "20", time: toUnix("2026-12-28T17:54:00+08:00") },
+            { id: "3", batch_id: "b3", points: "50", time: toUnix("2026-12-29T10:32:00+08:00") },
+        ];
+
+        const onlyDec29 = filterPointsDetailsByDateRange(rows, dateRangeToShanghaiUnix("2026-12-29", "2026-12-29"));
+        expect(onlyDec29.map((r) => r.id)).toEqual(["3"]);
+
+        const reset30d = filterPointsDetailsByDateRange(rows, dateRangeToShanghaiUnix("2026-11-29", "2026-12-29"));
+        expect(reset30d.map((r) => r.id)).toEqual(["1", "2", "3"]);
     });
 
     test("keeps v1.2.0 3-bucket order (free, member, recharge) and query filtering", () => {
@@ -137,6 +166,90 @@ describe("yundashi points v1.2.0 helpers", () => {
         expect(resolveSpecForMode("image", { quality: "2K", size: "16:9" })).toBe("2K");
         expect(resolveSpecForMode("image", { quality: "auto", size: "2048x2048" })).toBe("2048x2048");
         expect(resolveSpecForMode("image", { quality: "auto", size: "auto" })).toBe("");
+    });
+
+    test("unifies topbar mall/membership, composer topup, 402 card, and account pane onto real utoken /rewards routes", () => {
+        expect(resolvePointsCashierPath("mall")).toBe("/rewards?tab=shop");
+        expect(resolvePointsCashierPath("topup")).toBe("/rewards?tab=shop");
+        expect(resolvePointsCashierPath("membership")).toBe("/rewards?tab=plans");
+        expect(resolvePointsCashierPath("orders")).toBe("/rewards?tab=orders");
+        expect(resolvePointsCashierUrl("https://plavo.yundashi.com/", "mall")).toBe(
+            "https://plavo.yundashi.com/rewards?tab=shop",
+        );
+        expect(resolvePointsCashierUrl("https://plavo.yundashi.com", "membership")).toBe(
+            "https://plavo.yundashi.com/rewards?tab=plans",
+        );
+        expect(resolvePointsCashierUrl("https://plavo.yundashi.com", "orders")).toBe(
+            "https://plavo.yundashi.com/rewards?tab=orders",
+        );
+
+        // Verify account pane separates 订单记录 (orders -> /rewards?tab=orders) from 扣费顺序 (order modal)
+        const accountPaneSrc = readFileSync(resolve(import.meta.dir, "./yundashi-account-points-pane.tsx"), "utf8");
+        expect(accountPaneSrc).toContain('handleLaunch("orders")');
+        expect(accountPaneSrc).toContain("订单记录");
+        expect(accountPaneSrc).toContain("扣费顺序");
+        expect(accountPaneSrc).not.toMatch(/setOrderModalOpen\(true\)[\s\S]{0,60}订单记录/);
+
+        const entryFiles = [
+            "./yundashi-points-badge.tsx",
+            "./yundashi-generation-cost-badge.tsx",
+            "./yundashi-relogin-action.tsx",
+            "./yundashi-account-points-pane.tsx",
+        ];
+        for (const rel of entryFiles) {
+            const src = readFileSync(resolve(import.meta.dir, rel), "utf8");
+            expect(src).toContain("launchPointsCashierAndOpen(");
+            expect(src).not.toContain("/h5/points-mall");
+            expect(src).not.toContain("/h5/membership");
+        }
+    });
+
+    test("cost badge insufficient display always shows true estimated_points and shortfall, never current balance as required cost", () => {
+        // 1. estimated_points = 120, available_points = 58
+        const case1 = resolveCostBadgeInsufficientDisplay({
+            estimatePoints: "58",
+            estimatedPoints: "120",
+            availablePoints: "58",
+        });
+        expect(case1.label).toBe("需 120 分 · 积分不足，去补分");
+        expect(case1.label).not.toContain("58");
+        expect(case1.title).toContain("预计消耗 120 分");
+        expect(case1.title).toContain("当前可用 58 分");
+        expect(case1.title).toContain("还差 62 分");
+
+        // 1b. points = 120 (uncapped), available_points = 58
+        const case1b = resolveCostBadgeInsufficientDisplay({
+            estimatePoints: "120",
+            availablePoints: "58",
+        });
+        expect(case1b.label).toBe("需 120 分 · 积分不足，去补分");
+        expect(case1b.shortfallPoints).toBe("62");
+
+        // 2. estimated_points = 80, available_points = 0
+        const case2 = resolveCostBadgeInsufficientDisplay({
+            estimatePoints: "80",
+            availablePoints: "0",
+        });
+        expect(case2.label).toBe("需 80 分 · 积分不足，去补分");
+        expect(case2.title).toContain("预计消耗 80 分");
+        expect(case2.title).toContain("当前可用 0 分");
+        expect(case2.title).toContain("还差 80 分");
+
+        // 3. utoken allocateCanvasMoney balance-capped response: points === available (58)
+        const case3 = resolveCostBadgeInsufficientDisplay({
+            estimatePoints: "58",
+            availablePoints: "58",
+        });
+        expect(case3.label).toBe("积分不足，去补分");
+        expect(case3.label).not.toContain("需 58");
+        expect(case3.title).toContain("58 分");
+
+        // 4. 422 INSUFFICIENT_POINTS with no estimated points
+        const case4 = resolveCostBadgeInsufficientDisplay({
+            availablePoints: "0",
+        });
+        expect(case4.label).toBe("积分不足，去补分");
+        expect(case4.label).not.toContain("需 0");
     });
 });
 

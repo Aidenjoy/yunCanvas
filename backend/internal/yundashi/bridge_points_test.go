@@ -3,10 +3,12 @@ package yundashi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -302,5 +304,126 @@ func TestPointsV12BillingRatesQuoteChargesAndMediaBilling(t *testing.T) {
 	b.handleMediaTaskSubmit(w, httptest.NewRequest(http.MethodPost, "/api/beeftv/media/tasks", bytes.NewBufferString(`{"task_ref":"ref-202","media_type":"image","model":"doubao-seedream-4.0","options":{"prompt":"test"}}`)))
 	if w.Code != http.StatusOK || gotMediaIdemKey != "ref-202" || !strings.Contains(w.Body.String(), `"yh_808"`) {
 		t.Fatalf("expected 202 async image handling with yh_808, got status=%d key=%q body=%s", w.Code, gotMediaIdemKey, w.Body.String())
+	}
+}
+
+func TestPointsCashierLaunchRoutesMatchUtoken(t *testing.T) {
+	t.Setenv("YUNDASHI_POINTS_MOCK", "")
+	r, b := setupPointsTestRouter(t, "https://plavo.yundashi.com")
+	var openedURLs []string
+	b.ensurePointsManager().openURL = func(u string) error {
+		openedURLs = append(openedURLs, u)
+		return nil
+	}
+
+	cases := []struct {
+		scene   string
+		source  string
+		wantURL string
+	}{
+		{scene: "mall", source: "topbar", wantURL: "https://plavo.yundashi.com/rewards?tab=shop"},
+		{scene: "mall", source: "error_402", wantURL: "https://plavo.yundashi.com/rewards?tab=shop"},
+		{scene: "topup", source: "error_402", wantURL: "https://plavo.yundashi.com/rewards?tab=shop"},
+		{scene: "membership", source: "topbar", wantURL: "https://plavo.yundashi.com/rewards?tab=plans"},
+		{scene: "membership", source: "account", wantURL: "https://plavo.yundashi.com/rewards?tab=plans"},
+		{scene: "orders", source: "account", wantURL: "https://plavo.yundashi.com/rewards?tab=orders"},
+	}
+
+	for _, tc := range cases {
+		body := `{"scene":"` + tc.scene + `","source":"` + tc.source + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/yundashi/points/cashier-launch", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("cashier-launch(%s/%s) failed: %d %s", tc.scene, tc.source, w.Code, w.Body.String())
+		}
+		var env struct {
+			Success bool              `json:"success"`
+			Data    CashierLaunchData `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || !env.Success {
+			t.Fatalf("unexpected envelope: %s", w.Body.String())
+		}
+		if env.Data.CheckoutURL != tc.wantURL {
+			t.Fatalf("scene=%s source=%s: got CheckoutURL=%q, want %q", tc.scene, tc.source, env.Data.CheckoutURL, tc.wantURL)
+		}
+		if strings.Contains(env.Data.CheckoutURL, "/h5/") || strings.Count(env.Data.CheckoutURL, "?") > 1 {
+			t.Fatalf("scene=%s: invalid URL: %q", tc.scene, env.Data.CheckoutURL)
+		}
+	}
+	if len(openedURLs) != len(cases) {
+		t.Fatalf("expected %d opened URLs, got %d", len(cases), len(openedURLs))
+	}
+}
+
+func TestPointsDetailsAndCSVStrictDateFilter(t *testing.T) {
+	t.Setenv("YUNDASHI_POINTS_MOCK", "")
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	tDec28A := time.Date(2026, 12, 28, 17, 52, 0, 0, shanghai).Unix()
+	tDec28B := time.Date(2026, 12, 28, 17, 54, 0, 0, shanghai).Unix()
+	tDec29 := time.Date(2026, 12, 29, 10, 32, 0, 0, shanghai).Unix()
+	fromDec29 := time.Date(2026, 12, 29, 0, 0, 0, 0, shanghai).Unix()
+	untilDec30 := time.Date(2026, 12, 30, 0, 0, 0, 0, shanghai).Unix()
+
+	// Simulate upstream leaking 12-28 17:52/17:54 records due to naive DATETIME vs UTC bound drift
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/canvas/points/details":
+			w.Header().Set("Content-Type", "application/json")
+			resp := map[string]any{
+				"success": true,
+				"message": "",
+				"data": PointsDetailsData{
+					Page:     1,
+					PageSize: 20,
+					Total:    3,
+					Items: []PointsDetailItem{
+						{ID: "r3", Time: tDec29, BatchID: "b3", Points: "50", Source: "login", Detail: "12-29 记录"},
+						{ID: "r2", Time: tDec28B, BatchID: "b2", Points: "20", Source: "login", Detail: "12-28 17:54 记录"},
+						{ID: "r1", Time: tDec28A, BatchID: "b1", Points: "10", Source: "login", Detail: "12-28 17:52 记录"},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case "/api/canvas/points/export":
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			_, _ = w.Write([]byte("到账时间,来源,详情,积分\n2026-12-29 10:32:00,每日登录,12-29 记录,50\n2026-12-28 17:54:00,每日登录,12-28 17:54 记录,20\n2026-12-28 17:52:00,每日登录,12-28 17:52 记录,10\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	r, _ := setupPointsTestRouter(t, upstream.URL)
+
+	// 1. Details filtered strictly to 2026-12-29 -> only 1 item, total=1
+	w := httptest.NewRecorder()
+	urlStr := fmt.Sprintf("/api/yundashi/points/details?tab=earned&from=%d&until=%d&page=1&page_size=20", fromDec29, untilDec30)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, urlStr, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("details failed: %d %s", w.Code, w.Body.String())
+	}
+	var env struct {
+		Success bool              `json:"success"`
+		Data    PointsDetailsData `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || !env.Success {
+		t.Fatalf("decode details failed: %s", w.Body.String())
+	}
+	if env.Data.Total != 1 || len(env.Data.Items) != 1 || env.Data.Items[0].ID != "r3" {
+		t.Fatalf("expected only 12-29 item r3 with total=1, got total=%d items=%+v", env.Data.Total, env.Data.Items)
+	}
+
+	// 2. CSV export filtered strictly to 2026-12-29 -> header + 1 data row (no 12-28 rows)
+	w = httptest.NewRecorder()
+	csvURL := fmt.Sprintf("/api/yundashi/points/export?tab=earned&from=%d&until=%d", fromDec29, untilDec30)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, csvURL, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("export failed: %d %s", w.Code, w.Body.String())
+	}
+	csvText := w.Body.String()
+	if !strings.Contains(csvText, "2026-12-29 10:32:00") || strings.Contains(csvText, "2026-12-28") {
+		t.Fatalf("expected CSV to contain only 12-29 row, got:\n%s", csvText)
 	}
 }

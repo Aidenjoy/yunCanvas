@@ -89,16 +89,6 @@ func (c *catalogCache) fetchCatalogModels(ctx context.Context, sess *persistedSe
 		return nil, errUpstreamAuthExpired
 	}
 	apiKey := strings.TrimSpace(sess.APIKey)
-	if apiKey == "" && strings.TrimSpace(sess.DesktopToken) != "" {
-		if err := c.bridge.refreshSessionCookie(ctx); err == nil {
-			c.bridge.mu.RLock()
-			sess = c.bridge.session
-			c.bridge.mu.RUnlock()
-			if sess != nil {
-				apiKey = strings.TrimSpace(sess.APIKey)
-			}
-		}
-	}
 	if apiKey == "" {
 		return nil, errNoModelKeys
 	}

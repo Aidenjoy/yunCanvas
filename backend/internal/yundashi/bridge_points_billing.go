@@ -1,7 +1,9 @@
 package yundashi
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -49,14 +51,16 @@ type PointsQuoteRequest struct {
 
 // PointsEstimateData represents POST /api/canvas/points/quote data payload.
 type PointsEstimateData struct {
-	Revision   int64       `json:"revision"`
-	Model      string      `json:"model"`
-	Spec       string      `json:"spec"`
-	Usage      PointsUsage `json:"usage"`
-	Multiplier string      `json:"multiplier"`
-	Amount     string      `json:"amount"`
-	Points     string      `json:"points"`
-	Sufficient bool        `json:"sufficient"`
+	Revision        int64       `json:"revision"`
+	Model           string      `json:"model"`
+	Spec            string      `json:"spec"`
+	Usage           PointsUsage `json:"usage"`
+	Multiplier      string      `json:"multiplier"`
+	Amount          string      `json:"amount"`
+	Points          string      `json:"points"`
+	EstimatedPoints string      `json:"estimated_points,omitempty"`
+	AvailablePoints string      `json:"available_points,omitempty"`
+	Sufficient      bool        `json:"sufficient"`
 }
 
 // PointsChargeData represents GET /api/canvas/points/charges/{id} data payload.
@@ -386,4 +390,109 @@ func (pm *pointsManager) mockGetCharge(taskID string) (*PointsChargeData, *Point
 			Sufficient: true,
 		},
 	}, nil
+}
+
+// filterPointsDetailsDataByRange enforces strict [from, until) filtering on item.Time
+// so upstream DB timezone drift (e.g. naive DATETIME vs UTC bound) never leaks out-of-range rows.
+func filterPointsDetailsDataByRange(data *PointsDetailsData, q PointsDetailsQuery) *PointsDetailsData {
+	if data == nil || (q.From <= 0 && q.Until <= 0) {
+		return data
+	}
+	rawCount := len(data.Items)
+	filtered := make([]PointsDetailItem, 0, rawCount)
+	for _, item := range data.Items {
+		if q.From > 0 && item.Time < q.From {
+			continue
+		}
+		if q.Until > 0 && item.Time >= q.Until {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	dropped := int64(rawCount - len(filtered))
+	if dropped == 0 {
+		return data
+	}
+	nextTotal := data.Total - dropped
+	if q.Page <= 1 && (q.PageSize <= 0 || rawCount < q.PageSize) {
+		nextTotal = int64(len(filtered))
+	}
+	if nextTotal < int64(len(filtered)) {
+		nextTotal = int64(len(filtered))
+	}
+	return &PointsDetailsData{
+		Page:     data.Page,
+		PageSize: data.PageSize,
+		Total:    nextTotal,
+		Items:    filtered,
+	}
+}
+
+// filterPointsCSVByRange filters upstream CSV data rows by the first column timestamp
+// (Asia/Shanghai "YYYY-MM-DD HH:MM:SS" or Unix seconds) when from/until is active.
+func filterPointsCSVByRange(raw []byte, q PointsDetailsQuery) []byte {
+	if len(raw) == 0 || (q.From <= 0 && q.Until <= 0) {
+		return raw
+	}
+	trimmed := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	hasBOM := len(trimmed) != len(raw)
+	reader := csv.NewReader(bytes.NewReader(trimmed))
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
+	if err != nil || len(records) <= 1 {
+		return raw
+	}
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	var out bytes.Buffer
+	if hasBOM {
+		out.Write([]byte{0xEF, 0xBB, 0xBF})
+	}
+	w := csv.NewWriter(&out)
+	_ = w.Write(records[0])
+	for _, row := range records[1:] {
+		if len(row) == 0 {
+			continue
+		}
+		ts, ok := parsePointsCSVTimestamp(row[0], shanghai)
+		if ok {
+			if q.From > 0 && ts < q.From {
+				continue
+			}
+			if q.Until > 0 && ts >= q.Until {
+				continue
+			}
+		}
+		_ = w.Write(row)
+	}
+	w.Flush()
+	if w.Error() != nil {
+		return raw
+	}
+	return out.Bytes()
+}
+
+func parsePointsCSVTimestamp(raw string, loc *time.Location) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "—" || s == "-" {
+		return 0, false
+	}
+	if sec, err := strconv.ParseInt(s, 10, 64); err == nil && sec > 0 {
+		return sec, true
+	}
+	for _, layout := range []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006/01/02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	} {
+		if layout == time.RFC3339 {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.Unix(), true
+			}
+		} else if t, err := time.ParseInLocation(layout, s, loc); err == nil {
+			return t.Unix(), true
+		}
+	}
+	return 0, false
 }

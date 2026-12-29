@@ -1,7 +1,10 @@
 // @ts-nocheck
 import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import { GRID_SPLIT_ACTION_BAR_STYLE, GRID_SPLIT_PILL_BUTTON_STYLE, YundashiGridSplitEditor } from "./yundashi-grid-split-editor";
 import {
     buildStoryboardFrameFromSplitNodes,
     buildUpscaleBatchNodeForSplitNodes,
@@ -106,5 +109,27 @@ describe("yundashi adjustable grid split utils", () => {
         expect(up!.upscaleConnections.length).toBe(2);
         expect(up!.upscaleConnections.map((c) => c.fromNodeId)).toEqual(["n1", "n2"]);
         expect(up!.upscaleConnections.every((c) => c.toNodeId === up!.upscaleNode.id)).toBe(true);
+    });
+
+    test("renders explicit light text (#ffffff) on dark translucent pill buttons for light-theme contrast", () => {
+        expect(GRID_SPLIT_PILL_BUTTON_STYLE.color).toBe("#ffffff");
+        expect(GRID_SPLIT_PILL_BUTTON_STYLE.background).toContain("rgba(17, 24, 39");
+        expect(GRID_SPLIT_ACTION_BAR_STYLE.color).toBe("#ffffff");
+
+        const html = renderToStaticMarkup(
+            createElement(YundashiGridSplitEditor, {
+                rows: 2,
+                columns: 2,
+                imageDimensions: { width: 912, height: 512 },
+                onCancel: () => {},
+                onConfirm: () => {},
+            }),
+        );
+        expect(html).toContain('data-testid="grid-split-reset-btn"');
+        expect(html).toContain('data-testid="grid-split-toggle-all-btn"');
+        expect(html).toContain("重置均分");
+        expect(html).toContain("取消全选");
+        expect(html).toContain("color:#ffffff");
+        expect(html).toContain("rgba(17, 24, 39, 0.78)");
     });
 });

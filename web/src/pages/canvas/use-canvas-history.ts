@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 
 import type { CanvasAppearance } from "@/lib/canvas/canvas-appearance";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
+import { cloneCanvasNodeHistoryFields } from "@/components/yundashi/yundashi-node-history-utils";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData } from "@/types/canvas";
 import type { CanvasPageUiStoreHook } from "@/stores/canvas/use-canvas-page-ui-store";
 
@@ -160,12 +161,25 @@ export function useCanvasHistory({
     }, [createHistorySnapshot]);
 
     const undoCanvas = useCallback(() => {
+        if (historyCommitTimerRef.current) {
+            clearCommitTimer();
+            const last = lastHistoryRef.current;
+            const currentLive = createHistorySnapshot();
+            if (last) {
+                const pendingPatch = createCanvasHistoryPatch(last, currentLive);
+                lastHistoryRef.current = currentLive;
+                if (pendingPatch) {
+                    historyRef.current.past = [...historyRef.current.past.slice(-49), pendingPatch];
+                    historyRef.current.future = [];
+                }
+            }
+        }
         const patch = historyRef.current.past.pop();
         const current = lastHistoryRef.current;
         if (!patch || !current) return;
         historyRef.current.future.push(patch);
         applyHistorySnapshot(applyCanvasHistoryPatch(current, patch, "before"));
-    }, [applyHistorySnapshot]);
+    }, [applyHistorySnapshot, clearCommitTimer, createHistorySnapshot]);
 
     const redoCanvas = useCallback(() => {
         const patch = historyRef.current.future.pop();
@@ -178,8 +192,14 @@ export function useCanvasHistory({
     const getHistoryCleanupContext = useCallback(() => ({ history: historyRef.current, lastHistory: lastHistoryRef.current }), []);
 
     useEffect(() => {
-        if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
+        if (!projectLoaded || historyPausedRef.current) return;
         const next = createHistorySnapshot();
+        if (applyingHistoryRef.current) {
+            // Undo/Redo 经 setNodes(stampCanvasNodeChanges) 落入 React 后会产生新数组/新时间戳引用，
+            // 在 applyingHistoryRef 解除前同步基线引用，防止把撤销/重做本身误记为新编辑并清空 future。
+            lastHistoryRef.current = next;
+            return;
+        }
         const previous = lastHistoryRef.current;
         if (!previous || snapshotsShareReferences(previous, next)) return;
 
@@ -220,7 +240,7 @@ function snapshotsShareReferences(before: CanvasHistorySnapshot, after: CanvasHi
 
 function createCanvasHistoryPatch(before: CanvasHistorySnapshot, after: CanvasHistorySnapshot): CanvasHistoryPatch | null {
     const patch: CanvasHistoryPatch = {};
-    patch.nodes = createEntityPatch(before.nodes, after.nodes);
+    patch.nodes = createEntityPatch(before.nodes, after.nodes, cloneCanvasNodeHistoryFields);
     patch.connections = createEntityPatch(before.connections, after.connections);
     patch.chatSessions = createEntityPatch(before.chatSessions, after.chatSessions);
     if (before.activeChatId !== after.activeChatId) patch.activeChatId = { before: before.activeChatId, after: after.activeChatId };
@@ -230,7 +250,7 @@ function createCanvasHistoryPatch(before: CanvasHistorySnapshot, after: CanvasHi
     return Object.values(patch).some(Boolean) ? patch : null;
 }
 
-function createEntityPatch<T extends { id: string }>(before: T[], after: T[]): EntityPatch<T> | undefined {
+function createEntityPatch<T extends { id: string }>(before: T[], after: T[], cloneEntity?: (item: T) => T): EntityPatch<T> | undefined {
     const beforeById = new Map(before.map((item) => [item.id, item]));
     const afterById = new Map(after.map((item) => [item.id, item]));
     const ids = new Set([...beforeById.keys(), ...afterById.keys()]);
@@ -238,7 +258,13 @@ function createEntityPatch<T extends { id: string }>(before: T[], after: T[]): E
     ids.forEach((id) => {
         const beforeItem = beforeById.get(id);
         const afterItem = afterById.get(id);
-        if (beforeItem !== afterItem) changes.push({ id, before: beforeItem, after: afterItem });
+        if (beforeItem !== afterItem) {
+            changes.push({
+                id,
+                before: beforeItem && cloneEntity ? cloneEntity(beforeItem) : beforeItem,
+                after: afterItem && cloneEntity ? cloneEntity(afterItem) : afterItem,
+            });
+        }
     });
 
     const beforeOrder = before.map((item) => item.id);
@@ -254,7 +280,7 @@ function createEntityPatch<T extends { id: string }>(before: T[], after: T[]): E
 
 function applyCanvasHistoryPatch(snapshot: CanvasHistorySnapshot, patch: CanvasHistoryPatch, side: "before" | "after"): CanvasHistorySnapshot {
     return {
-        nodes: patch.nodes ? applyEntityPatch(snapshot.nodes, patch.nodes, side) : snapshot.nodes,
+        nodes: patch.nodes ? applyEntityPatch(snapshot.nodes, patch.nodes, side, cloneCanvasNodeHistoryFields) : snapshot.nodes,
         connections: patch.connections ? applyEntityPatch(snapshot.connections, patch.connections, side) : snapshot.connections,
         chatSessions: patch.chatSessions ? applyEntityPatch(snapshot.chatSessions, patch.chatSessions, side) : snapshot.chatSessions,
         activeChatId: patch.activeChatId ? patch.activeChatId[side] : snapshot.activeChatId,
@@ -264,11 +290,11 @@ function applyCanvasHistoryPatch(snapshot: CanvasHistorySnapshot, patch: CanvasH
     };
 }
 
-function applyEntityPatch<T extends { id: string }>(current: T[], patch: EntityPatch<T>, side: "before" | "after") {
+function applyEntityPatch<T extends { id: string }>(current: T[], patch: EntityPatch<T>, side: "before" | "after", cloneEntity?: (item: T) => T) {
     const byId = new Map(current.map((item) => [item.id, item]));
     patch.changes.forEach((change) => {
         const value = change[side];
-        if (value) byId.set(change.id, value);
+        if (value) byId.set(change.id, cloneEntity ? cloneEntity(value) : value);
         else byId.delete(change.id);
     });
 

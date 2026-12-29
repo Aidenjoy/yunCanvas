@@ -8,6 +8,7 @@ import {
     dateRangeToShanghaiUnix,
     downloadPointsDetailsCsv,
     fetchPointsDetails,
+    filterPointsDetailsByDateRange,
     formatPointsAmount,
     formatShanghaiUnix,
     PointsApiError,
@@ -81,8 +82,17 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
                     signal,
                 );
                 if (signal?.aborted) return;
-                setItems(res.items || []);
-                setTotal(res.total || 0);
+                const rawItems = res.items || [];
+                const filteredItems = filterPointsDetailsByDateRange(rawItems, { from, until });
+                const dropped = rawItems.length - filteredItems.length;
+                let nextTotal = res.total || 0;
+                if (dropped > 0) {
+                    nextTotal = page <= 1 && rawItems.length < pageSize
+                        ? filteredItems.length
+                        : Math.max(filteredItems.length, nextTotal - dropped);
+                }
+                setItems(filteredItems);
+                setTotal(nextTotal);
             } catch (err) {
                 if (signal?.aborted) return;
                 if (
@@ -394,9 +404,14 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
                     <span className="opacity-70">开始</span>
                     <input
                         type="date"
+                        data-testid="points-ledger-start-date"
                         value={startDate}
                         onChange={(e) => {
-                            setStartDate(e.target.value);
+                            const nextStart = e.target.value;
+                            setStartDate(nextStart);
+                            if (nextStart && endDate && nextStart > endDate) {
+                                setEndDate(nextStart);
+                            }
                             setPage(1);
                         }}
                         className="rounded border border-black/15 bg-transparent px-2 py-1 text-xs dark:border-white/15"
@@ -406,9 +421,14 @@ export function YundashiPointsLedgerModal({ open, onClose }: { open: boolean; on
                     <span className="opacity-70">结束</span>
                     <input
                         type="date"
+                        data-testid="points-ledger-end-date"
                         value={endDate}
                         onChange={(e) => {
-                            setEndDate(e.target.value);
+                            const nextEnd = e.target.value;
+                            setEndDate(nextEnd);
+                            if (nextEnd && startDate && nextEnd < startDate) {
+                                setStartDate(nextEnd);
+                            }
                             setPage(1);
                         }}
                         className="rounded border border-black/15 bg-transparent px-2 py-1 text-xs dark:border-white/15"

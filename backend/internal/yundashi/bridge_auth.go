@@ -232,8 +232,11 @@ func (b *Bridge) handleDesktopCallback(w http.ResponseWriter, r *http.Request) {
 	b.clearLocalKeyUnavailableResults()
 	_ = b.saveSession(sess)
 
-	// Populate CookieJar immediately
+	// Populate CookieJar immediately and proactively warm model catalog when api_key is present.
 	_ = b.refreshSessionCookie(r.Context())
+	if sess.APIKey != "" && b.catalog != nil {
+		_, _, _ = b.catalog.get(r.Context())
+	}
 
 	bal, balanceOK := b.fetchBalance(r.Context())
 
@@ -354,16 +357,55 @@ func (b *Bridge) handleDeleteConnection(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	b.clearSession()
+	b.clearCatalogCache()
 	w.WriteHeader(http.StatusNoContent)
 }
 
+var (
+	errSessionAuthExpired = errors.New("desktop session expired")
+	errSessionRateLimited = errors.New("desktop session rate limited")
+)
+
+func parseRetryAfterSeconds(raw string) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	d := time.Duration(secs) * time.Second
+	if d < 15*time.Second {
+		return 15 * time.Second
+	}
+	if d > 60*time.Second {
+		return 60 * time.Second
+	}
+	return d
+}
+
 func (b *Bridge) refreshSessionCookie(ctx context.Context) error {
+	return b.refreshSessionCookieWithForce(ctx, false)
+}
+
+func (b *Bridge) refreshSessionCookieWithForce(ctx context.Context, force bool) error {
 	_, err := b.sf.Do("refresh_session_cookie", func() (any, error) {
 		b.mu.RLock()
 		sess := b.session
+		jar := b.jar
 		b.mu.RUnlock()
 		if sess == nil || sess.DesktopToken == "" {
-			return nil, errors.New("no desktop session")
+			return nil, fmt.Errorf("%w: no desktop session", errSessionAuthExpired)
+		}
+		now := time.Now()
+		b.sessionCookieMu.Lock()
+		cooldownUntil := b.sessionCooldownUntil
+		lastAt := b.sessionCookieAt
+		b.sessionCookieMu.Unlock()
+		if now.Before(cooldownUntil) {
+			return nil, fmt.Errorf("%w: cooldown until %s", errSessionRateLimited, cooldownUntil.Format(time.RFC3339))
+		}
+		if !force && jar != nil && !lastAt.IsZero() && now.Sub(lastAt) < 10*time.Second {
+			if u, err := url.Parse(b.utokenURL("/api/canvas/points")); err == nil && len(jar.Cookies(u)) > 0 {
+				return nil, nil
+			}
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, b.utokenURL("/api/desktop-auth/session"), nil)
 		req.Header.Set("Authorization", "Bearer "+sess.DesktopToken)
@@ -372,9 +414,38 @@ func (b *Bridge) refreshSessionCookie(ctx context.Context) error {
 			return nil, err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			b.invalidateExpiredSession(sess)
+			return nil, fmt.Errorf("%w: desktop-auth/session returned 401", errSessionAuthExpired)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			wait := parseRetryAfterSeconds(resp.Header.Get("Retry-After"))
+			b.sessionCookieMu.Lock()
+			if wait == 0 {
+				if b.session429Backoff <= 0 {
+					b.session429Backoff = 15 * time.Second
+				} else {
+					b.session429Backoff *= 2
+					if b.session429Backoff > 60*time.Second {
+						b.session429Backoff = 60 * time.Second
+					}
+				}
+				wait = b.session429Backoff
+			} else {
+				b.session429Backoff = wait
+			}
+			b.sessionCooldownUntil = time.Now().Add(wait)
+			b.sessionCookieMu.Unlock()
+			return nil, fmt.Errorf("%w: desktop-auth/session returned 429", errSessionRateLimited)
+		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("desktop-auth/session returned %d", resp.StatusCode)
 		}
+		b.sessionCookieMu.Lock()
+		b.sessionCookieAt = time.Now()
+		b.sessionCooldownUntil = time.Time{}
+		b.session429Backoff = 0
+		b.sessionCookieMu.Unlock()
 		return nil, nil
 	})
 	return err
@@ -453,7 +524,7 @@ func (b *Bridge) doUserAuthRequestWithOptions(
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		_ = resp.Body.Close()
-		if err := b.refreshSessionCookie(ctx); err != nil {
+		if err := b.refreshSessionCookieWithForce(ctx, true); err != nil {
 			return nil, err
 		}
 		return send()

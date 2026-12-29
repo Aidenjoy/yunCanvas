@@ -47,6 +47,33 @@ export function getHistoryActiveBadgeStyle(theme: CanvasTheme): {
 
 const MAX_TOMBSTONES = 200;
 
+export function cloneHistoryItem(item: CanvasImageHistoryItem): CanvasImageHistoryItem {
+    return { ...item };
+}
+
+export function cloneHistoryList(items: readonly CanvasImageHistoryItem[] | undefined): CanvasImageHistoryItem[] {
+    return Array.isArray(items) ? items.map(cloneHistoryItem) : [];
+}
+
+/**
+ * 深拷贝单个画布节点的 `metadata.imageHistory` 与 `metadata.imageHistoryRemovedIds`，
+ * 确保 Undo/Redo 快照进出栈时历史数组与条目对象完全隔离、不被跨快照原地污染。
+ */
+export function cloneCanvasNodeHistoryFields<T extends { metadata?: CanvasNodeMetadata }>(node: T): T {
+    const meta = node?.metadata;
+    if (!meta || (!Array.isArray(meta.imageHistory) && !Array.isArray(meta.imageHistoryRemovedIds))) {
+        return node;
+    }
+    return {
+        ...node,
+        metadata: {
+            ...meta,
+            ...(Array.isArray(meta.imageHistory) ? { imageHistory: cloneHistoryList(meta.imageHistory) } : {}),
+            ...(Array.isArray(meta.imageHistoryRemovedIds) ? { imageHistoryRemovedIds: [...meta.imageHistoryRemovedIds] } : {}),
+        },
+    };
+}
+
 function nonDataUrl(value?: string): string | undefined {
     const trimmed = value?.trim() || "";
     if (!trimmed || trimmed.toLowerCase().startsWith("data:")) return undefined;
@@ -110,20 +137,46 @@ export function upsertNodeHistoryList(
     existing: CanvasImageHistoryItem[] | undefined,
     incoming: CanvasImageHistoryItem | null,
     removedIds?: string[],
+    options?: { overwriteGeneration?: boolean },
 ): CanvasImageHistoryItem[] {
-    const base = Array.isArray(existing) ? [...existing] : [];
-    if (!incoming) return trimCanvasImageHistory(base);
+    const base = cloneHistoryList(existing);
+    if (!incoming) return cloneHistoryList(trimCanvasImageHistory(base));
     const removed = new Set(removedIds || []);
     if (removed.has(incoming.id)) {
-        return trimCanvasImageHistory(base);
+        return cloneHistoryList(trimCanvasImageHistory(base));
     }
+    const overwriteGeneration = Boolean(options?.overwriteGeneration);
     const idx = base.findIndex((item) => sameHistoryIdentity(item, incoming));
     if (idx >= 0) {
-        base[idx] = { ...base[idx], ...incoming, id: base[idx].taskId ? base[idx].id : incoming.id || base[idx].id };
+        const prev = base[idx]!;
+        const pickGen = <T extends string | undefined>(oldVal: T, newVal: T): T =>
+            (overwriteGeneration ? newVal || oldVal : oldVal || newVal) as T;
+        // 严禁在读取/切回旧版本时用当前节点 metadata 顶层的残留时间戳或模型覆盖已归档历史项，
+        // 且保持原数组位置不变（绝不重排已有历史顺序）。
+        base[idx] = {
+            ...prev,
+            ...(incoming.storageKey ? { storageKey: incoming.storageKey } : {}),
+            ...(incoming.content ? { content: incoming.content } : {}),
+            ...(incoming.poster ? { poster: incoming.poster } : {}),
+            ...(typeof incoming.duration === "number" && incoming.duration > 0 ? { duration: incoming.duration } : {}),
+            ...(incoming.assetId ? { assetId: incoming.assetId } : {}),
+            ...(incoming.naturalWidth ? { naturalWidth: incoming.naturalWidth } : {}),
+            ...(incoming.naturalHeight ? { naturalHeight: incoming.naturalHeight } : {}),
+            ...(incoming.bytes ? { bytes: incoming.bytes } : {}),
+            ...(incoming.mimeType ? { mimeType: incoming.mimeType } : {}),
+            id: prev.taskId ? prev.id : incoming.id || prev.id,
+            taskId: prev.taskId || incoming.taskId,
+            outputIndex: prev.outputIndex ?? incoming.outputIndex,
+            model: pickGen(prev.model, incoming.model),
+            size: pickGen(prev.size, incoming.size),
+            quality: pickGen(prev.quality, incoming.quality),
+            prompt: pickGen(prev.prompt, incoming.prompt),
+            createdAt: pickGen(prev.createdAt, incoming.createdAt),
+        };
     } else {
-        base.push(incoming);
+        base.push(cloneHistoryItem(incoming));
     }
-    return trimCanvasImageHistory(base, incoming).slice(-MAX_CANVAS_IMAGE_HISTORY);
+    return cloneHistoryList(trimCanvasImageHistory(base, incoming).slice(-MAX_CANVAS_IMAGE_HISTORY));
 }
 
 export function resolveNodeMediaHistory(node: CanvasNodeData): CanvasImageHistoryItem[] {
@@ -131,7 +184,7 @@ export function resolveNodeMediaHistory(node: CanvasNodeData): CanvasImageHistor
     if (node.metadata?.isBatchRoot) return [];
     const mediaType: "image" | "video" = node.type === CanvasNodeType.Video ? "video" : "image";
     const removed = new Set(node.metadata?.imageHistoryRemovedIds || []);
-    const stored = (node.metadata?.imageHistory || []).filter((item) => !removed.has(item.id));
+    const stored = cloneHistoryList(node.metadata?.imageHistory).filter((item) => !removed.has(item.id));
     const isFailedOrLoading = node.metadata?.status === "error" || node.metadata?.status === "loading";
     if (isFailedOrLoading) {
         // 节点处于失败或生成中状态时，绝不用失败态的 taskId / model / taskCompletedAt 覆盖已有历史；
@@ -153,7 +206,12 @@ export function resolveNodeMediaHistory(node: CanvasNodeData): CanvasImageHistor
     }
     const current = buildNodeHistoryItemFromMetadata(node.metadata, mediaType);
     if (!current) return stored;
-    return upsertNodeHistoryList(stored, current, node.metadata?.imageHistoryRemovedIds);
+    // 若当前生效媒体已在 imageHistory 中，直接保持已归档条目的原始元数据与顺序，
+    // 绝不用节点顶层 Composer 的残留 model / prompt / taskCompletedAt 反写污染已归档项。
+    if (stored.some((item) => sameHistoryIdentity(item, current))) {
+        return stored;
+    }
+    return upsertNodeHistoryList(stored, current, node.metadata?.imageHistoryRemovedIds, { overwriteGeneration: false });
 }
 
 export function activeNodeHistoryIndex(node: CanvasNodeData, items: CanvasImageHistoryItem[]): number {
@@ -203,6 +261,10 @@ export function archiveMediaOnUploadReplace(
     const incoming = buildNodeHistoryItemFromMetadata(
         {
             ...incomingMetadata,
+            // 上传/素材库替换产生的新图不属于旧生成任务，必须剥离旧 taskId / taskOutputIndex，
+            // 防止新图归档项与旧生成版本撞 id（如同时变成 task-v1:0）导致删除/渲染错乱。
+            taskId: undefined,
+            taskOutputIndex: undefined,
             taskCompletedAt: incomingMetadata.taskCompletedAt || new Date().toISOString(),
         },
         mediaType,
@@ -219,7 +281,8 @@ export function switchNodeToHistoryItem(
     options?: { restorePrompt?: boolean },
 ): CanvasNodeData {
     const mediaType: "image" | "video" = node.type === CanvasNodeType.Video ? "video" : "image";
-    const history = resolveNodeMediaHistory(node);
+    // 先锁定完整历史并深拷贝，切回仅更新当前展示媒体，绝不重排或丢失任何历史项
+    const history = cloneHistoryList(resolveNodeMediaHistory(node));
     const nextMeta: CanvasNodeMetadata = {
         ...node.metadata,
         content: item.content || (item.storageKey ? resourceFileUrl(extractOwnedResourceId(item.storageKey) || "") : node.metadata?.content),
@@ -232,7 +295,9 @@ export function switchNodeToHistoryItem(
         taskId: item.taskId,
         taskOutputIndex: item.outputIndex,
         ...(item.model ? { model: item.model } : {}),
-        ...(item.createdAt ? { taskCompletedAt: item.createdAt } : {}),
+        // 精确同步目标版本的时间戳并清理旧版本残留的 taskCreatedAt，防止切回旧图时把新图时间戳泄漏给旧图
+        taskCompletedAt: item.createdAt,
+        taskCreatedAt: undefined,
         status: "success",
         errorDetails: undefined,
         generationErrorCode: undefined,
@@ -246,6 +311,9 @@ export function switchNodeToHistoryItem(
         taskOutcome: undefined,
         failedPromptFingerprint: undefined,
         imageHistory: history,
+        ...(Array.isArray(node.metadata?.imageHistoryRemovedIds)
+            ? { imageHistoryRemovedIds: [...node.metadata.imageHistoryRemovedIds] }
+            : {}),
     };
     if (mediaType === "video") {
         nextMeta.previewContent = item.poster;
@@ -313,7 +381,7 @@ export function deleteNodeHistoryItem(node: CanvasNodeData, itemId: string): Can
     if (targetIdx < 0) return node;
 
     const currentIdx = activeNodeHistoryIndex(node, items);
-    const remaining = items.filter((item) => item.id !== itemId);
+    const remaining = cloneHistoryList(items.filter((item) => item.id !== itemId));
     const tombstones = Array.from(new Set([...(node.metadata?.imageHistoryRemovedIds || []), itemId])).slice(-MAX_TOMBSTONES);
 
     if (currentIdx === targetIdx && remaining.length > 0) {
@@ -357,7 +425,7 @@ export function formatHistoryDuration(seconds?: number): string {
  */
 export function resolveReplacedMediaMetadata(
     previousNode: Pick<CanvasNodeData, "type" | "metadata"> | undefined,
-    origin: "upload" | "imported",
+    origin: "upload" | "imported" | "library",
     nextMetadata: CanvasNodeMetadata,
 ): CanvasNodeMetadata {
     const base = mediaResultMetadata(origin, nextMetadata);
