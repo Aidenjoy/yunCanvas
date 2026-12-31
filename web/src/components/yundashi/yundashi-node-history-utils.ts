@@ -258,14 +258,25 @@ export function archiveMediaOnUploadReplace(
         currentMetadata ? { ...currentMetadata, fileUpload: undefined } : undefined,
         mediaType,
     );
+    const incomingCompletedAt =
+        incomingMetadata.taskCompletedAt && incomingMetadata.taskCompletedAt !== currentMetadata?.taskCompletedAt
+            ? incomingMetadata.taskCompletedAt
+            : new Date().toISOString();
+    const incomingAssetId =
+        incomingMetadata.assetId && incomingMetadata.assetId !== currentMetadata?.assetId
+            ? incomingMetadata.assetId
+            : undefined;
     const incoming = buildNodeHistoryItemFromMetadata(
         {
             ...incomingMetadata,
-            // 上传/素材库替换产生的新图不属于旧生成任务，必须剥离旧 taskId / taskOutputIndex，
-            // 防止新图归档项与旧生成版本撞 id（如同时变成 task-v1:0）导致删除/渲染错乱。
+            // 上传/素材库替换产生的新图不属于旧生成任务，必须剥离旧 taskId / taskOutputIndex / 旧 assetId / 旧 previewContent，
+            // 防止新图归档项与旧生成版本撞 id 或继承旧图元数据导致串图。
             taskId: undefined,
             taskOutputIndex: undefined,
-            taskCompletedAt: incomingMetadata.taskCompletedAt || new Date().toISOString(),
+            taskCreatedAt: undefined,
+            taskCompletedAt: incomingCompletedAt,
+            assetId: incomingAssetId,
+            ...(mediaType === "image" ? { previewContent: undefined } : {}),
         },
         mediaType,
     );

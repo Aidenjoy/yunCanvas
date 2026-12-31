@@ -85,12 +85,14 @@ export function YundashiAssetReplaceModal({
             return;
         }
         try {
-            const replacedNode = buildAssetReplacedImageNode(targetNode, selected);
-            const nextNodes = nodesRef.current.map((node) =>
-                node.id === targetNode.id ? replacedNode : node,
+            // 先校验可构造替换节点（若素材异常直接抛错提示），再通过函数式 setNodes 提交，
+            // 严禁在 setNodes 之前手改 nodesRef.current，确保 stampCanvasNodeChanges 正常刷新 updatedAt 防止自动保存/同步回滚。
+            buildAssetReplacedImageNode(targetNode, selected);
+            setNodes((current) =>
+                current.map((node) =>
+                    node.id === targetNode.id ? buildAssetReplacedImageNode(node, selected) : node,
+                ),
             );
-            nodesRef.current = nextNodes;
-            setNodes(nextNodes);
             // 保持目标节点选中态且不关闭提示词面板（dialogNodeId 保持原样）
             pageUi.getState().setSelectedNodeIds(new Set([targetNode.id]));
             yundashiToast.success("已从素材库替换图片");

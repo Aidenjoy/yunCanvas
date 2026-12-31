@@ -260,6 +260,7 @@ export function YundashiNodeHistoryBadge({
                                       >
                                           {thumbSrc || thumbStorageKey ? (
                                               <CachedResourceImage
+                                                  key={`${item.id}:${thumbStorageKey || thumbSrc || ""}`}
                                                   storageKey={thumbStorageKey}
                                                   src={thumbSrc}
                                                   previewSize={128}

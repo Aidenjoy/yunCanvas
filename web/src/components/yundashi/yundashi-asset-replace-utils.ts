@@ -95,9 +95,16 @@ export function buildAssetReplacedImageNode(
         throw new Error("仅支持替换图片节点");
     }
     const payload = resolveImagePayloadFromPickerItem(selectedItem);
+    const replacedAt = new Date().toISOString();
     const incomingMeta: CanvasNodeMetadata = {
         content: payload.content,
         storageKey: payload.storageKey,
+        assetId: payload.assetId,
+        previewContent: undefined,
+        taskId: undefined,
+        taskOutputIndex: undefined,
+        taskCreatedAt: undefined,
+        taskCompletedAt: replacedAt,
         naturalWidth: payload.naturalWidth,
         naturalHeight: payload.naturalHeight,
         bytes: payload.bytes,
@@ -112,6 +119,9 @@ export function buildAssetReplacedImageNode(
     if (payload.assetId) {
         settledMeta.assetId = payload.assetId;
     }
+    settledMeta.taskCompletedAt = replacedAt;
+    settledMeta.taskCreatedAt = undefined;
+    settledMeta.previewContent = undefined;
 
     const finalMetadata = resolveReplacedMediaMetadata(currentNode, "library", settledMeta);
     const keepManualResize = Boolean(currentNode.metadata?.manualSize || currentNode.metadata?.freeResize);

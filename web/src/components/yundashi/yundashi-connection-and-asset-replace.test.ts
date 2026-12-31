@@ -248,4 +248,97 @@ describe("replace image from asset library", () => {
         expect(ASSET_REPLACE_MODAL_Z_INDEX).toBeGreaterThan(1101);
         expect(ASSET_REPLACE_MODAL_Z_INDEX).toBeLessThan(2300);
     });
+
+    test("replacing a 2-version image node from asset library yields 3/3 independent history entries (#3 distinct from #2 in id, storageKey, content, assetId, and timestamp)", () => {
+        const twoVersionNode: CanvasNodeData = {
+            id: "img-shot2",
+            type: CanvasNodeType.Image,
+            title: "镜2 引出方法 首帧",
+            position: { x: 200, y: 120 },
+            width: 320,
+            height: 180,
+            updatedAt: "2026-12-28T10:00:00.000Z",
+            metadata: {
+                nodeRole: "generator",
+                resultOrigin: "generated",
+                status: "success",
+                content: "/api/resources/res_v2/file",
+                storageKey: "resource:res_v2",
+                assetId: "asset-old-v2",
+                previewContent: "/api/resources/res_v2_preview/file",
+                taskId: "task-v2",
+                taskOutputIndex: 0,
+                taskCompletedAt: "2026-12-28T10:00:00.000Z",
+                prompt: "镜2提示词",
+                references: ["ref-a"],
+                imageHistory: [
+                    {
+                        id: "task-v1:0",
+                        mediaType: "image",
+                        taskId: "task-v1",
+                        outputIndex: 0,
+                        storageKey: "resource:res_v1",
+                        content: "/api/resources/res_v1/file",
+                        assetId: "asset-old-v1",
+                        createdAt: "2026-12-28T09:50:00.000Z",
+                    },
+                    {
+                        id: "task-v2:0",
+                        mediaType: "image",
+                        taskId: "task-v2",
+                        outputIndex: 0,
+                        storageKey: "resource:res_v2",
+                        content: "/api/resources/res_v2/file",
+                        assetId: "asset-old-v2",
+                        createdAt: "2026-12-28T10:00:00.000Z",
+                    },
+                ],
+            },
+        };
+
+        const replaced = buildAssetReplacedImageNode(twoVersionNode, {
+            id: "asset-new-v3",
+            title: "新素材图",
+            category: "environment",
+            kindLabel: "图片",
+            mediaKind: "image",
+            asset: {
+                id: "asset-new-v3",
+                kind: "image",
+                title: "新素材图",
+                category: "environment",
+                createdAt: "2026-12-30T06:00:00.000Z",
+                updatedAt: "2026-12-30T06:00:00.000Z",
+                data: {
+                    dataUrl: "/api/resources/res_v3/file",
+                    storageKey: "resource:res_v3",
+                    width: 1280,
+                    height: 720,
+                    bytes: 98765,
+                    mimeType: "image/png",
+                },
+            },
+        });
+
+        const history = replaced.metadata?.imageHistory || [];
+        expect(history.length).toBe(3);
+        const [item1, item2, item3] = history;
+        expect(item1.storageKey).toBe("resource:res_v1");
+        expect(item2.storageKey).toBe("resource:res_v2");
+        expect(item3.storageKey).toBe("resource:res_v3");
+        expect(item3.content).toBe("/api/resources/res_v3/file");
+        expect(item3.id).not.toBe(item2.id);
+        expect(item3.assetId).toBe("asset-new-v3");
+        expect(item3.assetId).not.toBe(item2.assetId);
+        expect(item3.poster).toBeUndefined();
+        expect(item3.createdAt).not.toBe(item2.createdAt);
+        expect(replaced.metadata?.previewContent).toBeUndefined();
+        expect(replaced.metadata?.prompt).toBe("镜2提示词");
+        expect(replaced.metadata?.references).toEqual(["ref-a"]);
+
+        // Modal commits via functional setNodes without pre-mutating nodesRef.current
+        const modalSrc = readFileSync(resolve(import.meta.dir, "./yundashi-asset-replace-modal.tsx"), "utf8");
+        expect(modalSrc).toContain("setNodes((current) =>");
+        expect(modalSrc).not.toContain("nodesRef.current = nextNodes");
+    });
 });
