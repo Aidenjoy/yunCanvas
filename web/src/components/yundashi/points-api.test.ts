@@ -21,6 +21,11 @@ import {
     resolveSpecForMode,
 } from "./points-api";
 import { resolveCostBadgeInsufficientDisplay } from "./yundashi-generation-cost-badge";
+import {
+    formatModelRateMultiplier,
+    getModelRateBadgeStyle,
+    isPlavoRateModel,
+} from "./use-yundashi-points-rates";
 
 describe("yundashi points v1.2.0 helpers", () => {
     test("formats string and large integer points without precision loss", () => {
@@ -74,7 +79,7 @@ describe("yundashi points v1.2.0 helpers", () => {
 
     test("keeps v1.2.0 3-bucket order (free, member, recharge) and query filtering", () => {
         expect(DEFAULT_POINTS_ORDER).toEqual(["free", "member", "recharge"]);
-        expect(BUCKET_LABEL_MAP.free).toBe("免费赠分");
+        expect(BUCKET_LABEL_MAP.free).toBe("免费积分");
         expect(BUCKET_LABEL_MAP.member).toBe("会员积分");
         expect(BUCKET_LABEL_MAP.recharge).toBe("充值积分");
 
@@ -172,6 +177,7 @@ describe("yundashi points v1.2.0 helpers", () => {
         expect(resolvePointsCashierPath("mall")).toBe("/rewards?tab=shop");
         expect(resolvePointsCashierPath("topup")).toBe("/rewards?tab=shop");
         expect(resolvePointsCashierPath("membership")).toBe("/rewards?tab=plans");
+        expect(resolvePointsCashierPath("details")).toBe("/rewards?tab=points");
         expect(resolvePointsCashierPath("orders")).toBe("/rewards?tab=orders");
         expect(resolvePointsCashierUrl("https://plavo.yundashi.com/", "mall")).toBe(
             "https://plavo.yundashi.com/rewards?tab=shop",
@@ -179,16 +185,33 @@ describe("yundashi points v1.2.0 helpers", () => {
         expect(resolvePointsCashierUrl("https://plavo.yundashi.com", "membership")).toBe(
             "https://plavo.yundashi.com/rewards?tab=plans",
         );
+        expect(resolvePointsCashierUrl("https://plavo.yundashi.com", "details")).toBe(
+            "https://plavo.yundashi.com/rewards?tab=points",
+        );
         expect(resolvePointsCashierUrl("https://plavo.yundashi.com", "orders")).toBe(
             "https://plavo.yundashi.com/rewards?tab=orders",
         );
 
-        // Verify account pane separates 订单记录 (orders -> /rewards?tab=orders) from 扣费顺序 (order modal)
+        // Verify account pane uses 当前账户余额 / 免费积分 / 购买记录 and opens 积分明细 & 购买记录 externally
         const accountPaneSrc = readFileSync(resolve(import.meta.dir, "./yundashi-account-points-pane.tsx"), "utf8");
+        expect(accountPaneSrc).toContain("当前账户余额");
+        expect(accountPaneSrc).toContain('handleLaunch("details")');
         expect(accountPaneSrc).toContain('handleLaunch("orders")');
-        expect(accountPaneSrc).toContain("订单记录");
+        expect(accountPaneSrc).toContain("购买记录");
         expect(accountPaneSrc).toContain("扣费顺序");
-        expect(accountPaneSrc).not.toMatch(/setOrderModalOpen\(true\)[\s\S]{0,60}订单记录/);
+        expect(accountPaneSrc).not.toContain("YundashiPointsLedgerModal");
+        expect(accountPaneSrc).not.toContain("订单记录");
+        expect(accountPaneSrc).not.toMatch(/setOrderModalOpen\(true\)[\s\S]{0,60}购买记录/);
+
+        // Verify topbar popover also routes 积分明细 externally instead of opening local modal
+        const badgeSrc = readFileSync(resolve(import.meta.dir, "./yundashi-points-badge.tsx"), "utf8");
+        expect(badgeSrc).toContain('handleLaunchCashier("details")');
+        expect(badgeSrc).not.toContain("YundashiPointsLedgerModal");
+
+        // Verify order modal copy uses 免费积分 instead of 免费赠分
+        const orderModalSrc = readFileSync(resolve(import.meta.dir, "./yundashi-points-order-modal.tsx"), "utf8");
+        expect(orderModalSrc).toContain("免费积分");
+        expect(orderModalSrc).not.toContain("免费赠分");
 
         const entryFiles = [
             "./yundashi-points-badge.tsx",
@@ -250,6 +273,35 @@ describe("yundashi points v1.2.0 helpers", () => {
         });
         expect(case4.label).toBe("积分不足，去补分");
         expect(case4.label).not.toContain("需 0");
+    });
+
+    test("model rate badge formats 0.4x / 1x (stripping trailing zeros), shows 1x for PLAVO models, and aligns inline on the right", () => {
+        expect(formatModelRateMultiplier(0.4)).toBe("0.4x");
+        expect(formatModelRateMultiplier("0.50")).toBe("0.5x");
+        expect(formatModelRateMultiplier(1)).toBe("1x");
+        expect(formatModelRateMultiplier("1.0")).toBe("1x");
+        expect(formatModelRateMultiplier("1.00")).toBe("1x");
+        expect(formatModelRateMultiplier("1.50")).toBe("1.5x");
+        expect(formatModelRateMultiplier("")).toBeNull();
+
+        expect(isPlavoRateModel("beeftv::kimi-k3")).toBe(true);
+        expect(isPlavoRateModel("kimi-k3")).toBe(true);
+        expect(isPlavoRateModel("custom_openai::gpt-4o")).toBe(false);
+
+        const oneXDark = getModelRateBadgeStyle("1x", true);
+        const oneXLight = getModelRateBadgeStyle("1x", false);
+        const discountDark = getModelRateBadgeStyle("0.4x", true);
+        expect(oneXDark.width).toBe("fit-content");
+        expect(oneXDark.flexShrink).toBe(0);
+        expect(oneXDark.whiteSpace).toBe("nowrap");
+        expect(oneXDark.color).not.toBe(oneXLight.color);
+        expect(discountDark.color).not.toBe(oneXDark.color);
+
+        // Verify model-picker renders YundashiModelRateBadge outside column .provider-model-menu-row-copy in a right inline cluster
+        const pickerSrc = readFileSync(resolve(import.meta.dir, "../model-picker.tsx"), "utf8");
+        expect(pickerSrc).toContain('<span className="inline-flex shrink-0 items-center gap-1.5">');
+        expect(pickerSrc).toContain("<YundashiModelRateBadge model={displayModel} />");
+        expect(pickerSrc).not.toMatch(/provider-model-menu-row-copy[\s\S]{0,200}YundashiModelRateBadge/);
     });
 });
 

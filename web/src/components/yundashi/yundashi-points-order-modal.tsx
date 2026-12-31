@@ -14,7 +14,7 @@ import {
 import { useYundashiPointsStore } from "./use-yundashi-points-store";
 
 const BUCKET_DESC_MAP: Record<PointsBucketType, string> = {
-    free: "注册礼、每日登录等免费赠分，建议优先消耗以免过期",
+    free: "注册礼、每日登录等免费积分，建议优先消耗以免过期",
     member: "随会员周期发放的会员积分，按周期有效期扣减",
     recharge: "积分超市充值所得积分，自充值起按有效期扣减",
 };

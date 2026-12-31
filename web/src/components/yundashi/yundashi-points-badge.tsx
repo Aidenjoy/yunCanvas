@@ -21,7 +21,6 @@ import {
     useYundashiPointsStore,
     YUNDASHI_POINTS_REFRESH_EVENT,
 } from "./use-yundashi-points-store";
-import { YundashiPointsLedgerModal } from "./yundashi-points-ledger-modal";
 import { YundashiPointsOrderModal } from "./yundashi-points-order-modal";
 import { YUNDASHI_SESSION_EXPIRED_EVENT } from "./yundashi-session-events";
 import "./yundashi-points.css";
@@ -37,12 +36,10 @@ export function YundashiPointsBadge({ compact = false }: { compact?: boolean }) 
     const panel = useYundashiPointsStore((state) => state.panel);
     const loading = useYundashiPointsStore((state) => state.loading);
     const stale = useYundashiPointsStore((state) => state.stale);
-    const ledgerModalOpen = useYundashiPointsStore((state) => state.ledgerModalOpen);
     const orderModalOpen = useYundashiPointsStore((state) => state.orderModalOpen);
     const syncAccount = useYundashiPointsStore((state) => state.syncAccount);
     const refreshPanel = useYundashiPointsStore((state) => state.refreshPanel);
     const applyPanel = useYundashiPointsStore((state) => state.applyPanel);
-    const setLedgerModalOpen = useYundashiPointsStore((state) => state.setLedgerModalOpen);
     const setOrderModalOpen = useYundashiPointsStore((state) => state.setOrderModalOpen);
 
     const [popoverOpen, setPopoverOpen] = useState(false);
@@ -211,7 +208,7 @@ export function YundashiPointsBadge({ compact = false }: { compact?: boolean }) 
                     className="yundashi-points-footer-btn"
                     onClick={() => {
                         setPopoverOpen(false);
-                        setLedgerModalOpen(true);
+                        void handleLaunchCashier("details");
                     }}
                 >
                     <ListOrdered className="size-3.5" />
@@ -282,7 +279,6 @@ export function YundashiPointsBadge({ compact = false }: { compact?: boolean }) 
                 </Popover>
             </div>
 
-            <YundashiPointsLedgerModal open={ledgerModalOpen} onClose={() => setLedgerModalOpen(false)} />
             <YundashiPointsOrderModal open={orderModalOpen} onClose={() => setOrderModalOpen(false)} />
         </>
     );

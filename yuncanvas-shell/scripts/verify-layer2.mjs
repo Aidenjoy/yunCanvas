@@ -102,7 +102,7 @@ const QUOTA = {
   'web/src/lib/canvas/canvas-generation-title.ts': { add: 4, del: 1 },
   'web/src/lib/model-capabilities-video.ts': { add: 2, del: 1 },
   'web/src/lib/generation-error-classifiers.ts': { add: 27, del: 4 },
-  'web/src/components/model-picker.tsx': { add: 2, del: 0 },
+  'web/src/components/model-picker.tsx': { add: 8, del: 4 },
   'web/src/components/canvas/canvas-node-prompt-panel-controls.tsx': { add: 8, del: 10 },
   'web/src/components/canvas/canvas-node-mask-edit-dialog.tsx': { add: 8, del: 6 },
   'web/src/components/generation/generation-failure-notice.tsx': { add: 2, del: 0 },

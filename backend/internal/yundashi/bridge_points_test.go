@@ -326,6 +326,8 @@ func TestPointsCashierLaunchRoutesMatchUtoken(t *testing.T) {
 		{scene: "topup", source: "error_402", wantURL: "https://plavo.yundashi.com/rewards?tab=shop"},
 		{scene: "membership", source: "topbar", wantURL: "https://plavo.yundashi.com/rewards?tab=plans"},
 		{scene: "membership", source: "account", wantURL: "https://plavo.yundashi.com/rewards?tab=plans"},
+		{scene: "details", source: "account", wantURL: "https://plavo.yundashi.com/rewards?tab=points"},
+		{scene: "details", source: "topbar", wantURL: "https://plavo.yundashi.com/rewards?tab=points"},
 		{scene: "orders", source: "account", wantURL: "https://plavo.yundashi.com/rewards?tab=orders"},
 	}
 

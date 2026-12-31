@@ -152,7 +152,7 @@ type PointsUpstreamError struct {
 }
 
 type CashierLaunchRequest struct {
-	Scene  string `json:"scene"`  // "mall" | "membership" | "topup" | "orders"
+	Scene  string `json:"scene"`  // "mall" | "membership" | "topup" | "orders" | "details"
 	Source string `json:"source"` // "topbar" | "error_402" | "ledger" | "account"
 }
 

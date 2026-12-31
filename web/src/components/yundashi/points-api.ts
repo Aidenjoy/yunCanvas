@@ -8,7 +8,7 @@ export type PointsSource = "register" | "login" | "member" | "recharge";
 export type PointsTaskType = "image" | "video" | "text" | "audio" | "batch";
 export type PointsMembershipStatus = "none" | "active" | "expired";
 export type PointsMembershipCycle = "none" | "year" | "quarter" | "month";
-export type CashierScene = "mall" | "membership" | "topup" | "orders";
+export type CashierScene = "mall" | "membership" | "topup" | "orders" | "details";
 
 export type PointsBalance = {
     total: string;
@@ -166,7 +166,7 @@ export class PointsApiError extends Error {
 export const DEFAULT_POINTS_ORDER: PointsBucketType[] = ["free", "member", "recharge"];
 
 export const BUCKET_LABEL_MAP: Record<PointsBucketType, string> = {
-    free: "免费赠分",
+    free: "免费积分",
     member: "会员积分",
     recharge: "充值积分",
 };
@@ -338,6 +338,8 @@ export async function downloadPointsDetailsCsv(query: Omit<PointsDetailsQuery, "
 
 export function resolvePointsCashierPath(scene: CashierScene): string {
     if (scene === "membership") return "/rewards?tab=plans";
+    if (scene === "details") return "/rewards?tab=points";
+    // 单一配置点：待「订阅管理 - 购买记录」路由合入 utoken 后仅改此行与后端 resolvePointsCashierPath
     if (scene === "orders") return "/rewards?tab=orders";
     return "/rewards?tab=shop";
 }

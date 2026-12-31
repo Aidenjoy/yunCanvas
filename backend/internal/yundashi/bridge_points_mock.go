@@ -464,15 +464,19 @@ func (pm *pointsManager) mockExportCSV(query PointsDetailsQuery) ([]byte, *Point
 	return buf.Bytes(), nil
 }
 
-// resolvePointsCashierPath maps desktop cashier scenes to the real utoken web routes
-// (/rewards?tab=shop for points store / topup, /rewards?tab=plans for membership,
-// /rewards?tab=orders for order history).
+// resolvePointsCashierPath maps desktop cashier scenes to the real utoken web routes:
+// - mall / topup -> /rewards?tab=shop (积分超市)
+// - membership   -> /rewards?tab=plans (会员方案)
+// - details      -> /rewards?tab=points (积分明细 CanvasDetails)
+// - orders       -> /rewards?tab=orders (购买记录；单一配置点，待订阅管理-购买记录路由合入 utoken 后改此处 1 行)
 func resolvePointsCashierPath(scene string) (path string, label string) {
 	switch strings.ToLower(strings.TrimSpace(scene)) {
 	case "membership":
 		return "/rewards?tab=plans", "会员方案"
+	case "details":
+		return "/rewards?tab=points", "积分明细"
 	case "orders":
-		return "/rewards?tab=orders", "订单记录"
+		return "/rewards?tab=orders", "购买记录"
 	case "topup":
 		return "/rewards?tab=shop", "积分充值"
 	default:
@@ -565,7 +569,7 @@ func (pm *pointsManager) mockTopUp(bucketType string, points int64) *PointsPanel
 func (pm *pointsManager) launchCashier(ctx context.Context, req CashierLaunchRequest) (*CashierLaunchData, *PointsUpstreamError) {
 	scene := strings.ToLower(strings.TrimSpace(req.Scene))
 	switch scene {
-	case "mall", "membership", "topup", "orders":
+	case "mall", "membership", "topup", "orders", "details":
 	default:
 		scene = "mall"
 	}

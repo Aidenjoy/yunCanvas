@@ -221,8 +221,7 @@ export function ModelPicker({
             >
                 {providerMenu ? (
                     <span className="provider-model-menu-row-copy">
-                        <span className="truncate">{pickerModelDisplayName(config, displayModel, showConfiguredModelName)}</span>
-                        <YundashiModelRateBadge model={displayModel} />
+                        <span className="min-w-0 truncate">{pickerModelDisplayName(config, displayModel, showConfiguredModelName)}</span>
                         {shortDisabledReason ? (
                             <span className="provider-model-disabled-reason" style={{ color: disabledColor }}>
                                 {shortDisabledReason}
@@ -232,7 +231,10 @@ export function ModelPicker({
                 ) : (
                     <ModelLabel config={config} model={displayModel} showConfiguredModelName={showConfiguredModelName} disabledReason={shortDisabledReason} mutedColor={disabledColor} />
                 )}
-                {selected ? <Check className="canvas-model-picker-option-check ml-1 shrink-0" style={{ color: theme.node.activeStroke }} /> : null}
+                <span className="inline-flex shrink-0 items-center gap-1.5">
+                    <YundashiModelRateBadge model={displayModel} />
+                    {selected ? <Check className="canvas-model-picker-option-check shrink-0" style={{ color: theme.node.activeStroke }} /> : null}
+                </span>
             </button>
         );
     };

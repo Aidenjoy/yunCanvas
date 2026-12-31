@@ -12,7 +12,6 @@ import {
     type PointsBucketType,
 } from "./points-api";
 import { useYundashiPointsStore } from "./use-yundashi-points-store";
-import { YundashiPointsLedgerModal } from "./yundashi-points-ledger-modal";
 import { YundashiPointsOrderModal } from "./yundashi-points-order-modal";
 
 const BUCKET_ORDER: PointsBucketType[] = ["free", "member", "recharge"];
@@ -20,10 +19,8 @@ const BUCKET_ORDER: PointsBucketType[] = ["free", "member", "recharge"];
 export function YundashiAccountPointsPane({ connected, busy }: { connected: boolean; busy: boolean }) {
     const panel = useYundashiPointsStore((state) => state.panel);
     const loading = useYundashiPointsStore((state) => state.loading);
-    const ledgerModalOpen = useYundashiPointsStore((state) => state.ledgerModalOpen);
     const orderModalOpen = useYundashiPointsStore((state) => state.orderModalOpen);
     const refreshPanel = useYundashiPointsStore((state) => state.refreshPanel);
-    const setLedgerModalOpen = useYundashiPointsStore((state) => state.setLedgerModalOpen);
     const setOrderModalOpen = useYundashiPointsStore((state) => state.setOrderModalOpen);
     const [launchingScene, setLaunchingScene] = useState<CashierScene | null>(null);
 
@@ -50,7 +47,7 @@ export function YundashiAccountPointsPane({ connected, busy }: { connected: bool
         <>
             <div className="account-balance-overview">
                 <div>
-                    <span className="account-balance-label">可用积分</span>
+                    <span className="account-balance-label">当前账户余额</span>
                     <div className="account-balance-value" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <Zap size={18} aria-hidden="true" />
                         <span>{totalPoints}</span>
@@ -122,8 +119,9 @@ export function YundashiAccountPointsPane({ connected, busy }: { connected: bool
                         </Button>
                         <Button
                             icon={<ListOrdered size={14} />}
+                            loading={launchingScene === "details"}
                             disabled={busy}
-                            onClick={() => setLedgerModalOpen(true)}
+                            onClick={() => void handleLaunch("details")}
                         >
                             积分明细
                         </Button>
@@ -133,7 +131,7 @@ export function YundashiAccountPointsPane({ connected, busy }: { connected: bool
                             disabled={busy}
                             onClick={() => void handleLaunch("orders")}
                         >
-                            订单记录
+                            购买记录
                         </Button>
                         <Button
                             icon={<ArrowUpDown size={14} />}
@@ -146,7 +144,6 @@ export function YundashiAccountPointsPane({ connected, busy }: { connected: bool
                 </section>
             ) : null}
 
-            <YundashiPointsLedgerModal open={ledgerModalOpen} onClose={() => setLedgerModalOpen(false)} />
             <YundashiPointsOrderModal open={orderModalOpen} onClose={() => setOrderModalOpen(false)} />
         </>
     );
