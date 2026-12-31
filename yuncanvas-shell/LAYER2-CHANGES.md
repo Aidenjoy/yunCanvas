@@ -145,7 +145,8 @@
 | `web/src/styles/globals/canvas/canvas-node-inspector.css` | 移除 `data-canvas-editor-panel-open` 对连线脉冲动画的误杀；新增总周期 `140` 头部对齐三层彗星流光动画（常态 `1.1s` / 生成态 `0.65s`），保留平移缩放期自动暂停隐藏与 `prefers-reduced-motion` / `.no-motion` 保护 | 严格保留 60fps 交互期防线 |
 | `web/test/canvas-image-history.test.tsx` | 更新手动上传替换单测断言，对齐「上传替换自动归档旧图与新图进 `imageHistory`、不再写入 `imageHistoryResetAt`」契约 | 纯单测对齐 |
 | `web/src/components/model-picker.tsx` | 模型选项旁挂载 Layer 1 `<YundashiModelRateBadge />` 展示模型计费倍率 | 无品牌契约、未登录或倍率为 `1` 时返回 `null` |
-| `web/src/components/canvas/canvas-node-prompt-panel-controls.tsx` | 提交按钮旁挂载 Layer 1 `<YundashiGenerationCostBadge />` 实时防抖展示预计积分与积分不足补分入口 | 无品牌契约、未登录或暂未定价时返回 `null` |
+| `web/src/components/canvas/canvas-node-prompt-panel-controls.tsx` | 提交按钮旁挂载 Layer 1 `<YundashiGenerationCostBadge />` 实时防抖展示预计积分与积分不足补分入口；模型切换回调改用 Layer 1 `composeComposerModelSwitchPatch` 统一 ID 规范化与尺寸/比例/分辨率安全迁移，避免来回切换后底栏尺寸设置消失 | 无品牌契约、未登录或暂未定价时返回 `null`；`composeComposerModelSwitchPatch` 仅依赖现有模型目录能力，非云大师渠道同样生效 |
+| `web/src/components/canvas/canvas-node-mask-edit-dialog.tsx` | 局部重绘弹窗模型切换改用 Layer 1 `composeComposerImageSwitchParams` 统一解析目标模型尺寸/质量默认值，目标模型 `parameter: "none"` 时写入 `auto` 而非 `1:1` 脏值 | 仅替换模型切换参数解析入口，不改弹窗交互与提交载荷结构 |
 | `web/src/lib/generation-error-classifiers.ts` | 补充 v1.2.0 计费错误码映射（`insufficient_points`/`rule_pending`/`price_unavailable`/`model_forbidden`/`request_conflict`/`credential_removed`）、纯文本「可用积分不足」与裸 HTTP `402` 归类 `quota_user`，以及品牌态 `quota_user` 积分不足文案 | 无品牌契约时保持上游原版文案 |
 | `web/src/hooks/use-external-mcp-activity-toast.ts` | 品牌态（全积分）下隐藏外部 MCP 通知中的 `约 ¥...` 人民币估算后缀 | 无品牌契约时原样展示 `约 ¥...` |
 | `backend/internal/generation/provider_error.go` | 新增 `applyPointsFailureCopy`，对 `insufficient_points` / `可用积分不足` / `price_unavailable` / `rule_pending` 保留明确中文积分提示，避免被 `CategoryQuotaUnknown` 覆写为通用渠道账单文案 | 仅在命中积分错误码或「可用积分不足」文案时生效，原版 BeefTV 错误分类完全不变 |

@@ -4,9 +4,10 @@ import { Brush, Eraser, LoaderCircle, RotateCcw, Settings2, WandSparkles, X } fr
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { Tooltip } from "@/components/ui/base/tooltip";
+import { composeComposerImageSwitchParams } from "@/components/yundashi/yundashi-model-switch";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
-import { defaultImageParamsForModel, initialMaskEditConfig, modelCompatibilityError } from "@/lib/model-selection";
+import { initialMaskEditConfig, modelCompatibilityError } from "@/lib/model-selection";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
@@ -47,9 +48,10 @@ export function CanvasImageMaskEditor({ imageDimensions, scale, config, onCancel
     const fixedOutputs = selectedImage?.fixedOutputs;
     const capabilityNotice = selectedImage?.references.maxImages === 0 ? "当前模型配置仅支持文生图，不支持图片重绘" : "";
     const handleModelChange = (model: string) => {
-        useCreationPreferencesStore.getState().rememberMaskEditModel(model);
+        const next = composeComposerImageSwitchParams(generationConfig, model, generationConfig);
+        useCreationPreferencesStore.getState().rememberMaskEditModel(next.model);
         setError("");
-        setGenerationConfig((current) => ({ ...current, model, imageModel: model, ...defaultImageParamsForModel(current, model) }));
+        setGenerationConfig((current) => ({ ...current, ...next, imageModel: next.model }));
     };
 
     useEffect(() => {

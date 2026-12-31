@@ -4,16 +4,16 @@ import { ArrowUp, LoaderCircle } from "lucide-react";
 
 import { GenerationCostLabel, useGenerationCostEstimateState } from "@/components/generation/generation-cost-badge";
 import { YundashiGenerationCostBadge } from "@/components/yundashi/yundashi-generation-cost-badge";
+import { composeComposerModelSwitchPatch } from "@/components/yundashi/yundashi-model-switch";
 import { useOptionalBeefTVConnection } from "@/components/layout/beeftv-connection-provider";
 import { ModelPicker } from "@/components/model-picker";
 import { Tooltip } from "@/components/ui/base/tooltip";
-import { buildCanvasGenerationRequirements, buildGenerationConfig as buildNodeConfig, videoModelSelectionPatch } from "@/lib/canvas/canvas-generation-config";
+import { buildCanvasGenerationRequirements, buildGenerationConfig as buildNodeConfig } from "@/lib/canvas/canvas-generation-config";
 import type { CanvasTheme } from "@/lib/canvas-theme";
 import { canvasNodeCostTarget, formatInlineCostEstimate, type InlineCostDisplay } from "@/lib/generation-cost-estimate";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import {
     configuredModelDisplayName,
-    defaultImageParamsForModel,
     modelCompatibilityError,
     modelRequestOptions,
     type ModelRequirements,
@@ -398,11 +398,7 @@ export function CanvasNodePromptFooterControls({
                         config={config}
                         value={config.model}
                         onChange={(model) => {
-                            if (mode === "video") {
-                                if (model !== config.model) onConfigChange(node.id, videoModelSelectionPatch(globalConfig, model));
-                                return;
-                            }
-                            const patch = mode === "image" ? { model, ...defaultImageParamsForModel(config, model) } : { model };
+                            const patch = composeComposerModelSwitchPatch(globalConfig, node, model, mode);
                             if (mode === "image") {
                                 const nextConfig = buildNodeConfig(globalConfig, { ...node, metadata: { ...node.metadata, ...patch } }, mode, { ...requirements, options: undefined });
                                 rememberImageSettings({ model: nextConfig.model, ratio: nextConfig.size, quality: nextConfig.quality, count: nextConfig.count, transparentBackground: nextConfig.transparentBackground });
