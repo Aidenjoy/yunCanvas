@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { Check, CheckSquare, LayoutGrid, LoaderCircle, RotateCcw, Send, Sparkles, Square, X } from "lucide-react";
 
 import type { CanvasNodeData } from "@/types/canvas";
@@ -26,7 +27,43 @@ export const GRID_SPLIT_ACTION_BAR_STYLE = {
     borderColor: "rgba(255, 255, 255, 0.16)",
     color: "#ffffff",
     backdropFilter: "blur(12px)",
+    boxShadow: "0 12px 32px rgba(0, 0, 0, 0.42)",
 } as const;
+
+export const GRID_SPLIT_ACTION_BAR_Z_INDEX = 2150;
+export const GRID_SPLIT_ACTION_BAR_GAP = 12;
+export const GRID_SPLIT_ACTION_BAR_VIEWPORT_MARGIN_X = 12;
+export const GRID_SPLIT_ACTION_BAR_VIEWPORT_TOP_MARGIN = 12;
+export const GRID_SPLIT_ACTION_BAR_VIEWPORT_BOTTOM_MARGIN = 20;
+
+export type GridSplitActionBarRect = Pick<DOMRect, "left" | "right" | "top" | "bottom" | "width" | "height">;
+export type GridSplitActionBarSize = { width: number; height: number };
+export type GridSplitActionBarPosition = { left: number; top: number };
+
+/**
+ * 计算底部切分操作栏的视口固定坐标：默认水平居中贴在节点正下方，
+ * 节点底部超出视口或紧贴底边时夹紧到安全边距内，保证任何缩放/平移状态下都可点击。
+ */
+export function computeGridSplitActionBarPosition(
+    rect: GridSplitActionBarRect,
+    barSize: GridSplitActionBarSize,
+    viewport: { width: number; height: number },
+    options: { gap?: number; marginX?: number; topMargin?: number; bottomMargin?: number } = {},
+): GridSplitActionBarPosition {
+    const gap = options.gap ?? GRID_SPLIT_ACTION_BAR_GAP;
+    const marginX = options.marginX ?? GRID_SPLIT_ACTION_BAR_VIEWPORT_MARGIN_X;
+    const topMargin = options.topMargin ?? GRID_SPLIT_ACTION_BAR_VIEWPORT_TOP_MARGIN;
+    const bottomMargin = options.bottomMargin ?? GRID_SPLIT_ACTION_BAR_VIEWPORT_BOTTOM_MARGIN;
+    const maxLeft = Math.max(marginX, viewport.width - barSize.width - marginX);
+    const centeredLeft = rect.left + rect.width / 2 - barSize.width / 2;
+    const left = Math.min(maxLeft, Math.max(marginX, centeredLeft));
+    const preferredTop = rect.bottom + gap;
+    const maxTop = Math.max(topMargin, viewport.height - barSize.height - bottomMargin);
+    const top = Math.min(maxTop, Math.max(topMargin, preferredTop));
+    return { left, top };
+}
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 type YundashiGridSplitEditorProps = {
     rows: number;
@@ -43,11 +80,49 @@ export function YundashiGridSplitEditor({
     onCancel,
     onConfirm,
 }: YundashiGridSplitEditorProps) {
-    const frameRef = useRef<HTMLDivElement>(null);
+    const overlayRef = useRef<HTMLDivElement>(null);
+    const actionBarRef = useRef<HTMLDivElement>(null);
     const [rowSplits, setRowSplits] = useState<number[]>(() => createUniformSplits(rows));
     const [colSplits, setColSplits] = useState<number[]>(() => createUniformSplits(columns));
     const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set(createAllSelectedCellKeys(rows, columns)));
     const [submittingAction, setSubmittingAction] = useState<GridSplitAction | null>(null);
+    const [actionBarPosition, setActionBarPosition] = useState<GridSplitActionBarPosition>({ left: 0, top: 0 });
+
+    useIsomorphicLayoutEffect(() => {
+        if (typeof window === "undefined") return;
+        let rafId = 0;
+        let lastKey = "";
+        const syncPosition = () => {
+            const overlay = overlayRef.current;
+            if (!overlay) return;
+            const rect = overlay.getBoundingClientRect();
+            const bar = actionBarRef.current;
+            const barWidth = bar?.offsetWidth || 360;
+            const barHeight = bar?.offsetHeight || 44;
+            const key = `${rect.left}|${rect.top}|${rect.width}|${rect.height}|${barWidth}|${barHeight}|${window.innerWidth}|${window.innerHeight}`;
+            if (key === lastKey) return;
+            lastKey = key;
+            const next = computeGridSplitActionBarPosition(
+                { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+                { width: barWidth, height: barHeight },
+                { width: window.innerWidth, height: window.innerHeight },
+            );
+            setActionBarPosition((prev) => (Math.abs(prev.left - next.left) < 0.5 && Math.abs(prev.top - next.top) < 0.5 ? prev : next));
+        };
+        syncPosition();
+        const tick = () => {
+            syncPosition();
+            rafId = window.requestAnimationFrame(tick);
+        };
+        rafId = window.requestAnimationFrame(tick);
+        window.addEventListener("resize", syncPosition);
+        window.addEventListener("scroll", syncPosition, true);
+        return () => {
+            if (rafId) window.cancelAnimationFrame(rafId);
+            window.removeEventListener("resize", syncPosition);
+            window.removeEventListener("scroll", syncPosition, true);
+        };
+    }, []);
 
     useEffect(() => {
         setRowSplits(createUniformSplits(rows));
@@ -80,7 +155,7 @@ export function YundashiGridSplitEditor({
     const xStops = useMemo(() => [0, ...colSplits, 1], [colSplits]);
 
     const beginSplitDrag = (event: ReactPointerEvent, axis: "row" | "col", index: number) => {
-        const frame = frameRef.current?.getBoundingClientRect();
+        const frame = overlayRef.current?.getBoundingClientRect();
         if (!frame?.width || !frame.height) return;
         event.preventDefault();
         event.stopPropagation();
@@ -156,13 +231,88 @@ export function YundashiGridSplitEditor({
 
     const screenScale = "scale(var(--canvas-live-inverse-scale, 1))";
 
+    const actionBar = (
+        <div
+            ref={actionBarRef}
+            data-grid-split-action-bar="true"
+            data-canvas-no-zoom
+            data-canvas-keyboard-scope
+            role="toolbar"
+            aria-label="宫格切分操作栏"
+            className="flex h-11 items-center gap-1.5 whitespace-nowrap rounded-2xl border px-2"
+            style={{
+                ...GRID_SPLIT_ACTION_BAR_STYLE,
+                position: "fixed",
+                left: `${actionBarPosition.left}px`,
+                top: `${actionBarPosition.top}px`,
+                zIndex: GRID_SPLIT_ACTION_BAR_Z_INDEX,
+            }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+        >
+            <button
+                type="button"
+                aria-label="取消宫格切分"
+                title="取消宫格切分 (Esc)"
+                onClick={onCancel}
+                disabled={Boolean(submittingAction)}
+                className="inline-flex h-8 items-center gap-1 rounded-xl px-2 text-xs transition hover:bg-white/12 disabled:cursor-not-allowed"
+                style={{ color: submittingAction ? "rgba(255, 255, 255, 0.45)" : "rgba(255, 255, 255, 0.88)" }}
+            >
+                <X className="size-3.5" />
+                <span>宫格切分</span>
+            </button>
+            <span className="border-l border-white/15 pl-2.5 pr-1 text-xs font-medium tabular-nums" style={{ color: "rgba(255, 255, 255, 0.85)" }}>
+                已选择 {selectedCount} 项
+            </span>
+            <button
+                type="button"
+                title={selectedCount < 2 ? "创建分镜组需要至少选择 2 格" : "将勾选格子打包为分镜组"}
+                disabled={Boolean(submittingAction) || selectedCount < 2}
+                onClick={() => void handleAction("storyboard")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition hover:bg-white/12 disabled:cursor-not-allowed"
+                style={{ color: submittingAction || selectedCount < 2 ? "rgba(255, 255, 255, 0.45)" : "#ffffff" }}
+            >
+                {submittingAction === "storyboard" ? <LoaderCircle className="size-3.5 animate-spin" /> : <LayoutGrid className="size-3.5" />}
+                <span>创建分镜组</span>
+            </button>
+            <button
+                type="button"
+                title="切分后自动创建 AI 画质提升批量节点（需确认后执行）"
+                disabled={Boolean(submittingAction) || selectedCount === 0}
+                onClick={() => void handleAction("upscale")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition hover:bg-white/12 disabled:cursor-not-allowed"
+                style={{ color: submittingAction || selectedCount === 0 ? "rgba(255, 255, 255, 0.45)" : "#ffffff" }}
+            >
+                {submittingAction === "upscale" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                <span>高清放大</span>
+            </button>
+            <button
+                type="button"
+                disabled={Boolean(submittingAction) || selectedCount === 0}
+                onClick={() => void handleAction("canvas")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition hover:brightness-95 disabled:cursor-not-allowed"
+                style={{
+                    background: submittingAction || selectedCount === 0 ? "rgba(255, 255, 255, 0.45)" : "#ffffff",
+                    color: "#111827",
+                }}
+            >
+                {submittingAction === "canvas" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                <span>发送到画布</span>
+            </button>
+        </div>
+    );
+    const actionBarPortal = typeof document !== "undefined" ? createPortal(actionBar, document.body) : null;
+
     return (
         <div
-            ref={frameRef}
+            ref={overlayRef}
             data-canvas-keyboard-scope
             data-grid-split-inline="true"
             aria-label="可调宫格裁切选区"
-            className="absolute inset-0 z-[calc(var(--node-z-overlay)+2)] overflow-visible rounded-[inherit] select-none"
+            className="absolute inset-0 z-[calc(var(--node-z-overlay)+6)] overflow-visible rounded-[inherit] select-none"
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
@@ -175,6 +325,16 @@ export function YundashiGridSplitEditor({
                     const widthPct = (xStops[rect.column + 1] - xStops[rect.column]) * 100;
                     const heightPct = (yStops[rect.row + 1] - yStops[rect.row]) * 100;
                     const checked = selectedSet.has(rect.key);
+                    // 顶部最右单元格的右上角与节点右上角历史图标重合：把勾选框挪到该格左上/居中位置，避免叠在一起。
+                    const topRightCornerCell = rect.row === 0 && rect.column === columns - 1;
+                    const onlyColumn = columns === 1;
+                    const checkboxPositionClass = topRightCornerCell
+                        ? onlyColumn
+                            ? "left-1/2 top-1.5"
+                            : "left-1.5 top-1.5"
+                        : "right-1.5 top-1.5";
+                    const checkboxTransformOrigin = topRightCornerCell ? (onlyColumn ? "center top" : "left top") : "right top";
+                    const checkboxTransform = topRightCornerCell && onlyColumn ? `translateX(-50%) ${screenScale}` : screenScale;
                     return (
                         <div
                             key={rect.key}
@@ -216,10 +376,10 @@ export function YundashiGridSplitEditor({
                                     event.stopPropagation();
                                     toggleCell(rect.key);
                                 }}
-                                className="absolute right-1.5 top-1.5 grid size-5 place-items-center rounded-md border shadow-sm transition"
+                                className={`absolute ${checkboxPositionClass} grid size-5 place-items-center rounded-md border shadow-sm transition`}
                                 style={{
-                                    transform: screenScale,
-                                    transformOrigin: "right top",
+                                    transform: checkboxTransform,
+                                    transformOrigin: checkboxTransformOrigin,
                                     background: checked ? "#ffffff" : "rgba(17, 24, 39, 0.58)",
                                     borderColor: checked ? "#ffffff" : "rgba(255, 255, 255, 0.72)",
                                     color: checked ? "#111827" : "transparent",
@@ -303,69 +463,8 @@ export function YundashiGridSplitEditor({
                 </button>
             </div>
 
-            {/* 底部浮动操作栏 */}
-            <div
-                data-canvas-live-scale
-                data-canvas-no-zoom
-                className="absolute left-1/2 z-20 flex h-11 items-center gap-1.5 whitespace-nowrap rounded-2xl border px-2 shadow-xl"
-                style={{
-                    ...GRID_SPLIT_ACTION_BAR_STYLE,
-                    top: "calc(100% + 12px * var(--canvas-live-inverse-scale, 1))",
-                    transform: `translateX(-50%) ${screenScale}`,
-                    transformOrigin: "center top",
-                }}
-            >
-                <button
-                    type="button"
-                    aria-label="取消宫格切分"
-                    title="取消宫格切分 (Esc)"
-                    onClick={onCancel}
-                    disabled={Boolean(submittingAction)}
-                    className="inline-flex h-8 items-center gap-1 rounded-xl px-2 text-xs transition hover:bg-white/12 disabled:cursor-not-allowed"
-                    style={{ color: submittingAction ? "rgba(255, 255, 255, 0.45)" : "rgba(255, 255, 255, 0.88)" }}
-                >
-                    <X className="size-3.5" />
-                    <span>宫格切分</span>
-                </button>
-                <span className="border-l border-white/15 pl-2.5 pr-1 text-xs font-medium tabular-nums" style={{ color: "rgba(255, 255, 255, 0.85)" }}>
-                    已选择 {selectedCount} 项
-                </span>
-                <button
-                    type="button"
-                    title={selectedCount < 2 ? "创建分镜组需要至少选择 2 格" : "将勾选格子打包为分镜组"}
-                    disabled={Boolean(submittingAction) || selectedCount < 2}
-                    onClick={() => void handleAction("storyboard")}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition hover:bg-white/12 disabled:cursor-not-allowed"
-                    style={{ color: submittingAction || selectedCount < 2 ? "rgba(255, 255, 255, 0.45)" : "#ffffff" }}
-                >
-                    {submittingAction === "storyboard" ? <LoaderCircle className="size-3.5 animate-spin" /> : <LayoutGrid className="size-3.5" />}
-                    <span>创建分镜组</span>
-                </button>
-                <button
-                    type="button"
-                    title="切分后自动创建 AI 画质提升批量节点（需确认后执行）"
-                    disabled={Boolean(submittingAction) || selectedCount === 0}
-                    onClick={() => void handleAction("upscale")}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition hover:bg-white/12 disabled:cursor-not-allowed"
-                    style={{ color: submittingAction || selectedCount === 0 ? "rgba(255, 255, 255, 0.45)" : "#ffffff" }}
-                >
-                    {submittingAction === "upscale" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
-                    <span>高清放大</span>
-                </button>
-                <button
-                    type="button"
-                    disabled={Boolean(submittingAction) || selectedCount === 0}
-                    onClick={() => void handleAction("canvas")}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition hover:brightness-95 disabled:cursor-not-allowed"
-                    style={{
-                        background: submittingAction || selectedCount === 0 ? "rgba(255, 255, 255, 0.45)" : "#ffffff",
-                        color: "#111827",
-                    }}
-                >
-                    {submittingAction === "canvas" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
-                    <span>发送到画布</span>
-                </button>
-            </div>
+            {/* 底部浮动操作栏：Portal 到 document.body，避免被节点 overflow / 层叠上下文或 Composer 遮挡 */}
+            {actionBarPortal}
         </div>
     );
 }

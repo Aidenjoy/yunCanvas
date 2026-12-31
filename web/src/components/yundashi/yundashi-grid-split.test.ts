@@ -1,10 +1,9 @@
 // @ts-nocheck
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, mock, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
-import { GRID_SPLIT_ACTION_BAR_STYLE, GRID_SPLIT_PILL_BUTTON_STYLE, YundashiGridSplitEditor } from "./yundashi-grid-split-editor";
 import {
     buildStoryboardFrameFromSplitNodes,
     buildUpscaleBatchNodeForSplitNodes,
@@ -15,6 +14,26 @@ import {
     filterSelectedGridRects,
     gridCellKey,
 } from "./yundashi-grid-split-utils";
+
+const portalMounts: Array<{ container: unknown }> = [];
+const documentBodyStub = { __documentBodyStub: true };
+mock.module("react-dom", () => ({
+    createPortal: (children: ReactNode, container: unknown) => {
+        portalMounts.push({ container });
+        return createElement("div", { "data-grid-split-portal-target": container === documentBodyStub ? "document-body" : "unknown" }, children);
+    },
+}));
+const {
+    GRID_SPLIT_ACTION_BAR_STYLE,
+    GRID_SPLIT_ACTION_BAR_Z_INDEX,
+    GRID_SPLIT_PILL_BUTTON_STYLE,
+    YundashiGridSplitEditor,
+    computeGridSplitActionBarPosition,
+} = await import("./yundashi-grid-split-editor");
+
+afterAll(() => {
+    mock.restore();
+});
 
 describe("yundashi adjustable grid split utils", () => {
     test("createUniformSplits generates uniform percentages and resets cleanly", () => {
@@ -115,6 +134,7 @@ describe("yundashi adjustable grid split utils", () => {
         expect(GRID_SPLIT_PILL_BUTTON_STYLE.color).toBe("#ffffff");
         expect(GRID_SPLIT_PILL_BUTTON_STYLE.background).toContain("rgba(17, 24, 39");
         expect(GRID_SPLIT_ACTION_BAR_STYLE.color).toBe("#ffffff");
+        expect(GRID_SPLIT_ACTION_BAR_STYLE.boxShadow).toBe("0 12px 32px rgba(0, 0, 0, 0.42)");
 
         const html = renderToStaticMarkup(
             createElement(YundashiGridSplitEditor, {
@@ -131,5 +151,72 @@ describe("yundashi adjustable grid split utils", () => {
         expect(html).toContain("取消全选");
         expect(html).toContain("color:#ffffff");
         expect(html).toContain("rgba(17, 24, 39, 0.78)");
+    });
+
+    test("bottom action bar portals to document.body with fixed positioning and z-index 2150", () => {
+        const previousDocument = globalThis.document;
+        globalThis.document = { body: documentBodyStub };
+        portalMounts.length = 0;
+        try {
+            const html = renderToStaticMarkup(
+                createElement(YundashiGridSplitEditor, {
+                    rows: 2,
+                    columns: 2,
+                    imageDimensions: { width: 912, height: 512 },
+                    onCancel: () => {},
+                    onConfirm: () => {},
+                }),
+            );
+            expect(portalMounts.length).toBe(1);
+            expect(portalMounts[0].container).toBe(documentBodyStub);
+            expect(html).toContain('data-grid-split-portal-target="document-body"');
+            expect(html).toContain('data-grid-split-action-bar="true"');
+            expect(html).toContain('role="toolbar"');
+            expect(html).toContain("position:fixed");
+            expect(html).toContain(`z-index:${GRID_SPLIT_ACTION_BAR_Z_INDEX}`);
+            expect(GRID_SPLIT_ACTION_BAR_Z_INDEX).toBe(2150);
+            expect(html).toContain("color:#111827");
+            expect(html).toContain("发送到画布");
+            expect(html).toContain("创建分镜组");
+            expect(html).toContain("高清放大");
+            expect(html).toContain("data-canvas-no-zoom");
+        } finally {
+            if (previousDocument === undefined) delete globalThis.document;
+            else globalThis.document = previousDocument;
+        }
+    });
+
+    test("computeGridSplitActionBarPosition anchors below node and clamps within viewport safe area", () => {
+        const barSize = { width: 360, height: 44 };
+        const viewport = { width: 1280, height: 800 };
+        const baseRect = { left: 400, top: 100, right: 720, bottom: 500, width: 320, height: 400 };
+
+        // 默认：水平居中贴在节点正下方 rect.bottom + 12
+        expect(computeGridSplitActionBarPosition(baseRect, barSize, viewport)).toEqual({ left: 380, top: 512 });
+
+        // 节点底部超出视口：夹紧到 bottom >= 20px
+        const belowViewport = computeGridSplitActionBarPosition({ ...baseRect, top: 700, bottom: 1200 }, barSize, viewport);
+        expect(belowViewport.top).toBe(800 - 44 - 20);
+        expect(belowViewport.top + barSize.height).toBeLessThanOrEqual(viewport.height - 20);
+
+        // 节点紧贴底边：仍保证底部 20px 安全边距
+        const nearBottom = computeGridSplitActionBarPosition({ ...baseRect, top: 620, bottom: 770 }, barSize, viewport);
+        expect(nearBottom.top).toBe(800 - 44 - 20);
+        expect(nearBottom.top).toBeLessThan(770 + 12);
+        expect(nearBottom.top + barSize.height).toBeLessThanOrEqual(viewport.height - 20);
+
+        // 节点底边完全移出视口上方（缩放/平移）：夹紧到视口顶部安全边距
+        const aboveViewport = computeGridSplitActionBarPosition({ ...baseRect, top: -900, bottom: -500 }, barSize, viewport);
+        expect(aboveViewport.top).toBe(12);
+
+        // 水平右侧溢出：right <= viewport.width - 12
+        const rightOverflow = computeGridSplitActionBarPosition({ ...baseRect, left: 1150, right: 1470 }, barSize, viewport);
+        expect(rightOverflow.left).toBe(1280 - 360 - 12);
+        expect(rightOverflow.left + barSize.width).toBeLessThanOrEqual(viewport.width - 12);
+
+        // 水平左侧溢出：left >= 12
+        const leftOverflow = computeGridSplitActionBarPosition({ ...baseRect, left: -500, right: -180 }, barSize, viewport);
+        expect(leftOverflow.left).toBe(12);
+        expect(leftOverflow.left).toBeGreaterThanOrEqual(12);
     });
 });
